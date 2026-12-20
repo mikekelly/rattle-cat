@@ -1,0 +1,24 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# F's dispatcher (rattle-cat docs/PLAN-F.md §2.4 and revision 2): the CA's one owner of A's
+# state, the production configuration, the signer, the nonce store and the log ids; the only
+# caller of A's `transition` and the only producer of HTTP responses, with one finalization path.
+rattle_library(
+    name = "cat_dispatch",
+    deps = [
+        "//acme/model:cat_acme",
+        "//acme/twin:cat_acme_twin",
+        "//app/auth:cat_auth",
+        "//app/jose_api:cat_jose_api",
+        "//app/nonce:cat_nonce",
+        "//app/signer:cat_signer",
+        "//app/wire:cat_wire",
+        "@rattle//library/std",
+        "@rattle_http1//types:http1_types",
+        "@rattle_http_shared//rattle_http_shared",
+        "@rattle_pki//csr:pki_csr",
+        "@rattle_pki//pki:pki_api",
+        "@rattle_pki//x509:pki_x509",
+    ],
+    visibility = ["//visibility:public"],
+)

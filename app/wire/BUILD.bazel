@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# F's wire format (rattle-cat docs/PLAN-F.md §1; docs/WIRE.md; PLAN.md §R): routes, the rendering
+# of A's replies and F's refusals into a typed head and body, the text encodings (base64url, the
+# interim F-local PEM encoder until C's lands, RFC 3339, IMF-fixdate) and the payload decoders.
+rattle_library(
+    name = "cat_wire",
+    deps = [
+        "//acme/model:cat_acme",
+        "//app/auth:cat_auth",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

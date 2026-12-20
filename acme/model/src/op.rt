@@ -21,7 +21,7 @@ ghost { from native.List use get_elem? };
 // ---- Copies (the twin shares values; Rattle copies them)
 
 #[total]
-pub(crate) fn copy(bytes: &[u8]) -> Vec<u8>
+pub fn copy(bytes: &[u8]) -> Vec<u8>
     ensures { result ≡ bytes.now }
 {
     let mut out = Vec::new();
@@ -66,7 +66,7 @@ pub(crate) fn copy_tbs(t: &Tbs) -> Tbs
 // ---- Decidable equalities (State.antt)
 
 #[total]
-pub(crate) fn bytes_eq(a: &[u8], b: &[u8]) -> bool
+pub fn bytes_eq(a: &[u8], b: &[u8]) -> bool
     ensures { result ≡ specs.st.bytes_eqb a.now b.now }
 {
     if a.len() != b.len() {

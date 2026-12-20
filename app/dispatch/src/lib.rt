@@ -1,0 +1,805 @@
+//! F's dispatcher (rattle-cat docs/PLAN-F.md §2.4 and revision 2, B4–B7; rattle-http ACME.md;
+//! INTERFACES.md I4 "F's binding"; THEOREM.md I-5, I-6, I-7, I-D, I-L).
+//!
+//! `Ca` is the CA process's one owner of A's `State`, the production `Config`, the `Signer`
+//! (with B's intermediate serial counter), the `NonceStore`, the log ids, the per-operation
+//! `VerifiedCsr`s, the committed DER per `CertId`, the challenge validation policy and the run's
+//! injection setting. `dispatch` is the only caller of A's `transition` (each call counted in
+//! `transitions`) and the only producer of HTTP responses; every response but `GET /directory`
+//! leaves through `finish`, the one finalization path, with exactly one fresh `Replay-Nonce`.
+//! Within one dispatch it follows ACME.md: finalize → `EvaluatePolicy` → the configured policy →
+//! `PolicyResult` → (`Sign` → B's `prepare_leaf` → `Signer::execute` → `SignExecuted` →
+//! `SignCompleted`); a challenge acknowledgement → `ValidateChallenge` → the configured simulated
+//! result. Injection points are fault inputs between transitions (ACME.md's table).
+
+#![targets("x86_64-linux")]
+
+use core::marker::Model;
+use cat_acme::acme::{transition, AcmeRequest, Input, Operation, Principal as APrincipal, Validity};
+use cat_acme::{
+    AccountId, AuthzId, CertId, ChallengeId, Completion, Config, Csr, CsrError, Decision, Effect,
+    HttpReply, OpId, OpInput, OrderId, Outcome, Policy, Problem, Profile, SignError, State,
+};
+use cat_auth::{authenticate, Payload, Payloads, Principal, Refusal, Route, Target};
+use cat_jose_api::{Jose, KeyLookup, ProtectedNonce};
+use cat_nonce::{NonceSource, NonceStore};
+use cat_signer::{Executed, Signer};
+use cat_wire::render;
+use cat_wire::route::{route, Endpoint};
+use cat_wire::{Allow, CType, Head, Rendered};
+use http1_types::{Field, Method, Request, Response};
+use pki_csr::{CsrRefusal, VerifiedCsr};
+use pki_x509::issue::IssuerIds;
+use rattle_http_shared::keys::{Entropy, Public65, TlsLeafKey};
+use rattle_http_shared::sig::{self, CryptoLog, LogIds};
+
+ghost { from Rattle.cat_acme_twin.specs.State use bytes_eqb };
+
+/// The clock: sampled once per timed transition (PLAN-F revision 2, B7).
+pub trait Clock {
+    fn now(&mut self) -> u64;
+}
+
+/// The simulated challenge validation policy (PROFILE.md "Challenge"; D-A1).
+#[derive(Drop, Clone, Copy)]
+pub enum Validation {
+    AlwaysValid,
+    AlwaysInvalid,
+}
+
+/// ACME.md's failure injection points; `None` for a run without one. Each fires once, on its
+/// operation (`challenge_validation` on the challenge acknowledgement, every other point on the
+/// finalize request), and is then disarmed.
+#[derive(Drop, Clone, Copy)]
+pub enum Inject {
+    None,
+    BeforeAuthenticate,
+    AfterNonceInvalidate,
+    BeforeReservation,
+    AfterReservation,
+    AfterSigning,
+    ResponseDelivery,
+    ChallengeValidation,
+}
+
+/// How a dispatch ended, for the proofs and the counters.
+#[derive(Drop, Clone, Copy)]
+pub enum Path {
+    /// `GET`/`HEAD /directory`: no nonce.
+    Directory,
+    /// newNonce.
+    NewNonce,
+    /// Refused by F before `authenticate` (unknown path, a malformed query, a method).
+    Early,
+    /// Refused by `authenticate` (ACME.md rows 1–12).
+    Refused(Refusal),
+    /// Authenticated; A decided the reply.
+    Decided,
+}
+
+/// What one dispatch produced.
+#[derive(Drop)]
+pub enum Dispatched {
+    /// A response, to be written.
+    Response(Response, Path),
+    /// A response produced after commit and then lost (`response_delivery`): the connection is
+    /// closed before it is written.
+    Undelivered(Response, Path),
+    /// The request was dropped by an injected fault before any response (`before_authenticate`,
+    /// `after_nonce_invalidate`).
+    Faulted,
+    /// No response: the response nonce could not be drawn (fail closed, never a nonce-less reply).
+    Dropped,
+}
+
+/// The CA.
+pub struct Ca {
+    nonces: NonceStore,
+    acme: State,
+    cfg: Config,
+    signer: Signer,
+    ids: LogIds,
+    transitions: u64,
+    csrs: Vec<Option<VerifiedCsr>>,
+    ders: Vec<Vec<u8>>,
+    validation: Validation,
+    inject: Inject,
+    base: Vec<u8>,
+}
+
+/// What `Ca::bootstrap` hands the driver besides the CA: the `cat.test` TLS key and the root,
+/// intermediate and `cat.test` DER.
+#[derive(Drop)]
+pub struct Boot {
+    pub leaf_key: TlsLeafKey,
+    pub root_der: Vec<u8>,
+    pub inter_der: Vec<u8>,
+    pub leaf_der: Vec<u8>,
+}
+
+use cat_acme::op::{bytes_eq, copy};
+
+// ---- The key table (`KeyLookup` over A's accounts)
+
+/// One account's row: its `kid` (its URL), its index and its key.
+#[derive(Drop)]
+pub struct KeyRow {
+    kid: Vec<u8>,
+    ix: usize,
+    key: Public65,
+}
+
+/// `KeyLookup` for one route, over A's accounts at the dispatch's start.
+#[derive(Drop)]
+pub struct Keys {
+    rows: Vec<KeyRow>,
+    jwk: bool,
+}
+
+impl Model for KeyRow {
+    ghost Value = { List ℕ × ℕ × List ℕ };
+    ghost KeyRow = { λ kid ix key. (kid, ix, key) };
+}
+
+impl Model for Keys {
+    ghost Value = { List (List ℕ × ℕ × List ℕ) × Bool };
+    ghost Keys = { λ rows jwk. (rows, jwk) };
+}
+
+/// The 1,952 octets of an ML-DSA-65 public key, if that is the length.
+#[total]
+fn public65(b: &[u8]) -> Option<Public65> {
+    if b.len() != 1952 {
+        return None;
+    }
+    match b.as_array::<1952>() {
+        Some(a) => Some(Public65::from_bytes(*a)),
+        None => None,
+    }
+}
+
+impl Keys {
+    /// The rows of A's accounts (an account whose key is not 1,952 octets has none: no JWS can
+    /// name it).
+    fn of(s: &State, base: &[u8], jwk: bool) -> Keys {
+        let mut rows = Vec::new();
+        let n = cat_acme::view::account_count(s);
+        let mut i: usize = 0;
+        while i < n {
+            if let Some(a) = cat_acme::view::account(s, AccountId { ix: i }) {
+                if let Some(pk) = public65(a.key.as_slice()) {
+                    rows.push(KeyRow { kid: render::account_url(base, i), ix: i, key: pk });
+                }
+            }
+            i += 1;
+        }
+        Keys { rows, jwk }
+    }
+}
+
+impl KeyLookup for Keys {
+    ghost accounts_of = { λ it kid. specs.find_kid it.0 kid };
+    ghost jwk_route = { λ it. it.1 };
+    ghost known = { λ it pk. specs.known_in it.0 pk };
+
+    fn account(&self, kid: &[u8]) -> Option<(usize, Public65)> {
+        let mut i: usize = 0;
+        while i < self.rows.len() {
+            let r = &self.rows[i];
+            if bytes_eq(r.kid.as_slice(), kid) {
+                return Some((r.ix, Public65::from_bytes(r.key.to_bytes())));
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn expects_jwk(&self) -> bool {
+        self.jwk
+    }
+
+    fn known_key(&self, pk: &Public65) -> bool {
+        let want = pk.to_bytes();
+        let mut i: usize = 0;
+        while i < self.rows.len() {
+            let have = self.rows[i].key.to_bytes();
+            if bytes_eq(&have, &want) {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
+// ---- The CA
+
+/// The configured policy's decision (the twin's `decide`, I-D): the only source of a
+/// `PolicyResult`'s decision.
+#[total]
+fn decide(p: Policy) -> Decision
+    ensures { result ≡ specs.st.decide p }
+{
+    match p {
+        Policy::ApproveAll => Decision::Approve(Profile::ApprovedLeafProfile),
+        Policy::DenyAll => Decision::Deny,
+    }
+}
+
+/// B's CSR refusal as A's `CsrError` (B-CR4: `LogFull` is A's `CsrLogFull`).
+#[total]
+fn csr_error(r: CsrRefusal) -> CsrError {
+    match r {
+        CsrRefusal::Structure(pki_csr::CsrError::Malformed) => CsrError::Malformed,
+        CsrRefusal::Structure(pki_csr::CsrError::UnsupportedProfile) => CsrError::UnsupportedProfile,
+        CsrRefusal::Structure(pki_csr::CsrError::NameMismatch) => CsrError::NameMismatch,
+        CsrRefusal::Structure(pki_csr::CsrError::KeyProhibited) => CsrError::KeyProhibited,
+        CsrRefusal::BadSignature => CsrError::BadSignature,
+        CsrRefusal::LogFull => CsrError::LogFull,
+    }
+}
+
+impl Ca {
+    /// The bootstrap (F-M1's `cat_signer::bootstrap`) and the CA over its state, with the
+    /// production configuration whose `issuer_not_after` is the bootstrap intermediate's.
+    pub fn bootstrap<E: Entropy>(
+        issuers: &mut IssuerIds,
+        mut ids: LogIds,
+        run: &[u8; 16],
+        t0: u64,
+        e: &mut E,
+        policy: Policy,
+        validation: Validation,
+        inject: Inject,
+        base: &[u8],
+    ) -> Option<(Ca, Boot)> {
+        let (signer, boot) = match cat_signer::bootstrap(issuers, &mut ids, run, t0, e) {
+            Some(b) => b,
+            None => return None,
+        };
+        let (state, leaf_key, root_der, inter_der, leaf_der, _log) = boot.into_parts();
+        let cfg = cat_acme::production::production_config(policy, signer.int_info().not_after());
+        let ca = Ca {
+            nonces: NonceStore::new(),
+            acme: state,
+            cfg,
+            signer,
+            ids,
+            transitions: 0,
+            csrs: Vec::new(),
+            ders: Vec::new(),
+            validation,
+            inject,
+            base: copy(base),
+        };
+        Some((ca, Boot { leaf_key, root_der, inter_der, leaf_der }))
+    }
+
+    /// A's state (read only: counters, orders, the store).
+    pub fn state(&self) -> &State {
+        &self.acme
+    }
+
+    /// The number of `transition` calls so far.
+    pub fn transitions(&self) -> u64 {
+        self.transitions
+    }
+
+    /// The committed DER of certificate k.
+    pub fn der(&self, k: usize) -> Option<&[u8]> {
+        if k < self.ders.len() { Some(self.ders[k].as_slice()) } else { None }
+    }
+
+    /// Whether the injection point is still armed.
+    pub fn armed(&self) -> bool {
+        match self.inject {
+            Inject::None => false,
+            _ => true,
+        }
+    }
+}
+
+/// One timed transition of A: the clock sampled once, the call counted (fail closed at the
+/// counter's end: no transition, `500`).
+fn step<C: Clock>(ca: &mut Ca, input: Input, clock: &mut C) -> (Vec<Effect>, Outcome, u64) {
+    let now = clock.now();
+    if ca.transitions == u64::MAX {
+        drop_input(&mut ca.acme, input);
+        return (Vec::new(), Outcome::Reply(HttpReply::Fail(500, Problem::ServerInternal)), now);
+    }
+    ca.transitions += 1;
+    let (effects, out) = transition(&mut ca.acme, &ca.cfg, input, now);
+    (effects, out, now)
+}
+
+/// An input not run: a linear authorization inside it is dropped through A's state update.
+fn drop_input(_s: &mut State, input: Input) {
+    match input {
+        Input::Request(_, _) => {}
+        Input::ChallengeResult(_, _, _) => {}
+        Input::OpIn(_) => {}
+    }
+}
+
+/// The effects of a step: at most one of each kind (A's rows emit at most one effect).
+#[derive(Drop)]
+enum Pending {
+    Nothing,
+    Policy(OpId),
+    Validate(ChallengeId, u64),
+}
+
+/// Takes apart a step's effects. A `Sign` authorization, if any, is returned (P1 emits it
+/// alone); the others become `Pending`. A second authorization (never) is dropped unexecuted
+/// through A's state update.
+fn sort(s: &mut State, mut effects: Vec<Effect>) -> (Pending, Option<cat_acme::SignAuthorization>) {
+    let mut pending = Pending::Nothing;
+    let mut auth = None;
+    loop {
+        match effects.pop() {
+            None => break,
+            Some(Effect::EvaluatePolicy(r)) => pending = Pending::Policy(r.op),
+            Some(Effect::ValidateChallenge(c, n, _, _)) => pending = Pending::Validate(c, n),
+            Some(Effect::Sign(a)) => {
+                match auth {
+                    None => auth = Some(a),
+                    Some(old) => {
+                        auth = Some(old);
+                        let _ = cat_acme::signer::record_signer_drop(s, a);
+                    }
+                }
+            }
+        }
+    }
+    effects.destroy_empty();
+    (pending, auth)
+}
+
+/// Consumes a serial that no CSR can use (never: the operation's CSR is kept), on a refused
+/// preparation.
+fn burn(issuer: &pki_x509::issue::IssuerInfo, a: pki_x509::issue::SerialAlloc) {
+    let key: [u8; 1952] = [0u8; 1952];
+    let _ = pki_x509::issue::prepare_leaf_tbs(issuer, a, 0, &key, b"");
+}
+
+/// The finalize's resolution within the dispatch (ACME.md "Within one dispatch"): the policy,
+/// then the signer, then the completion. Returns the resolving outcome and whether the policy
+/// denied.
+fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, op: OpId, clock: &mut C, e: &mut E) -> (Outcome, bool) {
+    if let Inject::BeforeReservation = ca.inject {
+        ca.inject = Inject::None;
+        let (fx, out, _) = step(ca, Input::OpIn(OpInput::PolicyLost(op)), clock);
+        let (_, a) = sort(&mut ca.acme, fx);
+        finish_auth(ca, a);
+        return (out, false);
+    }
+    let d = decide(ca.cfg.policy);
+    let denied = match d {
+        Decision::Deny => true,
+        Decision::Approve(_) => false,
+    };
+    let before = cat_acme::view::next_intermediate(&ca.acme);
+    let (fx, out, now) = step(ca, Input::OpIn(OpInput::PolicyResult(op, d)), clock);
+    let after = cat_acme::view::next_intermediate(&ca.acme);
+    let (_, auth) = sort(&mut ca.acme, fx);
+    // The serial invariant (B5): B's counter takes exactly when A allocated (P1, P1b).
+    let alloc = if after != before { ca.signer.take_serial() } else { None };
+    let auth = match auth {
+        None => {
+            // P1a, P1b, P2, or stale: P1b burns B's serial on the refused preparation.
+            if let Some(a) = alloc {
+                let profile = pki_api::leaf::ApprovedLeafProfile {};
+                let csr = csr_of(&ca.csrs, op);
+                match csr {
+                    Some(v) => {
+                        let _ = pki_api::leaf::prepare_leaf(v, ca.signer.int_info(), a, now, &profile);
+                    }
+                    None => burn(ca.signer.int_info(), a),
+                }
+            }
+            return (out, denied);
+        }
+        Some(a) => a,
+    };
+    let alloc = match alloc {
+        Some(a) => a,
+        None => {
+            let _ = cat_acme::signer::record_signer_drop(&mut ca.acme, auth);
+            let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
+            let (_, x) = sort(&mut ca.acme, fx);
+            finish_auth(ca, x);
+            return (out, false);
+        }
+    };
+    let profile = pki_api::leaf::ApprovedLeafProfile {};
+    let prepared = match csr_of(&ca.csrs, op) {
+        Some(v) => pki_api::leaf::prepare_leaf(v, ca.signer.int_info(), alloc, now, &profile),
+        None => {
+            burn(ca.signer.int_info(), alloc);
+            Err(pki_x509::issue::IssueError::Validity)
+        }
+    };
+    let prepared = match prepared {
+        Ok(p) => p,
+        Err(_) => {
+            let _ = cat_acme::signer::record_signer_drop(&mut ca.acme, auth);
+            let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
+            let (_, x) = sort(&mut ca.acme, fx);
+            finish_auth(ca, x);
+            return (out, false);
+        }
+    };
+    if let Inject::AfterReservation = ca.inject {
+        ca.inject = Inject::None;
+        let _ = cat_acme::signer::record_signer_drop(&mut ca.acme, auth);
+        let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
+        let (_, x) = sort(&mut ca.acme, fx);
+        finish_auth(ca, x);
+        return (out, false);
+    }
+    let (_ran, _log, executed) = ca.signer.execute(&mut ca.ids, &mut ca.acme, auth, prepared, e);
+    match executed {
+        Executed::Produced(sig, entry, cert) => {
+            let (fx, _, _) = step(ca, Input::OpIn(OpInput::SignExecuted(op)), clock);
+            let (_, x) = sort(&mut ca.acme, fx);
+            finish_auth(ca, x);
+            if let Inject::AfterSigning = ca.inject {
+                ca.inject = Inject::None;
+                let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignCompleted(op, Completion::SignUncertain)), clock);
+                let (_, x) = sort(&mut ca.acme, fx);
+                finish_auth(ca, x);
+                return (out, false);
+            }
+            let k = cat_acme::view::store_count(&ca.acme);
+            let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignCompleted(op, Completion::Signed(sig, entry))), clock);
+            let (_, x) = sort(&mut ca.acme, fx);
+            finish_auth(ca, x);
+            if cat_acme::view::store_count(&ca.acme) > k && ca.ders.len() == k {
+                ca.ders.push(copy(cert.der()));
+            }
+            (out, false)
+        }
+        Executed::Failed(_) => {
+            let (fx, _, _) = step(ca, Input::OpIn(OpInput::SignExecuted(op)), clock);
+            let (_, x) = sort(&mut ca.acme, fx);
+            finish_auth(ca, x);
+            let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignCompleted(op, Completion::SignFailed(SignError { code: 1 }))), clock);
+            let (_, x) = sort(&mut ca.acme, fx);
+            finish_auth(ca, x);
+            (out, false)
+        }
+        Executed::Dropped(_) => {
+            let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
+            let (_, x) = sort(&mut ca.acme, fx);
+            finish_auth(ca, x);
+            (out, false)
+        }
+    }
+}
+
+/// An authorization that a step returned where none is expected (never): dropped through A's
+/// state update, so it is not executed.
+fn finish_auth(ca: &mut Ca, a: Option<cat_acme::SignAuthorization>) {
+    if let Some(a) = a {
+        let _ = cat_acme::signer::record_signer_drop(&mut ca.acme, a);
+    }
+}
+
+fn csr_of(csrs: &[Option<VerifiedCsr>], op: OpId) -> Option<&VerifiedCsr> {
+    if op.ix < csrs.len() {
+        match &csrs[op.ix] {
+            Some(v) => Some(v),
+            None => None,
+        }
+    } else {
+        None
+    }
+}
+
+// ---- The finalization path
+
+const CONTENT_TYPE: &[u8] = b"Content-Type";
+
+fn field(name: &[u8], value: &[u8]) -> Field {
+    Field { name: copy(name), value: copy(value) }
+}
+
+/// The header fields that the head decides, in order.
+fn head_fields(h: &Head, base: &[u8]) -> Vec<Field> {
+    let mut fs = Vec::new();
+    match h.ctype {
+        CType::Json => fs.push(field(CONTENT_TYPE, b"application/json")),
+        CType::Problem => fs.push(field(CONTENT_TYPE, b"application/problem+json")),
+        CType::Pem => fs.push(field(CONTENT_TYPE, b"application/pem-certificate-chain")),
+        CType::Empty => {}
+    }
+    if let Some(l) = &h.location {
+        fs.push(field(b"Location", l.as_slice()));
+    }
+    let mut index = Vec::new();
+    index.push(b'<');
+    index.extend_from_slice(base);
+    index.extend_from_slice(b"/directory>;rel=\"index\"");
+    fs.push(field(b"Link", index.as_slice()));
+    if let Some(u) = &h.up {
+        let mut v = Vec::new();
+        v.push(b'<');
+        v.extend_from_slice(u.as_slice());
+        v.extend_from_slice(b">;rel=\"up\"");
+        fs.push(field(b"Link", v.as_slice()));
+    }
+    if let Some(u) = &h.next {
+        let mut v = Vec::new();
+        v.push(b'<');
+        v.extend_from_slice(u.as_slice());
+        v.extend_from_slice(b">;rel=\"next\"");
+        fs.push(field(b"Link", v.as_slice()));
+    }
+    match h.allow {
+        Some(Allow::Post) => fs.push(field(b"Allow", b"POST")),
+        Some(Allow::GetHead) => fs.push(field(b"Allow", b"GET, HEAD")),
+        None => {}
+    }
+    if h.www_auth {
+        fs.push(field(b"WWW-Authenticate", b"ACME"));
+    }
+    if h.no_store {
+        fs.push(field(b"Cache-Control", b"no-store"));
+    }
+    fs
+}
+
+/// The fields every response ends with: `Content-Length` (not on 204), `Date`, `Connection`.
+fn tail_fields(fs: &mut Vec<Field>, status: u16, len: usize, date: &[u8]) {
+    if status != 204 {
+        let mut v = Vec::new();
+        cat_wire::text::push_decimal(&mut v, len as u64);
+        fs.push(field(b"Content-Length", v.as_slice()));
+    }
+    fs.push(field(b"Date", date));
+    fs.push(field(b"Connection", b"close"));
+}
+
+/// **The one finalization path**: the response from a rendering, with exactly one fresh
+/// `Replay-Nonce`; `None` when no nonce can be drawn (the dispatch is then `Dropped`).
+fn finish<S: NonceSource>(nonces: &mut NonceStore, src: &mut S, r: Rendered, base: &[u8], date: &[u8]) -> Option<Response> {
+    let n = match nonces.issue(src) {
+        Some(n) => n,
+        None => return None,
+    };
+    let Rendered { head, body } = r;
+    let mut fs = head_fields(&head, base);
+    fs.push(field(b"Replay-Nonce", cat_wire::text::b64url(&n).as_slice()));
+    tail_fields(&mut fs, head.status, body.len(), date);
+    Some(Response { status: head.status, reason: copy(render::reason(head.status)), fields: fs, body })
+}
+
+/// The directory's response: the only one without a nonce.
+fn directory(base: &[u8], date: &[u8]) -> Response {
+    let Rendered { head, body } = render::directory(base);
+    let mut fs = head_fields(&head, base);
+    tail_fields(&mut fs, head.status, body.len(), date);
+    Response { status: head.status, reason: copy(render::reason(head.status)), fields: fs, body }
+}
+
+fn respond<S: NonceSource>(ca: &mut Ca, src: &mut S, r: Rendered, date: &[u8], path: Path) -> Dispatched {
+    match finish(&mut ca.nonces, src, r, ca.base.as_slice(), date) {
+        Some(resp) => Dispatched::Response(resp, path),
+        None => Dispatched::Dropped,
+    }
+}
+
+/// Whether the method is GET or HEAD, and which.
+fn get_or_head(m: Method) -> Option<bool> {
+    match m {
+        Method::Get => Some(false),
+        Method::Head => Some(true),
+        Method::Post => None,
+    }
+}
+
+fn is_finalize(t: Target) -> bool {
+    match t {
+        Target::Finalize(_) => true,
+        _ => false,
+    }
+}
+
+fn is_challenge(t: Target) -> bool {
+    match t {
+        Target::Challenge(_) => true,
+        _ => false,
+    }
+}
+
+/// `after_nonce_invalidate`: ACME.md rows 4–5 only (the nonce consumed now), then the request is
+/// dropped with no further check.
+fn consume_only<J: Jose>(ca: &mut Ca, req: &Request, jose: &J) {
+    let text = match jose.decode_protected(req.body.as_slice()) {
+        ProtectedNonce::Nonce(t) => t,
+        _ => return,
+    };
+    if let Some(n) = jose.nonce_bytes(text.as_slice()) {
+        let _ = ca.nonces.consume(&n);
+    }
+}
+
+/// 32 random bytes for a challenge token (two nonce-source draws).
+fn token<S: NonceSource>(src: &mut S) -> Option<Vec<u8>> {
+    let a = match src.draw() {
+        Some(a) => a,
+        None => return None,
+    };
+    let b = match src.draw() {
+        Some(b) => b,
+        None => return None,
+    };
+    let mut t = copy(&a);
+    t.extend_from_slice(&b);
+    Some(t)
+}
+
+/// Dispatches one request: the response, or why there is none. `date` is the connection's
+/// IMF-fixdate (E's `Server::open`).
+pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
+    ca: &mut Ca,
+    req: &Request,
+    date: &[u8],
+    jose: &J,
+    dec: &D,
+    src: &mut S,
+    e: &mut E,
+    clock: &mut C,
+) -> Dispatched {
+    let (target, cursor) = match route(req.target.as_slice()) {
+        Endpoint::Directory => {
+            return match get_or_head(req.method) {
+                Some(_) => Dispatched::Response(directory(ca.base.as_slice(), date), Path::Directory),
+                None => respond(ca, src, render::get_only(), date, Path::Early),
+            };
+        }
+        Endpoint::NewNonce => {
+            return match get_or_head(req.method) {
+                Some(h) => respond(ca, src, render::new_nonce(h), date, Path::NewNonce),
+                None => respond(ca, src, render::get_only(), date, Path::Early),
+            };
+        }
+        Endpoint::Unknown => return respond(ca, src, render::not_found(), date, Path::Early),
+        Endpoint::BadQuery => return respond(ca, src, render::malformed(), date, Path::Early),
+        Endpoint::Acme(t, c) => (t, c),
+    };
+    // Injection points before and at the nonce (ACME.md): no transition.
+    if is_finalize(target) {
+        if let Inject::BeforeAuthenticate = ca.inject {
+            ca.inject = Inject::None;
+            return Dispatched::Faulted;
+        }
+        if let Inject::AfterNonceInvalidate = ca.inject {
+            ca.inject = Inject::None;
+            consume_only(ca, req, jose);
+            return Dispatched::Faulted;
+        }
+    }
+    // A fresh log for this dispatch.
+    let mut log: CryptoLog = sig::new_log(&mut ca.ids);
+    let mut url = copy(ca.base.as_slice());
+    url.extend_from_slice(req.target.as_slice());
+    let rt = Route { target, url };
+    let keys = Keys::of(&ca.acme, ca.base.as_slice(), match target { Target::NewAccount => true, _ => false });
+    let a = match authenticate(req, &rt, &mut ca.nonces, &mut log, &keys, jose, dec) {
+        Err(r) => return respond(ca, src, render::refusal(r), date, Path::Refused(r)),
+        Ok(a) => a,
+    };
+    let (_jws, principal, _target, _url, payload) = a.into_parts();
+    let who = match principal {
+        Principal::Account(ix) => APrincipal::ByAccount(AccountId { ix }),
+        Principal::NewAccountKey(pk) => APrincipal::NewAccountKey(copy(&pk.to_bytes())),
+    };
+    let mut vcsr: Option<VerifiedCsr> = None;
+    let mut csr: Option<Result<Csr, CsrError>> = None;
+    let operation = match (target, payload) {
+        (Target::NewAccount, _) => Operation::NewAccount,
+        (Target::NewOrder, Payload::NewOrder(name)) => {
+            let tok = match token(src) {
+                Some(t) => t,
+                None => return respond(ca, src, render::internal(), date, Path::Early),
+            };
+            let mut names = Vec::new();
+            names.push(name);
+            Operation::NewOrder(names, tok)
+        }
+        (Target::Account(a), _) => Operation::GetAccount(AccountId { ix: a }),
+        (Target::Orders(a), _) => Operation::GetOrders(AccountId { ix: a }),
+        (Target::Order(o), _) => Operation::GetOrder(OrderId { ix: o }),
+        (Target::Authz(z), _) => Operation::GetAuthz(AuthzId { ix: z }),
+        (Target::Challenge(c), Payload::Respond) => Operation::RespondChallenge(ChallengeId { ix: c }),
+        (Target::Challenge(c), _) => Operation::GetChallenge(ChallengeId { ix: c }),
+        (Target::Cert(k), _) => Operation::GetCert(CertId { ix: k }),
+        (Target::Finalize(o), Payload::Finalize(der)) => {
+            // B's verify_csr against the order's one name, with A's known keys prohibited.
+            let name = match cat_acme::view::order(&ca.acme, OrderId { ix: o }) {
+                Some(x) => {
+                    if x.names.len() == 1 { Some(copy(x.names[0].as_slice())) } else { None }
+                }
+                None => None,
+            };
+            if let Some(name) = name {
+                let prohibited = cat_acme::view::known_keys(&ca.acme);
+                match pki_csr::verify_csr(&mut log, der.as_slice(), name.as_slice(), prohibited.as_slice()) {
+                    Ok(v) => {
+                        let mut names = Vec::new();
+                        names.push(copy(v.name()));
+                        csr = Some(Ok(Csr { der: copy(v.der()), public: copy(v.public()), names }));
+                        vcsr = Some(v);
+                    }
+                    Err(r) => csr = Some(Err(csr_error(r))),
+                }
+            }
+            Operation::Finalize(OrderId { ix: o }, der)
+        }
+        (_, _) => Operation::OtherOperation,
+    };
+    let ops = cat_acme::view::op_count(&ca.acme);
+    let (fx, out, _) = step(ca, Input::Request(AcmeRequest { principal: who, operation }, csr), clock);
+    // Keep the verified CSR by move beside A's operation (B7).
+    if cat_acme::view::op_count(&ca.acme) > ops {
+        while ca.csrs.len() < ops {
+            ca.csrs.push(None);
+        }
+        if ca.csrs.len() == ops {
+            ca.csrs.push(vcsr);
+        }
+    }
+    let (pending, stray) = sort(&mut ca.acme, fx);
+    finish_auth(ca, stray);
+    let mut denied = false;
+    let out = match pending {
+        Pending::Nothing => out,
+        Pending::Policy(op) => {
+            let (o, d) = resolve(ca, op, clock, e);
+            denied = d;
+            o
+        }
+        Pending::Validate(c, n) => {
+            let v = if let Inject::ChallengeValidation = ca.inject {
+                ca.inject = Inject::None;
+                Validity::Invalid
+            } else {
+                match ca.validation {
+                    Validation::AlwaysValid => Validity::Valid,
+                    Validation::AlwaysInvalid => Validity::Invalid,
+                }
+            };
+            let (fx, _, _) = step(ca, Input::ChallengeResult(c, n, v), clock);
+            let (_, x) = sort(&mut ca.acme, fx);
+            finish_auth(ca, x);
+            out
+        }
+    };
+    let rendered = match out {
+        Outcome::Reply(r) => {
+            let location = match target {
+                Target::NewAccount => true,
+                Target::NewOrder => true,
+                _ => false,
+            };
+            render::reply(&ca.acme, ca.base.as_slice(), r, location, cursor, denied, ca.ders.as_slice())
+        }
+        _ => render::internal(),
+    };
+    let lost = match (ca.inject, target, out) {
+        (Inject::ResponseDelivery, Target::Finalize(_), Outcome::Reply(HttpReply::Ok200(_))) => true,
+        _ => false,
+    };
+    match finish(&mut ca.nonces, src, rendered, ca.base.as_slice(), date) {
+        Some(resp) => {
+            if lost {
+                ca.inject = Inject::None;
+                Dispatched::Undelivered(resp, Path::Decided)
+            } else {
+                Dispatched::Response(resp, Path::Decided)
+            }
+        }
+        None => Dispatched::Dropped,
+    }
+}

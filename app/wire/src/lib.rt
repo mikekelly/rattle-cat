@@ -1,0 +1,50 @@
+//! F's wire format (rattle-cat docs/PLAN-F.md §1 `cat_wire`; docs/WIRE.md; PLAN.md §R): routes,
+//! rendering of A's replies and F's refusals, and the typed head of a response, from which the
+//! dispatcher's one finalization path (`cat_dispatch`) builds the header fields. Routing,
+//! rendering and the text encodings are Tested (Rust dialect, `tests/memrun.py`); the payload
+//! decoders (`payloads`) are proved against their specs.
+
+#![targets("x86_64-linux")]
+
+pub mod route;
+pub mod text;
+pub mod render;
+
+/// The representation's media type (`Empty`: no content and no `Content-Type`).
+#[derive(Drop, Clone, Copy)]
+pub enum CType {
+    Json,
+    Problem,
+    Pem,
+    Empty,
+}
+
+/// `Allow` on a `405`.
+#[derive(Drop, Clone, Copy)]
+pub enum Allow {
+    Post,
+    GetHead,
+}
+
+/// A response's status and typed head: every header field that rendering decides. The
+/// dispatcher's `finish` turns it into field lines, adding `Link: index`, the one `Replay-Nonce`,
+/// `Content-Length`, `Date` and `Connection: close`. No member names `Replay-Nonce`, so rendering
+/// cannot add one.
+#[derive(Drop)]
+pub struct Head {
+    pub status: u16,
+    pub ctype: CType,
+    pub location: Option<Vec<u8>>,
+    pub up: Option<Vec<u8>>,
+    pub next: Option<Vec<u8>>,
+    pub allow: Option<Allow>,
+    pub www_auth: bool,
+    pub no_store: bool,
+}
+
+/// A rendered response: its head and body.
+#[derive(Drop)]
+pub struct Rendered {
+    pub head: Head,
+    pub body: Vec<u8>,
+}

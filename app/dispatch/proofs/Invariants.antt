@@ -1,0 +1,20 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cat_dispatch.crate.given use
+    impl-KeyLookup-for-Keys-account-given, impl-KeyLookup-for-Keys-known_key-given
+from Rattle.cat_dispatch.specs use find_kid, known_in
+from RattleGenerated.Prelude use drop, length, ℕ, ◌-◌, ◌≡◌, ◌≤◌
+
+-- What is left decides: no row before i matched.
+abbrev pub impl-KeyLookup-for-Keys-account {𝓁} : impl-KeyLookup-for-Keys-account-given {𝓁, _}
+impl-KeyLookup-for-Keys-account = record {
+  loop-i = λ now. (now.i ≤ length now.self.now.0)
+    × (find_kid now.self.now.0 now.kid.now ≡ find_kid (drop now.i now.self.now.0) now.kid.now);
+}
+
+abbrev pub impl-KeyLookup-for-Keys-known_key {𝓁} : impl-KeyLookup-for-Keys-known_key-given {𝓁, _}
+impl-KeyLookup-for-Keys-known_key = record {
+  loop-i = λ now. (now.i ≤ length now.self.now.0)
+    × (known_in now.self.now.0 now.pk.now ≡ known_in (drop now.i now.self.now.0) now.pk.now);
+}

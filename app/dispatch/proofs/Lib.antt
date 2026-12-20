@@ -1,0 +1,42 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists
+from std.List use append-nil, append_assoc
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.cat_dispatch.crate.needs use
+    impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-account-loop-i-preserved-goal,
+    impl-KeyLookup-for-Keys-known_key-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-known_key-loop-i-preserved-goal
+
+pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc)
+
+pub impl-KeyLookup-for-Keys-account-returns-then-bytes_eq {𝓁} : impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal {𝓁}
+impl-KeyLookup-for-Keys-account-returns-then-bytes_eq known =
+  let inv = known.loop-i.invariant in
+  let d = drop_next known.deref-r.result.now known.loop-i.i known.element-value.is in
+  grind (inv.1, d, known.deref-r.ensures.value, known.fields_of-self.is, known.fields_of-r.is, known.if-bytes_eq.is,
+         known.bytes_eq.ensures.value, known.as_slice.ensures.value, known.to_bytes.ensures.value, known.from_bytes.ensures.value)
+
+pub impl-KeyLookup-for-Keys-account-loop-i-preserved {𝓁} : impl-KeyLookup-for-Keys-account-loop-i-preserved-goal {𝓁}
+impl-KeyLookup-for-Keys-account-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let d = drop_next known.deref-r.result.now known.loop-i.i known.element-value.is in
+  (grind (known.i.is, known.loop-i-test.is, known.len.ensures.value, known.fields_of-self.is),
+   grind (inv.1, d, known.deref-r.ensures.value, known.fields_of-self.is, known.fields_of-r.is, known.if-bytes_eq.is,
+          known.bytes_eq.ensures.value, known.as_slice.ensures.value, known.i.is))
+
+
+pub impl-KeyLookup-for-Keys-known_key-returns-then-bytes_eq {𝓁} : impl-KeyLookup-for-Keys-known_key-returns-then-bytes_eq-goal {𝓁}
+impl-KeyLookup-for-Keys-known_key-returns-then-bytes_eq known =
+  let inv = known.loop-i.invariant in
+  let d = drop_next known.deref.result.now known.loop-i.i known.element-value.is in
+  grind (inv.1, d, known.deref.ensures.value, known.fields_of-self.is, known.fields_of-value.is, known.if-bytes_eq.is,
+         known.bytes_eq.ensures.value, known.to_bytes-have.ensures.value, known.to_bytes-want.ensures.value)
+
+pub impl-KeyLookup-for-Keys-known_key-loop-i-preserved {𝓁} : impl-KeyLookup-for-Keys-known_key-loop-i-preserved-goal {𝓁}
+impl-KeyLookup-for-Keys-known_key-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let d = drop_next known.deref.result.now known.loop-i.i known.element-value.is in
+  (grind (known.i.is, known.loop-i-test.is, known.len.ensures.value, known.fields_of-self.is),
+   grind (inv.1, d, known.deref.ensures.value, known.fields_of-self.is, known.fields_of-value.is, known.if-bytes_eq.is,
+          known.bytes_eq.ensures.value, known.to_bytes-have.ensures.value, known.to_bytes-want.ensures.value, known.i.is))
