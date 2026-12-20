@@ -75,20 +75,22 @@ valid authorizations and processing or valid orders do not expire) and A-CR3 (th
 
 ## Workstream F: CAT integration (Waves 3–4, in progress)
 
-Status at 21:20 UTC, 20 December. Plan: `docs/PLAN-F.md` revision 2. Statuses exactly
+Status at 21:30 UTC, 20 December (C integrated). Plan: `docs/PLAN-F.md` revision 2. Statuses exactly
 CONVENTIONS.md's; "given C's instance" until F-M5's adapter is linked by a proved driver.
 
 | Claim | Status | Where |
 |---|---|---|
 | `NonceStore`: a nonce is `Consumed` at most once unless re-issued; bounds; issue never re-issues a recorded value | **Proved** (freshness beyond the record: A-ENT) | `app/nonce` |
 | `authenticate`: ACME.md rows 1–5, the nonce invalidated on receipt, `Ok` carries an ok Jws entry appended during this call in this dispatch's log, AUTH-BEFORE/AUTH-AFTER | **Proved, given C's instance** (rows 6–11's order from C's contract at F-M5) | `app/auth`, `app/jose_api` |
+| F's adapter over C (`cat_jose_c`): C's `verify_jws`, `protected_nonce`, `sign_jws` (rattle-jose `fa628ed`) imply every clause of F's `Jose` trait, failures and log framing included; `sign_jws` also re-reads the body with C's `check` (fail closed) | **Proved** (the `kid`→account-index mapping of `KeyLookup`: Tested only) | `app/jose_c` |
+| SHA-256 fingerprints | **Proved, given H-SHA256** for one-shot `sha2::sha256` with length ≤ 2^61 − 1 (C's rattle-sha2 `sha256` worktree `cd39a31`) | `app/wire` |
 | Signer: a fresh one-call log per execution; `Produced sig` iff entry 0 is the ok production entry; the TBS relation; the root key only in bootstrap; serials agree at bootstrap | **Proved** (I-R confinement by encapsulation: Reviewed) | `app/signer` |
 | Dispatcher (a) a refusal reaches no transition; (b) exactly one `Replay-Nonce`; (c) CSR provenance; (e) the serial invariant incl. P1b; (f) certificate bytes only from the DER store (I-5); (h) the clock once per timed transition | **Proved** | `app/dispatch` |
-| Dispatcher (d) **the configured policy is the only source of policy results**, and H8 at the dispatcher (under `DenyAll` no dispatch emits a `Sign`) | **Open — blocks the exit gate.** Plant f14 (`resolve` building its own `PolicyResult`) still proves: the clause is local to `policy_input`. Fix in progress (a dispatch-level clause on every path, and H8 from A's H8 with it). | `app/dispatch`, `docs/PROOFS.md` §F.1 |
+| Dispatcher (d) the configured policy is the only source of every stepped `PolicyResult` (a `requires` of `step`/`step_plain`, the only callers of `transition`), and H8 at the dispatcher (under `DenyAll` no step emits a `Sign`) | **Proved** (`a29e916`; plants f14, f14c, f14b refused by proof) | `app/dispatch`, `docs/PROOFS.md` §F.1 |
 | Dispatcher (g) `acks = sign_actions` at every dispatch boundary | **Tested only** (every memrun trace) | `tests/memrun.py` |
 | Client: at most one finalize; after a lost finalize exactly the recovery sequence; `Downloaded`/`Installed` guards; stop on denial; every CA connection pinned to the bootstrap leaf | **Proved** | `app/client` |
 | HTTPS adapter: E's input ≡ admitted AppData (E's `feed`/`feed_mixed`), TLS sends ≡ E's output prefix, nothing before `HandshakeComplete` (type-level) | **Proved**; the connection ordering (`conn.rs`) **Tested only** | `app/https` |
-| Stage 3 in memory (E + A + B + signer + dispatcher + client) | **Tested only** (21 scenarios, 477 checks, with the test JOSE instance) | `tests/memrun.py` |
+| Stage 3 in memory (E + A + B + C + signer + dispatcher + client) | **Tested only**: with C's instance 22 scenarios / 494 checks (incl. C-CR4 cases), with the test instance 21 / 478; `memrun` `bc431e19…` rebuilt by the lead at `a29e916` | `tests/memrun.py` |
 | I-1, I-2, I-4…I-9 at the process level; the exit gate | **Open** | PLAN-F §0 |
 
 ## Commands

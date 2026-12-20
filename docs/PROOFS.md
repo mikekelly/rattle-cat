@@ -203,5 +203,20 @@ dispatcher's owner. Some options:
 
 Until one of those exists, f14 stays open.
 
+**Closed at `a29e916` (both options).** `step` and `step_plain` now `requires` that every stepped
+`PolicyResult o d` has `d ≡ decide core.pair.cfg.policy`; `step` is the only caller of
+`transition`, so every path through `dispatch` and `resolve` must prove it, and only
+`policy_input`'s result can. `step` also `ensures deny`: under `DenyAll` no step emits a `Sign`
+(lemma `step-no-sign`: only P1 on an approving `PolicyResult` emits one; the core's `production`
+invariant pins the policy for the run). Re-run in the disposable worktree
+`/home/ubuntu/code/rattle-cat-fplants3` at `a29e916` (expunged and removed), one plant at a time:
+
+| # | Bug | Where | First refused declaration | Intended property |
+|---|---|---|---|---|
+| baseline | — | — | builds | — |
+| f14 | `resolve` builds `PolicyResult(op, Approve)` itself | `resolve` | `step-core-requires-clause-policy` | (d) on every path |
+| f14c | the same bypass stepped inside `dispatch` (new) | `dispatch` | `step_plain-…-requires-clause-policy` | (d) on every path |
+| f14b | the same inside `policy_input` | `policy_input` | `returns` | (d) at the builder |
+
 Everything else is refused at the function that contains it: by proof for f10, f11, f13, f14b, f15
 and f16, and by the compiler for f12 and f12b.
