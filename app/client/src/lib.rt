@@ -43,6 +43,7 @@ ghost { use Rattle.pki_validate.specs as v };
 ghost { use Rattle.fips180.specs.Sha2 as fips };
 ghost { use Rattle.pki_decode.specs as dec };
 ghost { from native.List use get_or };
+ghost { use Rattle.cat_jose_api.specs as jm };
 
 /// "example.test": the one name P orders (PROFILE.md "ACME profile").
 pub const EXAMPLE_TEST: &[u8] = b"example.test";
@@ -333,8 +334,8 @@ pub struct Client {
     downloaded: Option<DownloadRecord>,
     ghost hash: { anchor_hash ≡ fips.sha384 anchor.2 },
     ghost ok: { specs.DlOk downloaded key_public anchor order },
-    ghost keyok: { specs.KeyOk key key_public },
     ghost rest: { specs.Rest phase inflight },
+    ghost held: { specs.Held phase downloaded key key_public },
 }
 
 impl Model for Client {
@@ -516,6 +517,10 @@ impl Client {
             return Action::Wait;
         }
         match self.phase {
+            Phase::Downloaded => return self.install(),
+            _ => {}
+        }
+        match self.phase {
             Phase::Start => self.send(Kind::NewNonce, copy(&self.dir_nonce), Vec::new(), Payload::NoBody),
             Phase::Register => self.send(Kind::NewAccount, copy(&self.dir_account), copy(&self.nonce), Payload::AccountBody),
             Phase::Ordering => self.send(Kind::NewOrder, copy(&self.dir_order), copy(&self.nonce), Payload::OrderBody(copy(EXAMPLE_TEST))),
@@ -534,32 +539,52 @@ impl Client {
             Phase::AwaitingOrder => self.send(Kind::GetOrder, copy(&self.order), copy(&self.nonce), Payload::EmptyBody),
             Phase::Downloading => self.send(Kind::GetCert, copy(&self.cert), copy(&self.nonce), Payload::EmptyBody),
             Phase::Recovering => self.send(Kind::NewNonce, copy(&self.dir_nonce), Vec::new(), Payload::NoBody),
-            Phase::Downloaded => {
-                let d = core::mem::replace(&mut self.downloaded, None);
-                let k = core::mem::replace(&mut self.key, None);
-                match (d, k) {
-                    (Some(d), Some(k)) => {
-                        let DownloadRecord { peer, order } = d;
-                        let leaf = copy(peer.leaf_der());
-                        let intermediate = copy(peer.intermediate_der());
-                        self.phase = Phase::Installed;
-                        Action::Install(Installation { leaf, intermediate, key: k, order })
-                    }
-                    (d, k) => {
-                        self.downloaded = d;
-                        self.key = k;
-                        self.phase = Phase::Stopped;
-                        self.halt = Halt::Failed;
-                        Action::Stop(Halt::Failed)
-                    }
-                }
-            }
+            Phase::Downloaded => Action::Stop(Halt::Failed),
             Phase::Installed => {
                 self.phase = Phase::Stopped;
                 self.halt = Halt::Done;
                 Action::Stop(Halt::Done)
             }
             Phase::Stopped => Action::Stop(self.halt),
+        }
+    }
+
+    /// `Installed(D)` from `Downloaded(D, K, O)`: the chain and K move out to the origin.
+    #[partial]
+    fn install(&mut self) -> Action
+        requires { (self.old.phase ≡ types.Downloaded) × (self.old.inflight ≡ false) }
+        ensures install {
+            (i : specs.Inst) → result ≡ specs.AInstall i
+            → (self.new.phase ≡ types.Installed)
+              × (d : specs.Dl) × (self.old.downloaded ≡ Some d)
+              × specs.DlFacts self.old.key_public self.old.anchor self.old.order d
+              × (i.leaf ≡ d.peer.0) × (i.intermediate ≡ d.peer.1) × (i.key ≡ d.peer.2)
+              × (i.order ≡ d.order) × (self.old.key ≡ Some i.key) × (self.new.key ≡ None)
+              × (self.new.downloaded ≡ None)
+              × (self.new ≡ record self.old { phase = types.Installed; key = None; downloaded = None })
+        }
+        ensures other {
+            ((i : specs.Inst) × (result ≡ specs.AInstall i))
+            ⊎ ((result ≡ specs.AStop types.Failed)
+               × (self.new ≡ record self.old { phase = types.Stopped; halt = types.Failed; downloaded = None }))
+        }
+    {
+        let d = core::mem::replace(&mut self.downloaded, None);
+        let k = core::mem::replace(&mut self.key, None);
+        match (d, k) {
+            (Some(d), Some(k)) => {
+                let DownloadRecord { peer, order } = d;
+                let leaf = copy(peer.leaf_der());
+                let intermediate = copy(peer.intermediate_der());
+                self.phase = Phase::Installed;
+                Action::Install(Installation { leaf, intermediate, key: k, order })
+            }
+            (_d, k) => {
+                self.key = k;
+                self.phase = Phase::Stopped;
+                self.halt = Halt::Failed;
+                Action::Stop(Halt::Failed)
+            }
         }
     }
 
@@ -599,4 +624,476 @@ impl Client {
             }
         }
     }
+
+    /// The reply to the request in flight, on a connection whose validated peer is `peer`.
+    /// Returns whether the reply was acted on. A reply on a connection that fails the pin is
+    /// treated as no reply (`on_lost`); with nothing in flight, nothing changes. Otherwise the
+    /// latest `Replay-Nonce` is kept, and the phase moves as ACME.md's "Client's next step" says:
+    /// a `badNonce` before finalize retries the same request once; finalize is never retried;
+    /// `403 unauthorized` on finalize, and an `invalid` order, authorization or challenge, stop the
+    /// client; the certificate's body is decoded with `pem` and validated with B's
+    /// `validate_server` under the run anchor for example.test, in `log`, at `now`.
+    #[partial]
+    pub fn on_reply<P: PemChain>(&mut self, peer: &ValidatedPeer, r: Reply, pem: &P, log: &mut CryptoLog, now: u64) -> bool
+        ensures id { log.new.id ≡ log.old.id }
+        // Nothing in flight: nothing changes.
+        ensures idle { self.old.inflight ≡ false → (result ≡ false) × (self.new ≡ self.old) }
+        // (6) A reply is acted on only from a pinned connection; one that fails the pin is a lost
+        // reply, whatever it says.
+        ensures pinned { result ≡ true → specs.Pinned self.old peer.now }
+        ensures unpinned {
+            (specs.Pinned self.old peer.now → ⊥) → (result ≡ false) × (self.new ≡ specs.lose self.old)
+        }
+        ensures acted { self.old.inflight ≡ true → specs.Pinned self.old peer.now → result ≡ true }
+        // (1) A reply never changes `fin`; `lost` changes only as a lost reply's.
+        ensures fin { self.new.fin ≡ self.old.fin }
+        ensures lost { result ≡ true → self.new.lost ≡ self.old.lost }
+        // The phase moves only along `moves`; the order is O's from newOrder on.
+        ensures moved {
+            result ≡ true → (self.new.inflight ≡ false) × (specs.moves self.old.phase self.new.phase ≡ true)
+        }
+        ensures order { (self.new.order ≡ self.old.order) ⊎ (self.old.phase ≡ types.Ordering) }
+        // (2) POST-as-GET of the order is repeated only while it is `processing`; the
+        // certificate URL comes from O's `valid` order.
+        ensures polled {
+            result ≡ true → self.old.phase ≡ types.AwaitingOrder → self.new.phase ≡ types.AwaitingOrder
+            → (a : List ℕ) × (f : List ℕ) × (c : Option (List ℕ)) × (r.object ≡ specs.OOrder types.Processing a f c)
+        }
+        ensures certificate {
+            result ≡ true → self.new.phase ≡ types.Downloading
+            → (a : List ℕ) × (f : List ℕ) × (r.object ≡ specs.OOrder types.Valid a f (Some self.new.cert))
+        }
+        // (5) Denial: `403 unauthorized` on finalize stops the client, and so does an `invalid`
+        // order.
+        ensures denied {
+            result ≡ true → self.old.phase ≡ types.Finalizing → r.status ≡ 403 → r.problem ≡ types.Unauthorized
+            → (self.new.phase ≡ types.Stopped) × (self.new.halt ≡ types.Denied)
+        }
+        ensures invalid {
+            (a f : List ℕ) (c : Option (List ℕ)) → r.object ≡ specs.OOrder types.Invalid a f c
+            → result ≡ true → self.new.phase ≡ types.Stopped
+        }
+        // (3) `Downloaded(D, K, O)` is entered only from a 200 reply to O's certificate
+        // POST-as-GET on a pinned connection, whose body decodes to exactly two certificates that
+        // B's `validate_server` accepted under the run anchor for example.test (both entries in
+        // `log`), with leaf key K.
+        ensures downloaded {
+            (d : specs.Dl) → self.new.downloaded ≡ Some d → self.old.downloaded ≡ None
+            → (self.old.phase ≡ types.Downloading) × (self.new.phase ≡ types.Downloaded) × (result ≡ true)
+              × specs.Pinned self.old peer.now × (r.status ≡ 200)
+              × specs.ChainOk P-PemChain.chain_of r.object self.old.key_public self.old.anchor self.old.order d now
+                  log.old.entries log.new.entries
+        }
+    {
+        if !self.inflight {
+            return false;
+        }
+        if !self.pinned(peer) {
+            self.on_lost();
+            return false;
+        }
+        let Reply { status, problem, nonce, location, object } = r;
+        self.inflight = false;
+        match nonce {
+            Some(n) => self.nonce = n,
+            None => {}
+        }
+        match self.phase {
+            Phase::Downloading => self.got_chain(status, object, pem, log, now),
+            _ => self.react(status, problem, location, object),
+        }
+        true
+    }
+
+    /// A pinned reply to the request in flight in any phase but `Downloading` (whose reply
+    /// `got_chain` takes), after `inflight` is cleared and the nonce kept: ACME.md's "Client's
+    /// next step".
+    #[total]
+    fn react(&mut self, status: u16, problem: Problem, location: Option<Vec<u8>>, object: Object)
+        requires { (self.old.inflight ≡ false) × (specs.is_rest self.old.phase ≡ false) }
+        ensures kept {
+            (self.new.inflight ≡ false) × (self.new.fin ≡ self.old.fin) × (self.new.lost ≡ self.old.lost)
+            × (self.new.downloaded ≡ self.old.downloaded)
+        }
+        ensures moved { specs.moves self.old.phase self.new.phase ≡ true }
+        ensures order { (self.new.order ≡ self.old.order) ⊎ (self.old.phase ≡ types.Ordering) }
+        ensures polled {
+            self.old.phase ≡ types.AwaitingOrder → self.new.phase ≡ types.AwaitingOrder
+            → (a : List ℕ) × (f : List ℕ) × (c : Option (List ℕ)) × (object ≡ specs.OOrder types.Processing a f c)
+        }
+        ensures certificate {
+            self.new.phase ≡ types.Downloading
+            → (a : List ℕ) × (f : List ℕ) × (object ≡ specs.OOrder types.Valid a f (Some self.new.cert))
+        }
+        ensures denied {
+            self.old.phase ≡ types.Finalizing → status ≡ 403 → problem ≡ types.Unauthorized
+            → (self.new.phase ≡ types.Stopped) × (self.new.halt ≡ types.Denied)
+        }
+        ensures invalid {
+            (a f : List ℕ) (c : Option (List ℕ)) → object ≡ specs.OOrder types.Invalid a f c
+            → self.new.phase ≡ types.Stopped
+        }
+    {
+        match self.phase {
+            Phase::Start => match object {
+                Object::Nothing => {
+                    if status == 200 {
+                        self.phase = Phase::Register;
+                    } else {
+                        self.stop(Halt::Failed);
+                    }
+                }
+                _ => self.stop(Halt::Failed),
+            },
+            Phase::Recovering => match object {
+                Object::Nothing => {
+                    if status == 200 {
+                        self.phase = Phase::AwaitingOrder;
+                        self.polls = MAX_POLLS;
+                    } else {
+                        self.stop(Halt::Failed);
+                    }
+                }
+                _ => self.stop(Halt::Failed),
+            },
+            Phase::Register => match object {
+                Object::Nothing => {
+                    if status == 200 || status == 201 {
+                        match location {
+                            Some(l) => {
+                                self.account_url = l;
+                                self.phase = Phase::Ordering;
+                                self.retried = false;
+                            }
+                            None => self.stop(Halt::Failed),
+                        }
+                    } else {
+                        self.retry_or_stop(problem);
+                    }
+                }
+                _ => self.stop(Halt::Failed),
+            },
+            Phase::Ordering => match object {
+                Object::OrderObject(st, a, f, _c) => {
+                    match location {
+                        Some(l) => {
+                            if status == 201 {
+                                match st {
+                                    Status::Pending | Status::Ready => {
+                                        self.order = l;
+                                        self.authz = a;
+                                        self.finalize = f;
+                                        self.phase = Phase::Authorizing;
+                                        self.retried = false;
+                                    }
+                                    Status::Invalid => self.stop(Halt::Rejected),
+                                    _ => self.stop(Halt::Failed),
+                                }
+                            } else {
+                                self.stop(Halt::Failed);
+                            }
+                        }
+                        None => self.stop(Halt::Failed),
+                    }
+                }
+                Object::Nothing => self.retry_or_stop(problem),
+                _ => self.stop(Halt::Failed),
+            },
+            Phase::Authorizing => match object {
+                Object::AuthzObject(st, c) => {
+                    if status == 200 {
+                        match st {
+                            Status::Pending => match c {
+                                Some(c) => {
+                                    self.chall = c;
+                                    self.phase = Phase::Answering;
+                                    self.retried = false;
+                                }
+                                None => self.stop(Halt::Failed),
+                            },
+                            Status::Valid => {
+                                self.phase = Phase::Finalizing;
+                                self.retried = false;
+                            }
+                            Status::Invalid => self.stop(Halt::Rejected),
+                            _ => self.stop(Halt::Failed),
+                        }
+                    } else {
+                        self.stop(Halt::Failed);
+                    }
+                }
+                Object::Nothing => self.retry_or_stop(problem),
+                _ => self.stop(Halt::Failed),
+            },
+            Phase::Answering => match object {
+                Object::ChallengeObject(st) => {
+                    if status == 200 {
+                        match st {
+                            Status::Invalid => self.stop(Halt::Rejected),
+                            _ => {
+                                self.phase = Phase::AwaitingAuthz;
+                                self.polls = MAX_POLLS;
+                                self.retried = false;
+                            }
+                        }
+                    } else {
+                        self.stop(Halt::Failed);
+                    }
+                }
+                Object::Nothing => self.retry_or_stop(problem),
+                _ => self.stop(Halt::Failed),
+            },
+            Phase::AwaitingAuthz => match object {
+                Object::AuthzObject(st, _c) => {
+                    if status == 200 {
+                        match st {
+                            Status::Valid => {
+                                self.phase = Phase::Finalizing;
+                                self.retried = false;
+                            }
+                            Status::Pending => self.poll(),
+                            Status::Invalid => self.stop(Halt::Rejected),
+                            _ => self.stop(Halt::Failed),
+                        }
+                    } else {
+                        self.stop(Halt::Failed);
+                    }
+                }
+                Object::Nothing => self.retry_or_stop(problem),
+                _ => self.stop(Halt::Failed),
+            },
+            Phase::Finalizing => match object {
+                Object::OrderObject(st, _a, _f, c) => {
+                    if status == 200 {
+                        self.order_status(st, c, true);
+                    } else if status == 403 {
+                        match problem {
+                            Problem::Unauthorized => self.stop(Halt::Denied),
+                            _ => self.stop(Halt::Failed),
+                        }
+                    } else {
+                        self.stop(Halt::Failed);
+                    }
+                }
+                _ => {
+                    if status == 403 {
+                        match problem {
+                            Problem::Unauthorized => self.stop(Halt::Denied),
+                            _ => self.stop(Halt::Failed),
+                        }
+                    } else if status >= 500 {
+                        // The outcome is uncertain (ACME.md: "Poll"): poll O, never finalize again.
+                        self.phase = Phase::AwaitingOrder;
+                        self.polls = MAX_POLLS;
+                    } else {
+                        self.stop(Halt::Failed);
+                    }
+                }
+            },
+            Phase::AwaitingOrder => match object {
+                Object::OrderObject(st, _a, _f, c) => {
+                    if status == 200 {
+                        self.order_status(st, c, false);
+                    } else {
+                        self.stop(Halt::Failed);
+                    }
+                }
+                _ => self.stop(Halt::Failed),
+            },
+            Phase::Downloading => self.stop(Halt::Failed),
+            Phase::Downloaded => {}
+            Phase::Installed => {}
+            Phase::Stopped => {}
+        }
+    }
+
+    /// Stops the client for `h`.
+    #[total]
+    fn stop(&mut self, h: Halt)
+        requires { (self.old.inflight ≡ false) × (self.old.downloaded ≡ None) }
+        ensures { self.new ≡ record self.old { phase = types.Stopped; halt = h } }
+    {
+        self.phase = Phase::Stopped;
+        self.halt = h;
+    }
+
+    /// A `badNonce` before finalize: retry the same request once with the fresh nonce (ACME.md
+    /// "Retry after `badNonce`"); otherwise stop.
+    #[total]
+    fn retry_or_stop(&mut self, problem: Problem)
+        requires { (self.old.inflight ≡ false) × (self.old.downloaded ≡ None) }
+        ensures {
+            (self.new ≡ record self.old { retried = true })
+            ⊎ (self.new ≡ record self.old { phase = types.Stopped; halt = types.Failed })
+        }
+    {
+        match problem {
+            Problem::BadNonce => {
+                if !self.retried && !self.fin {
+                    self.retried = true;
+                } else {
+                    self.stop(Halt::Failed);
+                }
+            }
+            _ => self.stop(Halt::Failed),
+        }
+    }
+
+    /// One more poll of the current phase, or stop when they are used up.
+    #[total]
+    fn poll(&mut self)
+        requires { (self.old.inflight ≡ false) × (self.old.downloaded ≡ None) }
+        ensures {
+            ((p : ℕ) × (self.new ≡ record self.old { polls = p }))
+            ⊎ (self.new ≡ record self.old { phase = types.Stopped; halt = types.Exhausted })
+        }
+    {
+        if self.polls == 0 {
+            self.stop(Halt::Exhausted);
+        } else {
+            self.polls -= 1;
+        }
+    }
+
+    /// An order's status on a finalize (`first`) or order reply: `valid` with a certificate URL
+    /// downloads it; `processing` polls O; `invalid` stops; anything else fails closed.
+    #[total]
+    fn order_status(&mut self, st: Status, c: Option<Vec<u8>>, first: bool)
+        requires { (self.old.inflight ≡ false) × (self.old.downloaded ≡ None) × (specs.is_spent self.old.phase ≡ false) }
+        ensures {
+            ((u : List ℕ) × (st ≡ types.Valid) × (c ≡ Some u)
+               × (self.new ≡ record self.old { phase = types.Downloading; cert = u }))
+            ⊎ ((st ≡ types.Processing) × (first ≡ true)
+               × (self.new ≡ record self.old { phase = types.AwaitingOrder; polls = types.MAX_POLLS }))
+            ⊎ ((st ≡ types.Processing) × (first ≡ false)
+               × (((p : ℕ) × (self.new ≡ record self.old { polls = p }))
+                  ⊎ (self.new ≡ record self.old { phase = types.Stopped; halt = types.Exhausted })))
+            ⊎ ((st ≡ types.Invalid) × (self.new ≡ record self.old { phase = types.Stopped; halt = types.Rejected }))
+            ⊎ (self.new ≡ record self.old { phase = types.Stopped; halt = types.Failed })
+        }
+    {
+        match st {
+            Status::Valid => match c {
+                Some(u) => {
+                    self.cert = u;
+                    self.phase = Phase::Downloading;
+                }
+                None => self.stop(Halt::Failed),
+            },
+            Status::Processing => {
+                if first {
+                    self.phase = Phase::AwaitingOrder;
+                    self.polls = MAX_POLLS;
+                } else {
+                    self.poll();
+                }
+            }
+            Status::Invalid => self.stop(Halt::Rejected),
+            _ => self.stop(Halt::Failed),
+        }
+    }
+
+    /// The certificate reply: `Downloaded(D, K, O)` if it is a 200 whose body `accept_chain`
+    /// accepts; otherwise stop.
+    #[partial]
+    fn got_chain<P: PemChain>(&mut self, status: u16, object: Object, pem: &P, log: &mut CryptoLog, now: u64)
+        requires { (self.old.phase ≡ types.Downloading) × (self.old.inflight ≡ false) × (self.old.downloaded ≡ None) }
+        ensures id { log.new.id ≡ log.old.id }
+        ensures out {
+            (self.new ≡ record self.old { phase = types.Stopped; halt = types.Failed })
+            ⊎ ((d : specs.Dl) × (self.new ≡ record self.old { phase = types.Downloaded; downloaded = Some d })
+               × (status ≡ 200)
+               × specs.ChainOk P-PemChain.chain_of object self.old.key_public self.old.anchor self.old.order d now
+                   log.old.entries log.new.entries)
+        }
+    {
+        match object {
+            Object::ChainBody(body) => {
+                if status == 200 {
+                    match self.accept_chain(pem, &body, log, now) {
+                        Some(p) => {
+                            let order = copy(&self.order);
+                            self.downloaded = Some(DownloadRecord { peer: p, order });
+                            self.phase = Phase::Downloaded;
+                        }
+                        None => self.stop(Halt::Failed),
+                    }
+                } else {
+                    self.stop(Halt::Failed);
+                }
+            }
+            _ => self.stop(Halt::Failed),
+        }
+    }
+
+    /// The certificate response's body, accepted: `pem` decodes it to exactly two certificates,
+    /// B's `validate_server` accepts them under the run anchor for example.test at `now`, and
+    /// the leaf's key is K.
+    #[partial]
+    fn accept_chain<P: PemChain>(&self, pem: &P, body: &[u8], log: &mut CryptoLog, now: u64) -> Option<ValidatedPeer>
+        ensures id { log.new.id ≡ log.old.id }
+        ensures accepted {
+            (p : v.Peer) → result ≡ Some p
+            → (certs : List (List ℕ)) × (P-PemChain.chain_of body.now ≡ Some certs) × (length certs ≡ 2)
+              × (p.0 ≡ get_or certs 0 []) × (p.1 ≡ get_or certs 1 []) × (p.2 ≡ self.now.key_public)
+              × (p.3 ≡ specs.EXAMPLE_TEST) × (p.4 ≡ fips.sha384 self.now.anchor.2)
+              × (v.check self.now.anchor certs specs.EXAMPLE_TEST now ≡ None)
+              × (log.new.entries ≡ log.old.entries ++ [ v.e0 self.now.anchor certs true, v.e1 certs true ])
+        }
+    {
+        let certs = match pem.decode_chain(body) {
+            None => return None,
+            Some(c) => c,
+        };
+        if certs.len() != 2 {
+            return None;
+        }
+        match pki_validate::validate_server(log, &self.anchor, &certs, EXAMPLE_TEST, now) {
+            Err(_) => None,
+            Ok(p) => {
+                if same(&p.leaf_public().to_bytes(), &self.key_public.to_bytes()) {
+                    Some(p)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// The JWS body of a POST `req`, for a connection whose validated peer is `peer`: signed with
+    /// the account key over `payload` (the wire layer's encoding of `req.payload`), with `jwk` on
+    /// newAccount and the account URL as `kid` elsewhere (RFC 8555 §6.2). Refused unless `peer` is
+    /// pinned: no request leaves for an unpinned connection.
+    #[partial]
+    pub fn sign<J: Jose>(&self, j: &J, peer: &ValidatedPeer, log: &mut CryptoLog, req: &Request, payload: &[u8], rnd: Rnd32)
+        -> Result<Vec<u8>, SignError>
+        ensures id { log.new.id ≡ log.old.id }
+        ensures pinned { (b : List ℕ) → result ≡ Ok b → specs.Pinned self.now peer.now }
+        ensures signed {
+            (b : List ℕ) → result ≡ Ok b
+            → (s : List ℕ) × (J-Jose.sig b ≡ s)
+              × (log.new.entries ≡ log.old.entries ++ [ jm.sign_ok self.now.account_key (J-Jose.signing_input b) s ])
+        }
+    {
+        if !self.pinned(peer) {
+            return Err(SignError::Unpinned);
+        }
+        let key = match req.kind {
+            Kind::NewAccount => SignKey::Jwk,
+            _ => SignKey::Kid(copy(&self.account_url)),
+        };
+        match j.sign_jws(log, &self.account_key, &req.nonce, &req.url, &key, payload, rnd) {
+            Ok(b) => Ok(b),
+            Err(e) => Err(SignError::Jws(e)),
+        }
+    }
+}
+
+/// Why `Client::sign` made no JWS.
+#[derive(Clone, Copy)]
+pub enum SignError {
+    /// The connection's peer is not the pinned bootstrap leaf.
+    Unpinned,
+    /// C's `sign_jws` refused.
+    Jws(SignJwsError),
 }

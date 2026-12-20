@@ -5,13 +5,15 @@
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, eqb, false, not, true, ℕ, ◌&&◌, ◌||◌, ◌≡◌, ◌∷◌,
-    ◌++◌, ◌≤◌, ◌<◌, ⊤
+    ◌++◌, ◌≤◌, ◌<◌, ⊤, length
 from Rattle.cat_client.types use
     Phase, Start, Register, Ordering, Authorizing, Answering, AwaitingAuthz, Finalizing,
     AwaitingOrder, Downloading, Recovering, Downloaded, Installed, Stopped,
     Kind, NewNonce, NewAccount, NewOrder, GetAuthz, Respond, Finalize, GetOrder, GetCert,
     Status, Problem, Halt, Failed
-from Rattle.pki_validate.specs use Peer, check
+from Rattle.pki_validate.specs use Peer, check, e0, e1
+from Rattle.rattle_http_shared.specs.Sig use Entry
+from native.List use get_or
 from Rattle.fips180.specs.Sha2 use sha384
 
 -- "example.test" and "cat.test" in ASCII (PROFILE.md "ACME profile": phase 1 issues ACME
@@ -239,3 +241,91 @@ is_rest p = elim p [
 
 abbrev pub Rest : Phase → Bool → Type 0
 Rest p b = is_rest p ≡ true → b ≡ false
+
+-- The downloaded record is held exactly in `Downloaded`, and K with it.
+abbrev pub is_downloaded : Phase → Bool
+is_downloaded p = elim p [
+    Start ↦ false | Register ↦ false | Ordering ↦ false | Authorizing ↦ false
+  | Answering ↦ false | AwaitingAuthz ↦ false | Finalizing ↦ false | AwaitingOrder ↦ false
+  | Downloading ↦ false | Recovering ↦ false | Downloaded ↦ true | Installed ↦ false
+  | Stopped ↦ false ]
+
+-- K is held until it is installed (or the client stopped), and is the key the client was made
+-- with.
+abbrev pub is_spent : Phase → Bool
+is_spent p = elim p [
+    Start ↦ false | Register ↦ false | Ordering ↦ false | Authorizing ↦ false
+  | Answering ↦ false | AwaitingAuthz ↦ false | Finalizing ↦ false | AwaitingOrder ↦ false
+  | Downloading ↦ false | Recovering ↦ false | Downloaded ↦ false | Installed ↦ true
+  | Stopped ↦ true ]
+
+abbrev pub Held : Phase → Option Dl → Option (List ℕ) → List ℕ → Type 0
+Held p d k kp =
+  (is_downloaded p ≡ true → (x : Dl) × (d ≡ Some x))
+  × (is_downloaded p ≡ false → d ≡ None)
+  × (is_spent p ≡ false → k ≡ Some kp)
+  × KeyOk k kp
+
+-- ---- How a reply moves the client (ACME.md "Client's next step")
+
+-- The phases a reply may move the client to from each phase that sends: the same phase again
+-- (a `badNonce` retry before finalize, or a poll), the next phase of the flow, or `Stopped`.
+abbrev pub moves : Phase → Phase → Bool
+moves p q = elim p [
+    Start ↦ elim q [ Start ↦ false | Register ↦ true | Ordering ↦ false | Authorizing ↦ false
+      | Answering ↦ false | AwaitingAuthz ↦ false | Finalizing ↦ false | AwaitingOrder ↦ false
+      | Downloading ↦ false | Recovering ↦ false | Downloaded ↦ false | Installed ↦ false
+      | Stopped ↦ true ]
+  | Register ↦ elim q [ Start ↦ false | Register ↦ true | Ordering ↦ true | Authorizing ↦ false
+      | Answering ↦ false | AwaitingAuthz ↦ false | Finalizing ↦ false | AwaitingOrder ↦ false
+      | Downloading ↦ false | Recovering ↦ false | Downloaded ↦ false | Installed ↦ false
+      | Stopped ↦ true ]
+  | Ordering ↦ elim q [ Start ↦ false | Register ↦ false | Ordering ↦ true | Authorizing ↦ true
+      | Answering ↦ false | AwaitingAuthz ↦ false | Finalizing ↦ false | AwaitingOrder ↦ false
+      | Downloading ↦ false | Recovering ↦ false | Downloaded ↦ false | Installed ↦ false
+      | Stopped ↦ true ]
+  | Authorizing ↦ elim q [ Start ↦ false | Register ↦ false | Ordering ↦ false | Authorizing ↦ true
+      | Answering ↦ true | AwaitingAuthz ↦ false | Finalizing ↦ true | AwaitingOrder ↦ false
+      | Downloading ↦ false | Recovering ↦ false | Downloaded ↦ false | Installed ↦ false
+      | Stopped ↦ true ]
+  | Answering ↦ elim q [ Start ↦ false | Register ↦ false | Ordering ↦ false | Authorizing ↦ false
+      | Answering ↦ true | AwaitingAuthz ↦ true | Finalizing ↦ false | AwaitingOrder ↦ false
+      | Downloading ↦ false | Recovering ↦ false | Downloaded ↦ false | Installed ↦ false
+      | Stopped ↦ true ]
+  | AwaitingAuthz ↦ elim q [ Start ↦ false | Register ↦ false | Ordering ↦ false | Authorizing ↦ false
+      | Answering ↦ false | AwaitingAuthz ↦ true | Finalizing ↦ true | AwaitingOrder ↦ false
+      | Downloading ↦ false | Recovering ↦ false | Downloaded ↦ false | Installed ↦ false
+      | Stopped ↦ true ]
+  | Finalizing ↦ elim q [ Start ↦ false | Register ↦ false | Ordering ↦ false | Authorizing ↦ false
+      | Answering ↦ false | AwaitingAuthz ↦ false | Finalizing ↦ false | AwaitingOrder ↦ true
+      | Downloading ↦ true | Recovering ↦ false | Downloaded ↦ false | Installed ↦ false
+      | Stopped ↦ true ]
+  | AwaitingOrder ↦ elim q [ Start ↦ false | Register ↦ false | Ordering ↦ false | Authorizing ↦ false
+      | Answering ↦ false | AwaitingAuthz ↦ false | Finalizing ↦ false | AwaitingOrder ↦ true
+      | Downloading ↦ true | Recovering ↦ false | Downloaded ↦ false | Installed ↦ false
+      | Stopped ↦ true ]
+  | Downloading ↦ elim q [ Start ↦ false | Register ↦ false | Ordering ↦ false | Authorizing ↦ false
+      | Answering ↦ false | AwaitingAuthz ↦ false | Finalizing ↦ false | AwaitingOrder ↦ false
+      | Downloading ↦ false | Recovering ↦ false | Downloaded ↦ true | Installed ↦ false
+      | Stopped ↦ true ]
+  | Recovering ↦ elim q [ Start ↦ false | Register ↦ false | Ordering ↦ false | Authorizing ↦ false
+      | Answering ↦ false | AwaitingAuthz ↦ false | Finalizing ↦ false | AwaitingOrder ↦ true
+      | Downloading ↦ false | Recovering ↦ false | Downloaded ↦ false | Installed ↦ false
+      | Stopped ↦ true ]
+  | Downloaded ↦ false
+  | Installed ↦ false
+  | Stopped ↦ false ]
+
+-- (3) A certificate reply's body `obj` was accepted as `d`: the strict PEM decoder `dec` gives
+-- exactly two certificates, B's path check passed for them under the run anchor `a` for
+-- example.test at `now`, both verifications were appended `ok` to the log (`old` to `new`), and
+-- `d` holds their leaf and intermediate, the leaf key `kp` (K) and the order `o`.
+abbrev pub ChainOk : (List ℕ → Option (List (List ℕ))) → Obj → List ℕ → List ℕ × List ℕ × List ℕ
+    → List ℕ → Dl → ℕ → List Entry → List Entry → Type 0
+ChainOk dec obj kp a o d now old new =
+  (body : List ℕ) × (obj ≡ OChain body)
+  × (certs : List (List ℕ)) × (dec body ≡ Some certs) × (length certs ≡ 2)
+  × (d.peer.0 ≡ get_or certs 0 []) × (d.peer.1 ≡ get_or certs 1 []) × (d.peer.2 ≡ kp)
+  × (d.peer.3 ≡ EXAMPLE_TEST) × (d.order ≡ o)
+  × (check a certs EXAMPLE_TEST now ≡ None)
+  × (new ≡ old ++ [ e0 a certs true, e1 certs true ])

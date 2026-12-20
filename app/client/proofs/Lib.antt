@@ -5,8 +5,18 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
 from native.List use take_of_length-le
 from Rattle.cat_client.crate.needs use same-loop-i-preserved-goal, same-returns-goal
-from RattleGenerated.Prelude use List, length, take, ℕ, ◌≡◌, ◌≤◌, ◌++◌, ◌↔◌
+from RattleGenerated.Prelude use List, None, Some, length, take, inl, inr, true, false, ℕ, ◌≡◌, ◌≤◌, ◌++◌, ◌↔◌, [], ◌∷◌
 from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.cat_client.crate.needs use impl-Client-accept_chain-returns-clause-accepted-goal, impl-Client-on_reply-returns-clause-downloaded-goal
+from Rattle.rattle_http_shared.contracts use keys-Public65-read-Hidden, keys-AccountKey-read-Hidden, keys-TlsLeafKey-read-Hidden, sig-CryptoLog-read-Hidden
+from Rattle.pki_validate.contracts use TrustAnchor-read-Hidden, ValidatedPeer-read-Hidden
+from Rattle.cat_client.specs.Lemmas use framed-ok, none-of, two-elems
+from Rattle.pki_validate.specs use check, e0, e1
+from Rattle.cat_client.specs.Model use EXAMPLE_TEST
+from Rattle.cat_client.types use Downloading, Downloaded
+from Rattle.fips180.specs.Sha2 use sha384
+from native.List use get_or
+
 
 pub ruleset default_tactic = (auto)
 
@@ -27,3 +37,54 @@ same-returns known =
   let e : known.args.a.now ≡ known.args.b.now =
     sym (take_of_length-le known.args.a.now la) ∙ inv.2 ∙ take_of_length-le known.args.b.now lb in
   (λ _. e, λ _. refl)
+
+
+pub impl-Client-accept_chain-returns-clause-accepted {𝓁} : ⦃the-keys-Public65-read : keys-Public65-read-Hidden {𝓁}⦄ → ⦃the-keys-AccountKey-read : keys-AccountKey-read-Hidden {𝓁}⦄ → ⦃the-keys-TlsLeafKey-read : keys-TlsLeafKey-read-Hidden {𝓁}⦄ → ⦃the-sig-CryptoLog-read : sig-CryptoLog-read-Hidden {𝓁}⦄ → ⦃the-TrustAnchor-read : TrustAnchor-read-Hidden {𝓁}⦄ → ⦃the-ValidatedPeer-read : ValidatedPeer-read-Hidden {𝓁}⦄ → impl-Client-accept_chain-returns-clause-accepted-goal {𝓁}
+impl-Client-accept_chain-returns-clause-accepted generics known p hp =
+  let certs = known.in-Some.field-0 in
+  let ch : known.deref.result.now ≡ certs = known.deref.ensures.value in
+  let two : length certs ≡ 2 = sym known.len.ensures.value ∙ known.if-len-ne2.is in
+  let two2 : length known.deref.result.now ≡ 2 = ap length ch ∙ two in
+  let vs = known.validate_server in
+  elim known.match-validate_server.branch [
+    inl way ↦ absurd (cc (hp, way.value-is))
+  | inr way ↦
+      elim way.if-same.branch [
+        inl w ↦
+          let peq : way.in-Ok.field-0 ≡ p = cc (hp, way.value-is, w.value-is) in
+          let none = none-of _ (λ k sk. absurd (cc ((vs.ensures.structural k two2 sk).0, way.in-Ok.is))) in
+          let fr = framed-ok known.fields_of-self.anchor known.deref.result.now _ _ _ _ _ _ (vs.ensures.signed two2 none) way.in-Ok.is in
+          let pok = fr.1 in
+          let an : known.fields_of-self.anchor ≡ known.args.self.now.anchor = ap (λ s. s.anchor) (sym known.fields_of-self.is) in
+          let kp : known.fields_of-self.key_public ≡ known.args.self.now.key_public = ap (λ s. s.key_public) (sym known.fields_of-self.is) in
+          let pk : p.2 ≡ known.args.self.now.key_public =
+            ap (λ q. q.2) (sym peq) ∙ sym way.leaf_public.ensures.value ∙ sym way.to_bytes.ensures.value
+              ∙ way.same.ensures.value.0 w.if-same.is ∙ way.to_bytes-in-Ok.ensures.value ∙ kp in
+          (certs,
+           sym known.decode_chain.ensures.value ∙ known.in-Some.is,
+           two,
+           ap (λ q. q.0) (sym peq) ∙ pok.0 ∙ ap (λ c. get_or c 0 []) ch,
+           ap (λ q. q.1) (sym peq) ∙ pok.1 ∙ ap (λ c. get_or c 1 []) ch,
+           pk,
+           ap (λ q. q.3) (sym peq) ∙ pok.3,
+           ap (λ q. q.4) (sym peq) ∙ pok.4 ∙ ap (λ a. sha384 a.2) an,
+           ap (λ a. check a certs EXAMPLE_TEST known.args.now) (sym an) ∙ ap (λ c. check known.fields_of-self.anchor c EXAMPLE_TEST known.args.now) (sym ch) ∙ none,
+           fr.0 ∙ ap (λ a. known.args.log.old.entries ++ [ e0 a known.deref.result.now true, e1 known.deref.result.now true ]) an
+                ∙ ap (λ c. known.args.log.old.entries ++ [ e0 known.args.self.now.anchor c true, e1 c true ]) ch)
+      | inr w ↦ absurd (cc (hp, way.value-is, w.value-is)) ] ]
+
+pub impl-Client-on_reply-returns-clause-downloaded {𝓁} : ⦃the-keys-Public65-read : keys-Public65-read-Hidden {𝓁}⦄ → ⦃the-keys-AccountKey-read : keys-AccountKey-read-Hidden {𝓁}⦄ → ⦃the-keys-TlsLeafKey-read : keys-TlsLeafKey-read-Hidden {𝓁}⦄ → ⦃the-sig-CryptoLog-read : sig-CryptoLog-read-Hidden {𝓁}⦄ → ⦃the-TrustAnchor-read : TrustAnchor-read-Hidden {𝓁}⦄ → ⦃the-ValidatedPeer-read : ValidatedPeer-read-Hidden {𝓁}⦄ → impl-Client-on_reply-returns-clause-downloaded-goal {𝓁}
+impl-Client-on_reply-returns-clause-downloaded generics known d hd hn =
+  elim known.match-phase.branch [
+    inl way ↦ elim way.got_chain.ensures.out [
+        inl st ↦ absurd (grind (hd, hn, st, way.self-is, known.end-self, known.fields_of-self.is))
+      | inr g ↦
+          let dd : d ≡ g.0 = grind (hd, g.1, way.self-is, known.end-self) in
+          let ph : known.args.self.old.phase ≡ Downloading = ap (λ s. s.phase) known.fields_of-self.is ∙ way.in-Downloading.is in
+          let nph : known.args.self.new.phase ≡ Downloaded = grind (g.1, way.self-is, known.end-self) in
+          let pin = known.pinned.ensures.value.0 known.if-not-pinned.is in
+          let kp : known.args.self.old.key_public ≡ known.fields_of-self.key_public = ap (λ s. s.key_public) known.fields_of-self.is in
+          let an : known.args.self.old.anchor ≡ known.fields_of-self.anchor = ap (λ s. s.anchor) known.fields_of-self.is in
+          let od : known.args.self.old.order ≡ known.fields_of-self.order = ap (λ s. s.order) known.fields_of-self.is in
+          (ph, nph, refl, pin, g.2, rw (dd, kp, an, od) g.3) ]
+  | inr way ↦ absurd (grind (hd, hn, way.react.ensures.kept, way.self-is, known.end-self, known.fields_of-self.is)) ]

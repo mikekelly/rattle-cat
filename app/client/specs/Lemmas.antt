@@ -1,0 +1,42 @@
+-- Lemmas for cat_client's proofs: what B's `validate_server` says of an `Ok`, and small list
+-- facts.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], false, inl, inr, length, true, ℕ, ◌++◌,
+    ◌∷◌, ◌≡◌, ◌⊎◌
+from native.List use get_or
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from Rattle.pki_validate.specs use Framed, Peer, e0, e1, peer_ok
+from Rattle.pki_validate.types use ValidationError
+from Rattle.rattle_http_shared.specs.Sig use Entry
+
+-- After the structural checks passed, an `Ok` of `validate_server` appended exactly the two `ok`
+-- verifications, and its peer is `peer_ok`'s.
+pub framed-ok : (a : List ℕ × List ℕ × List ℕ) (c : List (List ℕ)) (e : List ℕ) (old new : List Entry)
+    (r : Result Peer ValidationError) (lim : ℕ) (p : Peer)
+  → Framed a c e old new r lim → r ≡ Ok p
+  → (new ≡ old ++ [ e0 a c true, e1 c true ]) × peer_ok a c e (length old) p
+framed-ok a c e old new r lim p f rp = elim f [
+    inl x ↦ absurd (cc (x.1, rp))
+  | inr f2 ↦ elim f2 [
+      inl x ↦ absurd (cc (x.1, rp))
+    | inr f3 ↦ elim f3 [
+        inl x ↦ absurd (cc (x.1, rp))
+      | inr f4 ↦ elim f4 [
+          inl x ↦ absurd (cc (x.1, rp))
+        | inr x ↦
+            let pp : x.2 ≡ p = cc (x.3, rp) in
+            (x.1, subst (λ q. peer_ok a c e (length old) q) pp x.4) ] ] ] ]
+
+-- A value that is no `Some` is `None`.
+pub none-of : (x : Option ℕ) → ((k : ℕ) → x ≡ Some k → ⊥) → x ≡ None
+none-of None h = refl
+none-of (Some k) h = absurd (h k refl)
+
+-- A list of two is its two elements.
+pub two-elems : (c : List (List ℕ)) → length c ≡ 2 → c ≡ [ get_or c 0 [], get_or c 1 [] ]
+two-elems [] h = absurd (omega h)
+two-elems (x ∷ []) h = absurd (omega h)
+two-elems (x ∷ (y ∷ [])) h = refl
+two-elems (x ∷ (y ∷ (z ∷ w))) h = absurd (omega h)
