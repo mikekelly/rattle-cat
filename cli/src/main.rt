@@ -38,7 +38,9 @@
 //! (`-` while there is none).
 //!
 //! Diagnostic reads, outside the trace semantics: `NOW order O` answers `order STATUS CERT ERROR`
-//! (`-` for none); `NOW authz Z` answers `authz STATUS`; `NOW cert K` answers `cert SERIAL SIG` or
+//! (`-` for none); `NOW orders A` answers `orders` and the ids of account A's orders in creation
+//! order (what `OrderListR A` names; `-` for none); `NOW authz Z` answers `authz STATUS`; `NOW
+//! challenge C` answers `challenge STATUS ATTEMPT VALIDATED ERROR` (`-` for none); `NOW cert K` answers `cert SERIAL SIG` or
 //! `cert none`; `NOW issued` answers the number of issued serials, the store's length and the
 //! number of outstanding tokens. They read the state through `cat_acme::view` as it is: no
 //! expiry, no ownership check, no transition (they are not I4's authenticated requests, and NOW
@@ -61,7 +63,7 @@ use cat_acme::acme::{transition, AcmeRequest, Input, Operation, Principal, Valid
 use cat_acme::standin::{signer_disabled, signer_drop, signer_run};
 use cat_acme::view::{self, Counters};
 use cat_acme::{
-    AccountId, AuthzId, AuthzStatus, CertId, ChallengeId, Completion, Config, Csr, CsrError,
+    AccountId, AuthzId, AuthzStatus, CertId, ChallengeId, ChallengeStatus, Completion, Config, Csr, CsrError,
     CsrFault, Decision, Effect, EntryId, Finding, HttpReply, OpId, OpInput, OrderId, OrderStatus,
     Outcome, Policy, Problem, Profile, Resource, SignAuthorization, SignError, SignerResult,
     StaleReason, State,
@@ -565,6 +567,64 @@ fn operation(fields: &Vec<Vec<u8>>, k: usize) -> Option<(Operation, Option<Resul
     None
 }
 
+fn challenge_word(s: ChallengeStatus) -> &'static [u8] {
+    match s {
+        ChallengeStatus::Pending => b"pending",
+        ChallengeStatus::Processing => b"processing",
+        ChallengeStatus::Valid => b"valid",
+        ChallengeStatus::Invalid => b"invalid",
+    }
+}
+
+fn challenge_line(d: &Driver, c: ChallengeId) -> Vec<u8> {
+    let mut out = Vec::new();
+    match view::challenge(&d.state, c) {
+        None => out.extend_from_slice(b"challenge none"),
+        Some(x) => {
+            out.extend_from_slice(b"challenge ");
+            out.extend_from_slice(challenge_word(x.status));
+            out.push(b' ');
+            text::push_decimal(&mut out, x.attempt);
+            out.push(b' ');
+            match x.validated {
+                Some(t) => text::push_decimal(&mut out, t),
+                None => out.push(b'-'),
+            }
+            out.push(b' ');
+            match x.error {
+                Some(p) => out.extend_from_slice(problem_word(p)),
+                None => out.push(b'-'),
+            }
+        }
+    }
+    out.push(b'\n');
+    out
+}
+
+/// The ids of account a's orders, in creation order (what an `OrderListR a` reply names).
+fn orders_line(d: &Driver, a: AccountId) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"orders");
+    let n = view::order_count(&d.state);
+    let mut any = false;
+    let mut i: usize = 0;
+    while i < n {
+        if let Some(x) = view::order(&d.state, OrderId { ix: i }) {
+            if x.account.ix == a.ix {
+                out.push(b' ');
+                text::push_decimal(&mut out, i as u64);
+                any = true;
+            }
+        }
+        i += 1;
+    }
+    if !any {
+        out.extend_from_slice(b" -");
+    }
+    out.push(b'\n');
+    out
+}
+
 fn authz_line(d: &Driver, z: AuthzId) -> Vec<u8> {
     let mut out = Vec::new();
     match view::authz(&d.state, z) {
@@ -592,6 +652,14 @@ fn answer(d: &mut Driver, fields: &Vec<Vec<u8>>) -> Option<Vec<u8>> {
     if n == 3 && text::same(word, b"order") {
         let o = OrderId { ix: text::index(fields[2].as_slice())? };
         return Some(order_line(d, o));
+    }
+    if n == 3 && text::same(word, b"challenge") {
+        let c = ChallengeId { ix: text::index(fields[2].as_slice())? };
+        return Some(challenge_line(d, c));
+    }
+    if n == 3 && text::same(word, b"orders") {
+        let a = AccountId { ix: text::index(fields[2].as_slice())? };
+        return Some(orders_line(d, a));
     }
     if n == 3 && text::same(word, b"authz") {
         let z = AuthzId { ix: text::index(fields[2].as_slice())? };

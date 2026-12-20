@@ -11,7 +11,7 @@ timed input, its overflow rows included) or the stand-in signer (exactly the twi
 (`-` before the first). Each expected line is the twin's answer in acme/twin/specs/Kats.antt,
 OpKats.antt or acme/laws/specs/Traces.antt, cited by theorem name.
 
-The `order`, `authz`, `cert` and `issued` lines are diagnostic reads of the state, outside the
+The `order`, `orders`, `authz`, `challenge`, `cert` and `issued` lines are diagnostic reads of the state, outside the
 trace semantics (no expiry, no ownership check, no transition); so is the driver's end-of-input
 cleanup (it drops each authorization it still holds through the stand-in, unprinted).
 """
@@ -165,9 +165,58 @@ TRACES = {
         ("1002 challenge-result 0 1 invalid", f"applied - {N}"),
         ("1002 order 0", "order invalid - -"),  # challenge_validation_order
         ("1002 authz 0", "authz invalid"),  # challenge_validation_authz
+        ("1002 challenge 0", "challenge invalid 1 - unauthorized"),
     ]),
-    "challenge_stale_attempt": ("approve", TO_READY + [
+    # A result for a challenge that is already valid (Kats challenge_stale_attempt).
+    "challenge_result_after_valid": ("approve", TO_READY + [
         ("1003 challenge-result 0 1 invalid", f"stale-wrongstage - {N}"),  # challenge_stale_attempt
+        ("1003 challenge 0", "challenge valid 1 1002 -"),
+    ]),
+    # A live wrong attempt: the challenge is processing at attempt 1 and a result for attempt 2
+    # (or 0) arrives: Stale Mismatch, the challenge stays processing; the right one applies.
+    "challenge_wrong_attempt": ("approve", TO_READY[:3] + [
+        ("1002 challenge 0", "challenge processing 1 - -"),
+        ("1002 challenge-result 0 2 valid", f"stale-mismatch - {N}"),
+        ("1002 challenge-result 0 0 invalid", f"stale-mismatch - {N}"),
+        ("1002 challenge 0", "challenge processing 1 - -"),
+        ("1002 authz 0", "authz pending"),
+        ("1002 challenge-result 0 1 valid", f"applied - {N}"),
+        ("1002 challenge 0", "challenge valid 1 1002 -"),
+        ("1002 order 0", "order ready - -"),
+    ]),
+    # R4 (A-CR3): the owner's order list names its orders, in creation order; another account
+    # gets 403, an unknown account 404.
+    "get_orders": ("approve", [
+        ("1000 key 05 new-account", f"reply-201-account-0 - {N}"),
+        ("1000 key 06 new-account", f"reply-201-account-1 - {N}"),
+        (f"1000 by 0 new-order {EXAMPLE} {TOK}", f"reply-201-order-0 - {N}"),
+        (f"1000 by 1 new-order {EXAMPLE} {TOK}", f"reply-201-order-1 - {N}"),
+        (f"1000 by 0 new-order {EXAMPLE} {TOK}", f"reply-201-order-2 - {N}"),
+        ("1001 by 0 get-orders 0", f"reply-200-orders-0 - {N}"),
+        ("1001 orders 0", "orders 0 2"),
+        ("1001 by 1 get-orders 1", f"reply-200-orders-1 - {N}"),
+        ("1001 orders 1", "orders 1"),
+        ("1001 by 1 get-orders 0", f"reply-403-unauthorized - {N}"),
+        ("1001 by 0 get-orders 7", f"reply-404-malformed - {N}"),
+        ("1001 by 7 get-orders 7", f"reply-404-malformed - {N}"),
+        ("1001 key 05 get-orders 0", f"reply-400-malformed - {N}"),
+    ]),
+    # response_delivery for the other POSTs: each reply is lost and the request repeated. The
+    # state is as committed: newAccount with the same key returns the same account; newOrder is
+    # not idempotent and creates a new order; a repeated challenge ack returns the challenge
+    # unchanged, with no second validation.
+    "lost_other_posts": ("approve", [
+        ("1000 key 05 new-account", f"reply-201-account-0 - {N}"),
+        ("1000 key 05 new-account", f"reply-200-account-0 - {N}"),  # existing_account
+        (f"1000 by 0 new-order {EXAMPLE} {TOK}", f"reply-201-order-0 - {N}"),
+        (f"1000 by 0 new-order {EXAMPLE} {TOK}", f"reply-201-order-1 - {N}"),
+        ("1000 orders 0", "orders 0 1"),
+        ("1001 by 0 respond 0", f"reply-200-challenge-0 validate-0-1-{TOK}-05 {N}"),
+        ("1001 by 0 respond 0", f"reply-200-challenge-0 - {N}"),
+        ("1001 challenge 0", "challenge processing 1 - -"),
+        ("1002 challenge-result 0 1 valid", f"applied - {N}"),
+        ("1002 by 0 respond 0", f"reply-200-challenge-0 - {N}"),
+        ("1002 challenge 0", "challenge valid 1 1002 -"),
     ]),
     "sign_failed": ("approve", TO_SIGNING + [
         ("1003 signer-run 0 error", "applied - 1/1/0/0/0/0"),
@@ -336,6 +385,7 @@ TRACES = {
     "deadline": ("approve", ORDERED[1:] + [
         ("4599 by 0 respond 0", f"reply-200-challenge-0 validate-0-1-{TOK}-05 {N}"),
         ("4600 challenge-result 0 1 valid", f"stale-wrongstage - {N}"),  # deadline_result_stale
+        ("4600 challenge 0", "challenge invalid 1 - -"),  # deadline_challenge_invalid
         ("4600 order 0", "order invalid - -"),  # deadline_order_invalid
     ]),
     "signer_untimed": ("approve", ORDERED + [

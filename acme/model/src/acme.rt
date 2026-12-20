@@ -84,9 +84,10 @@ impl Model for Validity {
     ghost Invalid = { specs.acme.Invalid };
 }
 
-/// The twin's `Input` but for the signer's, which go to the signer stand-in (`op::signer_run`,
-/// `op::signer_drop`) with their `SignAuthorization`: the twin's `step` on a `SignerIn` input is
-/// `signer_step` on the state as it is (Acme.antt `prepare`, `dispatch`).
+/// The twin's timed `Input`s. The fourth, `SignerIn`, goes to the stand-in signer
+/// (`standin::signer_run`, `standin::signer_drop`) with the `SignAuthorization` it carries: the
+/// twin's `step` on a `SignerIn` input is `signer_step` on the state as it is (Acme.antt
+/// `prepare`, `dispatch`).
 #[derive(Drop)]
 pub enum Input {
     Request(AcmeRequest, Option<Result<Csr, CsrError>>),
@@ -328,7 +329,7 @@ fn expire_challenges(now: u64, zs: &[Authz], cs: &[Challenge]) -> Vec<Challenge>
 
 /// Row X, first in every transition but the signer's.
 #[total]
-pub fn expire(s: &mut State, now: u64)
+pub(crate) fn expire(s: &mut State, now: u64)
     ensures { s.new ≡ specs.acme.expire now s.old }
 {
     let orders = expire_orders(now, &s.authzs, &s.orders);

@@ -560,7 +560,7 @@ fn reconcile(s: &mut State, o: OpId, f: Finding) -> (Vec<Effect>, Outcome)
 
 /// One input of the operation sub-machine: exactly the twin's `op_step` on the whole state.
 #[total]
-pub fn op_transition(s: &mut State, cfg: &Config, input: OpInput, now: u64) -> (Vec<Effect>, Outcome)
+pub(crate) fn op_transition(s: &mut State, cfg: &Config, input: OpInput, now: u64) -> (Vec<Effect>, Outcome)
     ensures { (s.new, result.0, result.1) ≡ specs.op.op_step cfg.now s.old input now }
 {
     match input {

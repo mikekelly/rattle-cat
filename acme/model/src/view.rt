@@ -149,3 +149,11 @@ pub fn op_count(s: &State) -> usize
 {
     s.ops.len()
 }
+
+/// The number of orders.
+#[total]
+pub fn order_count(s: &State) -> usize
+    ensures { result ≡ length s.now.orders }
+{
+    s.orders.len()
+}

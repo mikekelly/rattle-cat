@@ -553,9 +553,10 @@ impl Model for Token {
 }
 
 /// `Sign(SignAuthorization)`'s token: linear (no `Drop`, no `Clone`), with private fields, so
-/// only this crate makes one (`op::op_transition`, row P1) and only the signer stand-in
-/// (`op::signer_run`, `op::signer_drop`) takes one apart, by move. Its model is the twin's
-/// `Token`, the same value that P1 appends to the state's `tokens`.
+/// only this crate makes one (`op::op_transition`, row P1) and only the stand-in signer
+/// (`standin::signer_run`, `standin::signer_drop`) takes one apart, by move. Its model is the
+/// twin's `Token`, the same value that P1 appends to the state's `tokens`, and the twin's signer
+/// inputs carry it whole.
 pub struct SignAuthorization {
     op: OpId,
     tbs: Tbs,
