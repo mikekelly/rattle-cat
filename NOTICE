@@ -1,0 +1,11 @@
+rattle-cat (rattle_cat)
+Copyright (c) 2026 Mike Kelly. MIT License: LICENSE
+
+It includes material from the following projects, under their own licences.
+
+Rattle
+  https://github.com/anthropics/rattle, commit 3237c1496bb7566637d2bacf51c67d8c984d4e56
+  Copyright 2026 Anthropic PBC. Apache License 2.0: third_party/rattle/LICENSE.txt, with
+  Rattle's NOTICE in third_party/rattle/NOTICE.txt
+  - MODULE.bazel repeats, modified, the Rust toolchain settings of rattle/MODULE.bazel.
+  - .bazelrc repeats some settings of rattle/.bazelrc.
