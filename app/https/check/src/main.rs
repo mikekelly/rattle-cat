@@ -12,6 +12,11 @@
 //   both connections end with close_notify and TLS Close.
 // - `truncated`: the transport reports EOF to the client in the middle of the response: the
 //   client's E fails as truncated (AppEof without close_notify), and no response is delivered.
+// - `request-truncated`: the server's transport reports EOF after the first record of a
+//   two-record request: E's server fails Truncated, dispatches nothing, and what it admitted is a
+//   proper prefix of what the client's TLS accepted.
+// - `garbage-to-server`: a whole record of a content type TLS 1.3 never uses: TLS fails with an
+//   alert, nothing reaches E, and the connection finishes once the alert is written.
 // One check per process (LogIds and IssuerIds are taken once per process), named by argv[1].
 // - `two-connections` (F-CR7): one `ServerCredential` for two consecutive connections; the
 //   first completes; the second gets a configuration only once F-CR7 is ruled. Today it reports
@@ -47,6 +52,38 @@ fn request(path: &[u8]) -> Request {
         target: path.to_vec(),
         fields: vec![field(b"Host", b"cat.test:443"), field(b"Connection", b"close")],
         body: Vec::new(),
+    }
+}
+
+fn truncated(r: Option<http1_engine::Reason>) -> bool {
+    match r {
+        Some(http1_engine::Reason::Broken(http1_types::Failure::Truncated)) => true,
+        _ => false,
+    }
+}
+
+fn reason_name(r: Option<http1_engine::Reason>) -> &'static str {
+    match r {
+        None => "none",
+        Some(http1_engine::Reason::Refusal(_)) => "refusal",
+        Some(http1_engine::Reason::Broken(http1_types::Failure::Truncated)) => "truncated",
+        Some(http1_engine::Reason::Broken(_)) => "broken",
+        Some(http1_engine::Reason::Misuse) => "misuse",
+        Some(http1_engine::Reason::Unencodable) => "unencodable",
+    }
+}
+
+fn big_post() -> Request {
+    Request {
+        method: Method::Post,
+        target: b"/upload".to_vec(),
+        fields: vec![
+            field(b"Host", b"cat.test:443"),
+            field(b"Content-Type", b"application/octet-stream"),
+            field(b"Content-Length", b"20000"),
+            field(b"Connection", b"close"),
+        ],
+        body: vec![7u8; 20000],
     }
 }
 
@@ -124,6 +161,13 @@ struct Outcome {
 /// bytes per write. With `cut = Some(c)`, once the server has responded only c more of its bytes
 /// reach the client, and then the client's transport reports EOF.
 fn run(w: &mut World, max: usize, cut: Option<usize>) -> Result<Outcome, String> {
+    run_with(w, max, cut, None)
+}
+
+/// As `run`; with `req_cut = Some(c)`, a POST with a 20,000-byte body (two TLS records) is sent
+/// instead of the GET, and once the client has submitted it only c more client bytes reach the
+/// server, whose transport then reports EOF.
+fn run_with(w: &mut World, max: usize, cut: Option<usize>, req_cut: Option<usize>) -> Result<Outcome, String> {
     w.count += 1;
     let cfg = match w.cred.for_connection() {
         Some(c) => c,
@@ -139,9 +183,28 @@ fn run(w: &mut World, max: usize, cut: Option<usize>) -> Result<Outcome, String>
     let mut got_request: Option<Request> = None;
     let mut got_response: Option<Response> = None;
     let mut left: Option<usize> = None;
+    let mut req_left: Option<usize> = None;
     let mut idle = 0;
     while idle < 3 {
-        let mut moved = carry(&mut client, &mut server, max);
+        let mut moved = false;
+        match (req_cut, req_left) {
+            (Some(_), Some(0)) => {
+                if !server.read_closed() {
+                    server.net_eof(NOW);
+                    moved = true;
+                }
+            }
+            (Some(_), Some(l)) => {
+                let before = client.net_output().len();
+                if carry(&mut client, &mut server, if l < max { l } else { max }) {
+                    moved = true;
+                    let after = client.net_output().len();
+                    let n = if before > after { before - after } else { l };
+                    req_left = Some(if l > n { l - n } else { 0 });
+                }
+            }
+            _ => moved = carry(&mut client, &mut server, max),
+        }
         let lim = match (cut, left) {
             (Some(_), Some(l)) => if l < max { l } else { max },
             _ => max,
@@ -161,7 +224,17 @@ fn run(w: &mut World, max: usize, cut: Option<usize>) -> Result<Outcome, String>
             moved = true;
         }
         if client.ready_to_submit() {
-            client.submit(&request(b"/check"), NOW);
+            match req_cut {
+                None => {
+                    client.submit(&request(b"/check"), NOW);
+                }
+                Some(c) => {
+                    // The client's Finished may still be queued ahead of the request.
+                    let pre = client.net_output().len();
+                    client.submit(&big_post(), NOW);
+                    req_left = Some(c + pre);
+                }
+            }
             moved = true;
         }
         if let Some(r) = server.take_request() {
@@ -264,6 +337,54 @@ fn main() -> u8 {
                 Err(e) => report(n, Err(format!("second connection: {}", e)), &mut failures),
             },
         }
+    } else if n == "request-truncated" {
+        // The first record of the request (16,384 bytes of E's encoding, plus TLS's overhead)
+        // reaches the server, then EOF: E's server fails Truncated, dispatches nothing, and the
+        // EOF is a truncation (no close_notify).
+        match run_with(&mut w, usize::MAX, None, Some(16384 + 22)) {
+            Ok(o) => {
+                let mut v: Result<(), String> = Ok(());
+                if o.request.is_some() {
+                    v = Err(String::from("a truncated request was dispatched"));
+                } else if o.server.facts().is_none() {
+                    v = Err(String::from("handshake incomplete"));
+                } else if o.server.app_eof() != Some(false) {
+                    v = Err(format!("server eof {:?}", o.server.app_eof()));
+                } else if !truncated(o.server.http_failure()) {
+                    v = Err(format!("E did not fail as truncated: {}; admitted {} sent {}; server alert {:?} eof {:?} broken {:?}",
+                        reason_name(o.server.http_failure()), o.server.admitted().len(), o.client.sent().len(), o.server.alert(), o.server.app_eof(), o.server.broken()));
+                } else if o.server.admitted().is_empty() || o.server.admitted().len() >= o.client.sent().len() {
+                    v = Err(format!("admitted {} of {} sent", o.server.admitted().len(), o.client.sent().len()));
+                } else if o.server.admitted() != &o.client.sent()[..o.server.admitted().len()] {
+                    v = Err(String::from("admitted is not a prefix of what the client sent"));
+                }
+                report(n, v, &mut failures);
+            }
+            Err(e) => report(n, Err(e), &mut failures),
+        }
+    } else if n == "garbage-to-server" {
+        // A record that is not TLS where a ClientHello is expected: TLS fails, and nothing
+        // reaches E.
+        let r = (|| -> Result<(), String> {
+            let cfg = w.cred.for_connection().ok_or("no ServerConfig")?;
+            let se = server_entropy(&mut w).ok_or("server entropy")?;
+            let slog = new_log(&mut w.ids);
+            let mut server = Conn::server(cfg, slog, se, b"cat.test:443", imf_date(NOW).as_slice(), NOW).ok_or("server open")?;
+            // One whole record of content type 0x47 ('G'), which no TLS 1.3 record has.
+            server.net_input(&[0x47, 0x03, 0x03, 0x00, 0x02, 0x00, 0x00], NOW);
+            let k = server.net_output().len();
+            if k > 0 {
+                server.net_written(k, NOW);
+            }
+            if server.alert().is_none() || server.facts().is_some() || !server.admitted().is_empty() || server.take_request().is_some() {
+                return Err(format!("alert {:?} facts {} admitted {}", server.alert(), server.facts().is_some(), server.admitted().len()));
+            }
+            if !server.finished() {
+                return Err(String::from("not finished after the alert was written"));
+            }
+            Ok(())
+        })();
+        report(n, r, &mut failures);
     } else if n == "loopback" || n == "loopback-pin-refused" || n == "loopback-two" {
         report(n, loopback(&mut w, n), &mut failures);
     } else if n == "truncated" {
@@ -312,7 +433,7 @@ fn loopback(w: &mut World, name: &str) -> Result<(), String> {
         let anchor = pki_validate::anchor_from_root(root.as_slice())?;
         let cfg = ClientConfig::new(anchor, b"cat.test")?;
         let auth = format!("cat.test:{}", port).into_bytes();
-        let link = client_link(port, cfg, ids, auth.as_slice(), 200, now).ok()?;
+        let link = client_link(port, cfg, ids, auth.as_slice(), now).ok()?;
         let req = Request { method: Method::Get, target: b"/health".to_vec(), fields: vec![field(b"Host", auth.as_slice()), field(b"Connection", b"close")], body: Vec::new() };
         Some(Fetch::new(link, req))
     };
@@ -346,7 +467,7 @@ fn loopback(w: &mut World, name: &str) -> Result<(), String> {
             let anchor = pki_validate::anchor_from_root(w.root.as_slice())?;
             let cfg = ClientConfig::new(anchor, b"cat.test")?;
             let auth = format!("cat.test:{}", port).into_bytes();
-            let link = client_link(port, cfg, ids, auth.as_slice(), 201, now).ok()?;
+            let link = client_link(port, cfg, ids, auth.as_slice(), now).ok()?;
             let req = Request { method: Method::Get, target: b"/health".to_vec(), fields: vec![field(b"Host", auth.as_slice()), field(b"Connection", b"close")], body: Vec::new() };
             Some(Fetch::new(link, req))
         };

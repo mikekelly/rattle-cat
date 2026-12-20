@@ -167,7 +167,7 @@ fn main() -> u8 {
                 seen.socket = true;
                 moved = true;
                 next_id += 1;
-                match server_link(sock, &mut cred, &mut ids, auth.as_bytes(), next_id, now) {
+                match server_link(sock, &mut cred, &mut ids, auth.as_bytes(), now) {
                     Ok(l) => link = Some(l),
                     Err(_) => seen.refused_no_config += 1, // F-CR7 SEAM: closed without TLS
                 }

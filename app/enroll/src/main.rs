@@ -87,7 +87,6 @@ fn ca_exchange(
     boot: &[u8],
     boot_key: &Public65,
     target: &[u8],
-    id: u32,
     records: &mut TlsRecords,
     seen: &mut Seen,
 ) -> Option<Response> {
@@ -95,7 +94,7 @@ fn ca_exchange(
     let cfg = ClientConfig::new(anchor, b"cat.test")?;
     let auth = format!("cat.test:{}", port).into_bytes();
     let now = now_secs();
-    let link = client_link(port, cfg, ids, auth.as_slice(), id, now).ok()?;
+    let link = client_link(port, cfg, ids, auth.as_slice(), now).ok()?;
     seen.socket = true;
     let mut f = Fetch::new(link, get(auth.as_slice(), target));
     let check = |facts: &HandshakeFacts| pinned(facts, boot, boot_key);
@@ -131,7 +130,7 @@ fn acme_seam(
     records: &mut TlsRecords,
     seen: &mut Seen,
 ) -> Option<(Vec<u8>, Vec<u8>, TlsLeafKey)> {
-    let _ = ca_exchange(ids, port, root, boot, boot_key, b"/directory", 1, records, seen);
+    let _ = ca_exchange(ids, port, root, boot, boot_key, b"/directory", records, seen);
     None
 }
 
@@ -184,7 +183,7 @@ fn origin_and_health(
         let anchor = anchor_from_root(root_v.as_slice())?;
         let cfg = ClientConfig::new(anchor, b"example.test")?;
         let auth = format!("example.test:{}", port).into_bytes();
-        let link = client_link(port, cfg, ids, auth.as_slice(), 2000, now).ok()?;
+        let link = client_link(port, cfg, ids, auth.as_slice(), now).ok()?;
         Some(Fetch::new(link, get(auth.as_slice(), b"/health")))
     };
     let leaf_v = leaf.clone();

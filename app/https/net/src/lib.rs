@@ -168,7 +168,20 @@ impl Link {
 
 /// A server connection on a freshly accepted socket, if the credential still has a
 /// configuration for it (F-CR7) and entropy is available. `auth` is E's `host ":" port`.
-pub fn server_link(sock: TcpStream, cred: &mut ServerCredential, ids: &mut rattle_http_shared::sig::LogIds, auth: &[u8], id: u32, now: u64) -> Result<Link, &'static str> {
+/// The connection's id in the observation records (`c` + this number): the client's ephemeral
+/// port, which both ends see (the server as its peer's port, the client as its own), so that
+/// the CA's server-side records and enroll's client-side records of one connection correlate
+/// (B5). 0 if the port cannot be read.
+fn conn_number(sock: &TcpStream, server: bool) -> u32 {
+    let a = if server { sock.peer_addr() } else { sock.local_addr() };
+    match a {
+        Ok(addr) => addr.port() as u32,
+        Err(_) => 0,
+    }
+}
+
+pub fn server_link(sock: TcpStream, cred: &mut ServerCredential, ids: &mut rattle_http_shared::sig::LogIds, auth: &[u8], now: u64) -> Result<Link, &'static str> {
+    let id = conn_number(&sock, true);
     let cfg = match cred.for_connection() {
         Some(c) => c,
         None => return Err("no_server_config"),
@@ -186,11 +199,12 @@ pub fn server_link(sock: TcpStream, cred: &mut ServerCredential, ids: &mut rattl
 }
 
 /// A client connection to 127.0.0.1:port for one request, if entropy is available.
-pub fn client_link(port: u16, cfg: tls_engine::ClientConfig, ids: &mut rattle_http_shared::sig::LogIds, auth: &[u8], id: u32, now: u64) -> Result<Link, &'static str> {
+pub fn client_link(port: u16, cfg: tls_engine::ClientConfig, ids: &mut rattle_http_shared::sig::LogIds, auth: &[u8], now: u64) -> Result<Link, &'static str> {
     let sock = match connect_loopback(port) {
         Ok(s) => s,
         Err(_) => return Err("connect"),
     };
+    let id = conn_number(&sock, false);
     let e = match client_entropy() {
         Some(e) => e,
         None => return Err("entropy"),
@@ -462,9 +476,8 @@ impl HttpsServer {
                 moved = true;
                 self.accepted += 1;
                 self.next_id += 1;
-                let id = self.next_id;
                 let auth = self.auth.clone();
-                match server_link(sock, &mut self.cred, ids, auth.as_slice(), id, now) {
+                match server_link(sock, &mut self.cred, ids, auth.as_slice(), now) {
                     Ok(l) => self.link = Some(l),
                     Err(_) => self.refused += 1,
                 }
