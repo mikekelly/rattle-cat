@@ -21,10 +21,16 @@
 //! - **(1) One finalize.** `next` emits a finalize request only when none was emitted before
 //!   (`fin` false), and sets `fin`; nothing clears it (`once`). Trace: `fin-once`, `fin-none`.
 //! - **(2) T5-lost, I-L.** A lost finalize reply (`on_lost`, or a reply from an unpinned
-//!   connection) moves to `Recovering`. Trace: `t5-lost`: every later run sends a prefix of HEAD
-//!   newNonce, POST-as-GET of the order (repeated), POST-as-GET of the certificate, and nothing
-//!   else (`recovery-no-finalize`); step: the order is polled again only after a `processing`
-//!   reply (`polled`), the certificate URL is from O's `valid` order (`certificate`).
+//!   connection, with the finalize itself in flight: `fin`) moves to `Recovering`. Trace:
+//!   `t5-lost` (prefix safety, for any run, interrupted or not): every later run sends a prefix of
+//!   HEAD newNonce, POST-as-GET of the order (repeated), POST-as-GET of the certificate, and
+//!   nothing else (`recovery-no-finalize`); `t5-recovered` (exact, once `Recovered`): a run that
+//!   ends in `Downloaded` sent exactly the whole sequence, the certificate request to the final
+//!   certificate URL c, and c is the `certificate` of a `valid` order in a reply the client acted
+//!   on in that run; step: the order is polled again only after a `processing` reply (`polled`).
+//! - **Nonces.** A reply acted on leaves exactly its own non-empty `Replay-Nonce`, or none
+//!   (`replay`); without one, the next POST is preceded by HEAD newNonce in the same phase
+//!   (`specs.fetching`), and after a loss the client stops instead (`nonce`).
 //! - **(3) `Downloaded(D, K, O)`** is entered only from a 200 reply to the POST-as-GET of O's
 //!   certificate URL on a pinned connection, whose body the strict PEM decoder makes exactly two
 //!   certificates that B's `validate_server` accepts under the run anchor for `example.test`,
@@ -38,6 +44,8 @@
 //!   leaf (`check_enrolled(peer, bootstrap_der, bootstrap_public)`), validated for `cat.test`
 //!   under the run anchor (`pinned`); otherwise it is a lost reply (`unpinned`). `sign` refuses
 //!   an unpinned peer.
+//!
+//! Replies are decoded by `decode_reply` (src/reply.rs, Tested), over C's bounded JSON parser.
 //!
 //! Choices: a `badNonce` is retried once only before finalize; finalize is never retried, and a
 //! `badNonce` or any refusal after it fails closed (so (1) holds of requests, not only of accepted
