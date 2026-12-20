@@ -26,13 +26,13 @@
 // is the one place that hands a configuration to a new server connection: switch it when F-CR7
 // is ruled (a borrowed configuration, or `Server::retire`).
 
-use crate::{server_send, ClientRead, NetIn, Sent, ServerRead};
+use crate::{server_send, ClientRead, ClientTls, NetIn, Sent, ServerRead};
 pub use crate::NET_IN_MAX;
 use http1_engine::{Action as HAction, Client as HClient, Reason, Server as HServer, Step as HStep};
 use http1_types::{Request, Response};
 use rattle_http_shared::sig::CryptoLog;
 use tls_engine::{
-    Client as TClient, ClientConfig, ClientEntropy, HandshakeFacts, Server as TServer, ServerConfig, ServerEntropy,
+    ClientConfig, ClientEntropy, HandshakeFacts, Server as TServer, ServerConfig, ServerEntropy,
     Step as TStep, TlsAction, TlsEvent,
 };
 
@@ -55,16 +55,23 @@ pub enum Broken {
     Unencodable,
 }
 
+/// The client's engine is the core's `ClientTls` (every client step goes through its proved fold,
+/// which keeps the completion's facts); the server's is D2's `Server` itself.
 enum Tls {
-    C(TClient),
+    C(ClientTls),
     S(TServer),
 }
 
 impl Tls {
-    fn step(&mut self, ev: TlsEvent, now: u64) -> TStep {
+    /// One step: what TLS consumed, its actions (the client's without its completion), and
+    /// whether the client completed in it.
+    fn step(&mut self, ev: TlsEvent, now: u64) -> (usize, Vec<TlsAction>, bool) {
         match self {
             Tls::C(c) => c.step(ev, now),
-            Tls::S(s) => s.step(ev, now),
+            Tls::S(s) => {
+                let TStep { consumed, actions } = s.step(ev, now);
+                (consumed, actions, false)
+            }
         }
     }
     fn output(&self) -> &[u8] {
@@ -186,7 +193,7 @@ impl Conn {
     /// A client connection: TLS under `cfg` (owning the fresh `log`); E's client for authority
     /// `auth` is opened by `submit`, once the handshake is complete.
     pub fn client(cfg: ClientConfig, log: CryptoLog, e: ClientEntropy, auth: &[u8], now: u64) -> Conn {
-        let tls = Tls::C(TClient::new(cfg, log, e));
+        let tls = Tls::C(ClientTls::new(cfg, log, e));
         let mut c = new_conn(tls, Side::CWaiting, auth);
         c.start(now);
         c
@@ -195,7 +202,7 @@ impl Conn {
     /// Whether the client may `submit` now: the handshake is complete, nothing submitted yet,
     /// and the connection is still running.
     pub fn ready_to_submit(&self) -> bool {
-        self.facts.is_some() && matches!(self.side, Side::CWaiting) && !self.finished() && self.alert.is_none() && !self.app_closed
+        self.facts().is_some() && matches!(self.side, Side::CWaiting) && !self.finished() && self.alert.is_none() && !self.app_closed
     }
 
     /// The client's one request, after the driver has checked the peer (`facts().peer()`). False,
@@ -227,8 +234,8 @@ impl Conn {
     }
 
     fn start(&mut self, now: u64) {
-        let st = self.tls.step(TlsEvent::NetInput(&[]), now);
-        self.apply(st.actions, now);
+        let (_, actions, _) = self.tls.step(TlsEvent::NetInput(&[]), now);
+        self.apply(actions, now);
         self.pump(now);
     }
 
@@ -255,8 +262,13 @@ impl Conn {
     pub fn read_closed(&self) -> bool {
         self.tls_closed || self.alert.is_some() || self.app_eof.is_some() || self.broken.is_some()
     }
+    /// The completion's facts: for the client, those `ClientTls` kept from its own engine's step
+    /// (proved to satisfy D2's `CFacts` against the engine's current state).
     pub fn facts(&self) -> Option<&HandshakeFacts> {
-        self.facts.as_ref()
+        match &self.tls {
+            Tls::C(c) => c.facts().as_ref(),
+            Tls::S(_) => self.facts.as_ref(),
+        }
     }
     pub fn alert(&self) -> Option<u8> {
         self.alert
@@ -332,12 +344,12 @@ impl Conn {
                 self.net_in.clear();
                 return;
             }
-            let st = self.tls.step(TlsEvent::NetInput(self.net_in.bytes()), now);
-            if !self.net_in.consume(st.consumed) {
+            let (consumed, actions, client_done) = self.tls.step(TlsEvent::NetInput(self.net_in.bytes()), now);
+            if !self.net_in.consume(consumed) {
                 self.broken = Some(Broken::ConsumedTooMuch);
                 return;
             }
-            let completed = self.apply(st.actions, now);
+            let completed = self.apply(actions, now) || client_done;
             self.pump(now);
             if !completed || self.net_in.bytes().is_empty() {
                 break;
@@ -354,8 +366,8 @@ impl Conn {
             return;
         }
         self.net_in.clear();
-        let st = self.tls.step(TlsEvent::NetEof, now);
-        self.apply(st.actions, now);
+        let (_, actions, _) = self.tls.step(TlsEvent::NetEof, now);
+        self.apply(actions, now);
         self.pump(now);
     }
 
@@ -369,8 +381,8 @@ impl Conn {
             return;
         }
         self.exposed -= k;
-        let st = self.tls.step(TlsEvent::NetWriteCompleted(k), now);
-        self.apply(st.actions, now);
+        let (_, actions, _) = self.tls.step(TlsEvent::NetWriteCompleted(k), now);
+        self.apply(actions, now);
         self.pump(now);
     }
 
@@ -423,7 +435,7 @@ impl Conn {
     }
 
     fn on_app_data(&mut self, d: &[u8], now: u64) {
-        if self.facts.is_none() {
+        if self.facts().is_none() {
             self.broken = Some(Broken::AppDataBeforeHandshake);
             return;
         }
@@ -441,9 +453,12 @@ impl Conn {
                 }
             }
             Side::CReading(mut c) => {
-                let fed = match &self.facts {
-                    Some(f) => c.feed(f, d),
-                    None => None,
+                let fed = match &self.tls {
+                    Tls::C(t) => match t.facts() {
+                        Some(f) => c.feed(f, d),
+                        None => None,
+                    },
+                    Tls::S(_) => None,
                 };
                 self.side = Side::CReading(c);
                 match fed {
@@ -535,8 +550,8 @@ impl Conn {
             return;
         }
         self.app_closed = true;
-        let st = self.tls.step(TlsEvent::AppClose, now);
-        self.apply(st.actions, now);
+        let (_, actions, _) = self.tls.step(TlsEvent::AppClose, now);
+        self.apply(actions, now);
     }
 
     /// E's output to TLS, one chunk at a time, while TLS takes it.
@@ -556,9 +571,9 @@ impl Conn {
                     (Side::SWriting(http), r)
                 }
                 Side::CReading(mut c) => {
-                    let r = match (&mut self.tls, &self.facts) {
-                        (Tls::C(t), Some(f)) => c.send(t, f, &mut self.sent, &mut acts, now),
-                        _ => Sent::Idle,
+                    let r = match &mut self.tls {
+                        Tls::C(t) => t.send(&mut c, &mut self.sent, &mut acts, now),
+                        Tls::S(_) => Sent::Idle,
                     };
                     (Side::CReading(c), r)
                 }

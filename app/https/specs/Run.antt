@@ -1,0 +1,210 @@
+-- The concrete fold of D2's client steps (lead's follow-up to CR-6): `ClientTls` is the only owner
+-- of the adapter's `tls_engine::Client`, so every `Client::step` the adapter makes is one of its
+-- steps, starting from `Client::new`. Its invariant `ClientRun` is what D2's run theorems
+-- (`client-history`, `client-at-most-once`; rattle-tls 698a395 tls/engine/proofs/Lib.antt) say
+-- of such a run, folded over the adapter's actual calls: at most one HandshakeComplete so far,
+-- and the kept completion's facts satisfy `CFacts` (`Pm`) against the engine's current
+-- configuration, log and transcript.
+--
+-- D2's grow lemmas live in its `proofs/`, which another crate cannot import (Rattle's
+-- REFERENCE: only `lemmas/` is importable), so the ones this fold needs are re-proved below
+-- from D2's exported definitions, following D2's own proofs (rattle-tls 698a395,
+-- tls/engine/proofs/Lib.antt: shok-grow, eeok-grow, valok-th, valok-log, clienths-grow,
+-- peerfacts-grow, cfacts-grow, pm-grow, extends-refl).
+
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, true, ℕ, [], ◌++◌, ◌≡◌, ◌⊎◌, ◌∷◌, ◌≤◌
+from std.List use append-nil, append_assoc
+from native.List use drop, get_elem?
+from std.Path use refl, subst, sym
+from Rattle.rattle_http_shared.specs.Sig use Entry, Log, log
+from Rattle.pki_validate.specs use Peer
+from Rattle.tls_hscrypto.types use HandshakeSecrets
+from Rattle.tls_engine.types use C, Machine, S
+from Rattle.tls_engine.specs use CFacts, ClientHsOk, DoneOk, EeOk, Extends, PeerFacts, Pm, ShOk, ValOk
+from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Facts, Fail, HandshakeComplete, NeedInput, NetWrite
+from Rattle.tls_engine.specs use AllDone, Once, hcs
+from RattleGenerated.Prelude use cond, not, false, ◌&&◌, ◌+◌, inl, inr
+
+-- `ClientTls`'s invariant, over the engine's `complete` flag and role state m: n completions
+-- so far, and the kept facts.
+abbrev pub ClientRun : Bool → Machine → ℕ → Option Facts → Type 0
+ClientRun complete m n fo =
+    ((n ≡ 0) × (fo ≡ None))
+    ⊎ ((n ≡ 1) × (complete ≡ true) × (f : Facts) × (fo ≡ Some f) × Pm m f)
+
+pub shok-grow : (th x : List ℕ) (v su g : ℕ) → ShOk th v su g → ShOk (th ++ x) v su g
+shok-grow th x _ _ _ h = (h.0, h.1, h.2 ++ x, grind (append_assoc, h.3), h.4, h.5, h.6, h.7, h.8, h.9)
+
+pub eeok-grow : (th x : List ℕ) → EeOk th → EeOk (th ++ x)
+eeok-grow th x h = (h.0, h.1, h.2 ++ x, grind (append_assoc, h.3), h.4, h.5, h.6)
+
+pub valok-th : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (t : ℕ) (th x : List ℕ) (entries : List Entry) (peer : Option Peer)
+    → ValOk a e t th entries peer → ValOk a e t (th ++ x) entries peer
+valok-th _ _ _ _ _ _ None h = absurd h
+valok-th _ _ _ th x _ (Some p) h =
+    (h.0, h.1, h.2 ++ x, grind (append_assoc, h.3), h.4, h.5, h.6, h.7, h.8, h.9, h.10, h.11, h.12, h.13)
+
+pub valok-log : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (t : ℕ) (th : List ℕ) (entries x : List Entry) (peer : Option Peer)
+    → ValOk a e t th entries peer → ValOk a e t th (entries ++ x) peer
+valok-log _ _ _ _ _ _ None h = absurd h
+valok-log _ _ _ _ entries x (Some p) h =
+    (h.0, h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8, h.9, h.10, h.11 ++ x, grind (append_assoc, h.12), h.13)
+
+pub clienths-grow : (th x private : List ℕ) (hs : Option HandshakeSecrets) → ClientHsOk th private hs → ClientHsOk (th ++ x) private hs
+clienths-grow _ _ _ None h = absurd h
+clienths-grow th x private (Some g) h =
+    (h.0, h.1 ++ x, grind (append_assoc, h.2), h.3, h.4, h.5, h.6, h.7, h.8, h.9, h.10, h.11, h.12, h.13, h.14)
+
+pub peerfacts-grow : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (lg lg' : Log) (th ys : List ℕ) (xs : List Entry) (i : ℕ)
+    (peer : Option Peer) → lg'.id ≡ lg.id → lg'.entries ≡ lg.entries ++ xs
+    → PeerFacts a e lg th i peer → PeerFacts a e lg' (th ++ ys) i peer
+peerfacts-grow a e lg lg' th ys xs i peer idq enq h =
+    (h.0,
+     rw enq (valok-log a e h.0 (th ++ ys) lg.entries xs peer (valok-th a e h.0 th ys lg.entries peer h.1)),
+     h.2, h.3, h.4, h.5, clienths-grow th ys h.5 (Some h.4) h.6,
+     h.7 ++ ys, h.8, grind (append_assoc, h.9),
+     h.10, h.11 ++ xs, grind (append_assoc, enq, h.12),
+     subst (λ k. DoneOk (log k h.10) h.8 h.2 i h.4.server_finished h.4.client_finished) (sym idq) h.13)
+
+pub cfacts-grow : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (lg lg' : Log) (th ys : List ℕ) (xs : List Entry) (f : Facts)
+    → lg'.id ≡ lg.id → lg'.entries ≡ lg.entries ++ xs → CFacts a e lg th f → CFacts a e lg' (th ++ ys) f
+cfacts-grow a e lg lg' th ys xs f idq enq h =
+    (h.0, shok-grow th ys f.version f.suite f.group h.1, eeok-grow th ys h.2,
+     peerfacts-grow a e lg lg' th ys xs f.cv_index f.peer idq enq h.3)
+
+pub pm-grow : (m m' : Machine) (f : Facts) → Extends m m' → Pm m f → Pm m' f
+pm-grow (C c) (C c') f e h =
+    rw (e.0, e.5) (cfacts-grow c.cfg.anchor c.cfg.expected c.log c'.log c.th e.4 e.2 f e.1 e.3 h)
+pm-grow (C c) (S s) f e h = absurd e
+pm-grow (S s) (C c) f e h = absurd e
+pm-grow (S s) (S s') f e h = tt
+
+pub extends-refl : (m : Machine) → Extends m m
+extends-refl (C c) = (refl, refl, [], grind (append-nil), [], grind (append-nil))
+extends-refl (S s) = tt
+
+-- The facts of the first HandshakeComplete in a list of actions.
+abbrev pub first_hc : List Action → Option Facts
+first_hc [] = None
+first_hc (NeedInput ∷ r) = first_hc r
+first_hc (NetWrite _ ∷ r) = first_hc r
+first_hc (HandshakeComplete f ∷ r) = Some f
+first_hc (AppData _ ∷ r) = first_hc r
+first_hc (AppEof _ ∷ r) = first_hc r
+first_hc (Close ∷ r) = first_hc r
+first_hc (Fail _ ∷ r) = first_hc r
+
+-- The first completion so far, after one more action.
+abbrev pub next_hc : Option Facts → Action → Option Facts
+next_hc (Some g) a = Some g
+next_hc None (HandshakeComplete f) = Some f
+next_hc None NeedInput = None
+next_hc None (NetWrite _) = None
+next_hc None (AppData _) = None
+next_hc None (AppEof _) = None
+next_hc None Close = None
+next_hc None (Fail _) = None
+
+pub first_hc-snoc : (p : List Action) (a : Action) → first_hc (p ++ (a ∷ [])) ≡ next_hc (first_hc p) a
+first_hc-snoc [] (HandshakeComplete f) = refl
+first_hc-snoc [] NeedInput = refl
+first_hc-snoc [] (NetWrite n) = refl
+first_hc-snoc [] (AppData d) = refl
+first_hc-snoc [] (AppEof b) = refl
+first_hc-snoc [] Close = refl
+first_hc-snoc [] (Fail x) = refl
+first_hc-snoc (NeedInput ∷ r) a = first_hc-snoc r a
+first_hc-snoc (NetWrite _ ∷ r) a = first_hc-snoc r a
+first_hc-snoc (HandshakeComplete f ∷ r) a = refl
+first_hc-snoc (AppData _ ∷ r) a = first_hc-snoc r a
+first_hc-snoc (AppEof _ ∷ r) a = first_hc-snoc r a
+first_hc-snoc (Close ∷ r) a = first_hc-snoc r a
+first_hc-snoc (Fail _ ∷ r) a = first_hc-snoc r a
+
+-- No first completion: no completion at all.
+pub first-none : (xs : List Action) → first_hc xs ≡ None → hcs xs ≡ 0
+first-none [] e = refl
+first-none (NeedInput ∷ r) e = first-none r e
+first-none (NetWrite _ ∷ r) e = first-none r e
+first-none (HandshakeComplete f ∷ r) e = absurd (cc e)
+first-none (AppData _ ∷ r) e = first-none r e
+first-none (AppEof _ ∷ r) e = first-none r e
+first-none (Close ∷ r) e = first-none r e
+first-none (Fail _ ∷ r) e = first-none r e
+
+some-inj : {A : Type 0} {x y : A} → Some x ≡ Some y → x ≡ y
+some-inj e = grind (e)
+
+-- A first completion: at least one completion, and it satisfies what every completion does.
+pub first-some : (P : Facts → Type 0) (xs : List Action) (f : Facts) → first_hc xs ≡ Some f → AllDone P xs
+    → (1 ≤ hcs xs) × P f
+first-some P [] f e h = absurd (cc e)
+first-some P (NeedInput ∷ r) f e h = first-some P r f e h.1
+first-some P (NetWrite _ ∷ r) f e h = first-some P r f e h.1
+first-some P (HandshakeComplete g ∷ r) f e h = (omega, subst P (some-inj e) h.0)
+first-some P (AppData _ ∷ r) f e h = first-some P r f e h.1
+first-some P (AppEof _ ∷ r) f e h = first-some P r f e h.1
+first-some P (Close ∷ r) f e h = first-some P r f e h.1
+first-some P (Fail _ ∷ r) f e h = first-some P r f e h.1
+
+
+-- A list whose element 0 is x is x followed by the rest.
+pub head-split : {A : Type 0} (l : List A) (x : A) → get_elem? l 0 ≡ Some x → l ≡ x ∷ drop 1 l
+head-split [] x e = absurd (cc e)
+head-split (y ∷ r) x e = grind (e)
+
+-- An action that is not a completion leaves the first completion as it was.
+pub next_hc-keep : (o : Option Facts) (a : Action) → ((f : Facts) → a ≡ HandshakeComplete f → ⊥) → next_hc o a ≡ o
+next_hc-keep (Some g) a h = refl
+next_hc-keep None (HandshakeComplete f) h = absurd (h f refl)
+next_hc-keep None NeedInput h = refl
+next_hc-keep None (NetWrite _) h = refl
+next_hc-keep None (AppData _) h = refl
+next_hc-keep None (AppEof _) h = refl
+next_hc-keep None Close h = refl
+next_hc-keep None (Fail _) h = refl
+
+-- How many completions a step's first completion stands for, and the facts kept after it.
+abbrev pub count_hc : Option Facts → ℕ
+count_hc None = 0
+count_hc (Some _) = 1
+
+abbrev pub keep_hc : Option Facts → Option Facts → Option Facts
+keep_hc (Some f) g = Some f
+keep_hc None g = g
+
+pub opt-split : (o : Option Facts) → (o ≡ None) ⊎ ((f : Facts) × (o ≡ Some f))
+opt-split None = inl refl
+opt-split (Some f) = inr (f, refl)
+
+once-sets : (c c' : Bool) (k : ℕ) → k ≡ 0 + cond (not c && c') 1 0 → 1 ≤ k → (c ≡ false) × (c' ≡ true)
+once-sets false true k e h = (refl, refl)
+once-sets false false k e h = absurd (omega (e, h))
+once-sets true c' k e h = absurd (omega (e, h))
+
+once-done : (c' : Bool) (k : ℕ) → k ≡ 0 + cond (not true && c') 1 0 → k ≡ 0
+once-done c' k e = grind (e)
+
+-- **One step of the fold.** If the run so far satisfies `ClientRun` and the next `Client::step`
+-- meets its contract (`extends`, `history`, `once`), the run with that step does too, with the
+-- step's first completion counted and kept (unless one was already kept).
+pub run-step : (c c' : Bool) (m m' : Machine) (n : ℕ) (fo : Option Facts) (acts : List Action)
+    → ClientRun c m n fo → Extends m m' → AllDone (Pm m') acts → Once c c' [] acts
+    → ClientRun c' m' (n + count_hc (first_hc acts)) (keep_hc fo (first_hc acts))
+run-step c c' m m' n fo acts (inl h0) ext hist once =
+    elim (opt-split (first_hc acts)) [
+      inl e ↦
+        let z : hcs acts ≡ 0 = first-none acts e in
+        inl (grind (h0.0, e), grind (h0.1, e))
+    | inr fe ↦
+        let fs = first-some (Pm m') acts fe.0 fe.1 hist in
+        let st = once-sets c c' (hcs acts) once.1 fs.0 in
+        inr (grind (h0.0, fe.1), st.1, fe.0, grind (h0.1, fe.1), fs.1)
+    ]
+run-step c c' m m' n fo acts (inr h1) ext hist once =
+    let c1 : c' ≡ true = once.0 h1.1 in
+    let z : hcs acts ≡ 0 = once-done c' (hcs acts) (subst (λ b. hcs acts ≡ 0 + cond (not b && c') 1 0) h1.1 once.1) in
+    elim (opt-split (first_hc acts)) [
+      inl e ↦ inr (grind (h1.0, e), c1, h1.2, grind (h1.3, e), pm-grow m m' h1.2 ext h1.4)
+    | inr fe ↦ absurd (omega (z, (first-some (Pm m') acts fe.0 fe.1 hist).0))
+    ]

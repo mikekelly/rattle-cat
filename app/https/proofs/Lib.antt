@@ -2,10 +2,10 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from RattleGenerated.Prelude use List, drop, length, ℕ, ◌++◌, ◌≡◌, ◌≤◌, ◌+◌, ◌-◌
+from RattleGenerated.Prelude use List, drop, length, ℕ, ◌++◌, ◌≡◌, ◌≤◌, ◌+◌, ◌-◌, ◌∷◌, [], inl, inr
 from std.List use append-nil, append_assoc
 from native.List use length-append, drop-drop, length-drop
-from std.Path use ap, sym, ◌∙◌
+from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.cat_https.crate.needs use
     impl-ServerRead-feed-invariant_of-self-goal, impl-ClientRead-feed-invariant_of-self-goal,
     impl-ClientRead-send-invariant_of-self-goal
@@ -13,6 +13,8 @@ from Rattle.rfc9112.specs.Engine use SInput, CInput, CWritten, server_step, clie
 from Rattle.rfc9112theorems.specs.Lemmas.Agree use server-step-agree, cons_of, server_after
 from Rattle.rfc9112theorems.specs.Lemmas.AgreeClient use client-step-agree, ccons_of, client_after
 from Rattle.rfc9112theorems.specs.Lemmas.Mixed use client-ack-after
+from Rattle.cat_https.crate.needs use impl-ClientTls-step-acts-preserved-goal, impl-ClientTls-step-invariant_of-self-goal, impl-ClientTls-send-invariant_of-self-goal
+from Rattle.cat_https.specs.Run use ClientRun, first_hc, next_hc, first_hc-snoc, head-split, next_hc-keep, first-none, first-some, pm-grow, opt-split, run-step, count_hc, keep_hc
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
 
@@ -82,3 +84,73 @@ impl-ClientRead-send-invariant_of-self known =
   let s0 : known.borrow-written.new ≡ client_after au m (drop (a + k) r) y =
     E ∙ ack.0 ∙ ap (λ w. client_after au m w y) (drop-drop k a r) in
   record { agree = (s0, inv.1, omega (known.if-len-k.is, lr, ia), inv.3) }
+
+pub impl-ClientTls-step-acts-preserved {𝓁} : impl-ClientTls-step-acts-preserved-goal {𝓁}
+impl-ClientTls-step-acts-preserved known =
+  let inv = known.acts.invariant in
+  let p = inv.0 in
+  let a = known.remove-a.result in
+  let hd = head-split known.acts.rest a known.remove-a.ensures.value in
+  let rn : known.borrow-remove.new ≡ drop 1 known.acts.rest = grind (known.remove-a.ensures.rest) in
+  let sp : known.acts.rest ≡ a ∷ known.borrow-remove.new = grind (hd, rn) in
+  let e1 : known.step-consumed.result.actions ≡ (p ++ [ a ]) ++ known.borrow-remove.new =
+    grind (inv.1, sp, append_assoc p [ a ] known.borrow-remove.new) in
+  let snoc = first_hc-snoc p a in
+  let og = opt-split known.acts.got in
+  let e2 : known.match-a.got ≡ first_hc (p ++ [ a ]) =
+    elim known.match-a.branch [
+      inl w ↦
+        elim w.if-is_none.branch [
+          inl v ↦ grind (snoc, inv.2, w.in-HandshakeComplete.is, w.got-is, v.if-is_none.is, v.got-is, w.is_none.ensures.value, og)
+        | inr v ↦ grind (snoc, inv.2, w.in-HandshakeComplete.is, w.got-is, v.if-is_none.is, v.got-is, w.is_none.ensures.value, og)
+        ]
+    | inr (inl w) ↦ grind (snoc, inv.2, w.got-is, next_hc-keep known.acts.got a (λ f e. absurd (cc (sym w.in-NeedInput.is ∙ e))))
+    | inr (inr (inl w)) ↦ grind (snoc, inv.2, w.got-is, next_hc-keep known.acts.got a (λ f e. absurd (cc (sym w.in-NetWrite.is ∙ e))))
+    | inr (inr (inr (inl w))) ↦ grind (snoc, inv.2, w.got-is, next_hc-keep known.acts.got a (λ f e. absurd (cc (sym w.in-AppData.is ∙ e))))
+    | inr (inr (inr (inr (inl w)))) ↦ grind (snoc, inv.2, w.got-is, next_hc-keep known.acts.got a (λ f e. absurd (cc (sym w.in-AppEof.is ∙ e))))
+    | inr (inr (inr (inr (inr (inl w))))) ↦ grind (snoc, inv.2, w.got-is, next_hc-keep known.acts.got a (λ f e. absurd (cc (sym w.in-Close.is ∙ e))))
+    | inr (inr (inr (inr (inr (inr w))))) ↦ grind (snoc, inv.2, w.got-is, next_hc-keep known.acts.got a (λ f e. absurd (cc (sym w.in-Fail.is ∙ e))))
+    ] in
+  (p ++ [ a ], e1, e2)
+
+pub impl-ClientTls-step-invariant_of-self {𝓁} : impl-ClientTls-step-invariant_of-self-goal {𝓁}
+impl-ClientTls-step-invariant_of-self known =
+  let inv0 = known.invariant_of-self.run in
+  let li = known.acts.invariant in
+  let empty : known.acts.rest ≡ [] = grind (known.acts-test.is, known.len.ensures.value) in
+  let pall : known.step-consumed.result.actions ≡ li.0 = grind (li.1, empty, append-nil li.0) in
+  let gotf : known.acts.got ≡ first_hc known.step-consumed.result.actions = grind (li.2, pall) in
+  let ens = known.step-consumed.ensures in
+  let rs = run-step known.fields_of-self.tls.e.conn.complete known.borrow-step.new.e.conn.complete
+             known.fields_of-self.tls.e.m known.borrow-step.new.e.m known.fields_of-self.hcs known.fields_of-self.facts
+             known.step-consumed.result.actions inv0 ens.extends ens.history ens.once in
+  let og = opt-split known.acts.got in
+  let of = opt-split known.fields_of-self.facts in
+  let hn : known.if-done.self-hcs ≡ known.fields_of-self.hcs + count_hc (first_hc known.step-consumed.result.actions) =
+    elim known.if-done.branch [
+      inl w ↦ grind (w.if-done.is, w.self-hcs-is, known.is_some-done.ensures.value, gotf, og)
+    | inr w ↦ grind (w.if-done.is, w.self-hcs-is, known.is_some-done.ensures.value, gotf, og)
+    ] in
+  let hf : known.if-is_none-2.self-facts ≡ keep_hc known.fields_of-self.facts (first_hc known.step-consumed.result.actions) =
+    elim known.if-is_none-2.branch [
+      inl w ↦ grind (w.if-is_none-2.is, w.self-facts-is, known.is_none-2.ensures.value, gotf, of)
+    | inr w ↦ grind (w.if-is_none-2.is, w.self-facts-is, known.is_none-2.ensures.value, gotf, of)
+    ] in
+  record { run =
+    subst (λ x. ClientRun known.borrow-step.new.e.conn.complete known.borrow-step.new.e.m x known.if-is_none-2.self-facts) (sym hn)
+      (subst (λ y. ClientRun known.borrow-step.new.e.conn.complete known.borrow-step.new.e.m (known.fields_of-self.hcs + count_hc (first_hc known.step-consumed.result.actions)) y) (sym hf) rs) }
+
+pub impl-ClientTls-send-invariant_of-self {𝓁} : impl-ClientTls-send-invariant_of-self-goal {𝓁}
+impl-ClientTls-send-invariant_of-self known =
+  let inv0 = known.invariant_of-self.run in
+  elim known.match-facts.branch [
+    inl w ↦
+      let tr = w.send.ensures.tls_run in
+      elim inv0 [
+        inl h ↦ absurd (cc (sym h.1 ∙ w.in-Some.is))
+      | inr h ↦
+          record { run = inr (h.0, grind (w.self-tls-is, tr.1 h.1), h.2, h.3,
+            rw w.self-tls-is (pm-grow known.fields_of-self.tls.e.m w.borrow-send.new.e.m h.2 tr.0 h.4)) }
+      ]
+  | inr w ↦ record { run = rw w.self-tls-is inv0 }
+  ]

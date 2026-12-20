@@ -1,8 +1,11 @@
 -- The vocabulary of cat_https's contracts: the read invariants, the bounds and the send outcome
 -- (Model.antt), re-exported so that clauses name them `specs.NAME`; and the lemmas that make the
--- read invariants E's `feed` / `feed_mixed` relations (Feed.antt).
+-- read invariants E's `feed` / `feed_mixed` relations (Feed.antt); the fold of D2's client steps
+-- (Run.antt).
 
 pub mod Model
 pub mod Feed
+pub mod Run
 
 pub from Rattle.cat_https.specs.Model use *
+pub from Rattle.cat_https.specs.Run use ClientRun

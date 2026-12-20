@@ -15,6 +15,8 @@ rattle_library(
         "@rattle_http_shared//rattle_http_shared",
         "@rattle_pki//validate:pki_validate",
         "@rattle_tls//tls/engine:tls_engine",
+        "@rattle_tls//tls/engine/spec:tls_engine_spec",
+        "@rattle_tls//tls/hscrypto:tls_hscrypto",
     ],
     visibility = ["//visibility:public"],
 )

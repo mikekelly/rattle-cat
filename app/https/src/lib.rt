@@ -24,6 +24,16 @@
 //!   also the next k of the request E queued at submit (`take k (drop acked req)`), so the
 //!   accepted offers concatenate to `take acked req`. If TLS consumed 0 (back pressure)
 //!   nothing changes; any other count is `Broken` and E is told nothing.
+//! - **D2's client run, folded** (`ClientTls`, `specs/Run.antt`): the adapter's client engine is
+//!   owned by `ClientTls`, so every `Client::step` the adapter makes (its `step`, and the
+//!   `AppSend` in its `send`) is one of its steps from `Client::new` on. Its invariant
+//!   `ClientRun` holds after each, by `run-step` from `Client::step`'s `extends`, `history` and
+//!   `once` ensures (rattle-tls 698a395, CR-6): at most one `HandshakeComplete` so far, and the
+//!   facts it kept satisfy D2's `CFacts` (`Pm`) against the engine's current configuration, log
+//!   and transcript, the conclusion of D2's `client-history` / `client-at-most-once` for this
+//!   concrete run. The client's E gets bytes only with those facts (`conn`). Not provable here:
+//!   that the run starts with `complete` false (`Client::new` has no contract), so
+//!   `client-no-early-appdata`'s premise is not discharged for the concrete run.
 //! - **Handshake gate.** `feed` and the two send functions take a `&HandshakeFacts`, which only
 //!   D2's engines make (its fields are private and it has no public constructor), as they emit
 //!   `HandshakeComplete`: no byte reaches E, and no E byte reaches `AppSend`, without one in
@@ -45,9 +55,13 @@
 use core::marker::Model;
 use http1_engine::{Client as HClient, Server as HServer, Step as HStep};
 use http1_types::{Method, Request};
-use tls_engine::{Client as TClient, HandshakeFacts, Server as TServer, Step as TStep, TlsAction, TlsEvent};
+use rattle_http_shared::sig::CryptoLog;
+use tls_engine::{Client as TClient, ClientConfig, ClientEntropy, HandshakeFacts, Server as TServer, Step as TStep, TlsAction, TlsEvent};
 
 ghost { use Rattle.rfc9112.specs.Engine as eng };
+ghost { use Rattle.tls_engine.specs as tlss };
+ghost { use Rattle.tls_engine.types as tlstypes };
+ghost { use Rattle.tls_engine_spec.specs.Conn as tsp };
 
 pub mod conn;
 
@@ -337,6 +351,110 @@ pub fn server_send(http: &mut HServer, tls: &mut TServer, hs: &HandshakeFacts, s
     Sent::Accepted(k, st)
 }
 
+// ---- D2's client engine, folded
+
+/// D2's client engine, owned here so that every `Client::step` the adapter makes is one of
+/// `ClientTls`'s (`step`, or the `AppSend` inside `send`), from `Client::new` on: the concrete
+/// fold of D2's run theorems over the adapter's own calls. Invariant `specs.ClientRun`: at most
+/// one `HandshakeComplete` emitted so far, and its facts, kept here, satisfy `CFacts` (`Pm`)
+/// against the engine's current configuration, log and transcript.
+#[derive(Drop)]
+pub struct ClientTls {
+    tls: TClient,
+    hcs: usize,
+    facts: Option<HandshakeFacts>,
+    ghost run: { specs.ClientRun tls.e.conn.complete tls.e.m hcs facts },
+}
+
+impl Model for ClientTls {
+    ghost Value = { Bool × tlstypes.Machine × ℕ × Option tsp.Facts };
+    ghost ClientTls = { λ tls hcs facts. (tls.e.conn.complete, tls.e.m, hcs, facts) };
+}
+
+impl ClientTls {
+    /// D2's client under `cfg`, owning the fresh `log`; nothing emitted yet.
+    #[partial]
+    pub fn new(cfg: ClientConfig, log: CryptoLog, e: ClientEntropy) -> ClientTls
+        ensures { (result.2 ≡ 0) × (result.3 ≡ None) }
+    {
+        ClientTls { tls: TClient::new(cfg, log, e), hcs: 0, facts: None }
+    }
+
+    /// One `Client::step`. A `HandshakeComplete` is not returned: its facts are kept (the first
+    /// one's; D2 emits at most one); the other actions are returned in order, with whether a
+    /// completion was among them.
+    #[partial]
+    pub fn step(&mut self, ev: TlsEvent, now: u64) -> (usize, Vec<TlsAction>, bool)
+        ensures kept { (f : tsp.Facts) → self.old.3 ≡ Some f → self.new.3 ≡ Some f }
+    {
+        let TStep { consumed, actions } = self.tls.step(ev, now);
+        let mut rest = actions;
+        let mut out: Vec<TlsAction> = Vec::new();
+        let mut got: Option<HandshakeFacts> = None;
+        'acts: while rest.len() > 0 {
+            let a = rest.remove(0);
+            match a {
+                TlsAction::HandshakeComplete(f) => {
+                    if got.is_none() {
+                        got = Some(f);
+                    }
+                }
+                TlsAction::NeedInput => out.push(TlsAction::NeedInput),
+                TlsAction::NetWrite(n) => out.push(TlsAction::NetWrite(n)),
+                TlsAction::AppData(d) => out.push(TlsAction::AppData(d)),
+                TlsAction::AppEof { close_notify } => out.push(TlsAction::AppEof { close_notify }),
+                TlsAction::Close => out.push(TlsAction::Close),
+                TlsAction::Fail(x) => out.push(TlsAction::Fail(x)),
+            }
+        }
+        let done = got.is_some();
+        if done {
+            self.hcs = self.hcs + 1;
+        }
+        if self.facts.is_none() {
+            self.facts = got;
+        }
+        (consumed, out, done)
+    }
+
+    /// The kept facts of this engine's completion, if it completed.
+    #[total]
+    pub fn facts(&self) -> &Option<HandshakeFacts>
+        ensures { result.now ≡ self.now.3 }
+    {
+        &self.facts
+    }
+
+    /// The invariant, for callers' proofs.
+    #[total]
+    pub fn run(&self)
+        ensures run { specs.ClientRun self.now.0 self.now.1 self.now.2 self.now.3 }
+    {
+        let ClientTls { tls, hcs, facts } = self;
+    }
+
+    /// E's request queue to TLS, through `ClientRead::send`, once this engine has completed
+    /// (otherwise `Idle`, nothing sent).
+    #[partial]
+    pub fn send(&mut self, read: &mut ClientRead, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent {
+        match &self.facts {
+            Some(f) => read.send(&mut self.tls, f, sent, acts, now),
+            None => Sent::Idle,
+        }
+    }
+
+    /// The queue: generated bytes not yet completed.
+    #[total]
+    pub fn output(&self) -> &[u8] {
+        self.tls.output()
+    }
+
+    #[total]
+    pub fn log(&self) -> &CryptoLog {
+        self.tls.log()
+    }
+}
+
 // ---- The client
 
 /// E's client after it queued its one request (method `method`, encoding `req`), with `acked`
@@ -426,6 +544,10 @@ impl ClientRead {
         ensures idle { result ≡ specs.Idle → (self.old.http.out ≡ []) × (self.new ≡ self.old) × (sent.new ≡ sent.old) }
         ensures blocked { result ≡ specs.Blocked → (self.new ≡ self.old) × (sent.new ≡ sent.old) }
         ensures broken { result ≡ specs.Broken → (self.new ≡ self.old) × (sent.new ≡ sent.old) }
+        ensures tls_run {
+            tlss.Extends tls.old.e.m tls.new.e.m
+            × (tls.old.e.conn.complete ≡ true → tls.new.e.conn.complete ≡ true)
+        }
     {
         let n = self.http.output().len();
         if n == 0 {

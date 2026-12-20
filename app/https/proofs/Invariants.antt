@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cat_https.crate.given use impl-ClientTls-step-given
+from Rattle.cat_https.specs.Run use first_hc
+from Rattle.tls_engine_spec.specs.Conn use Action
+from RattleGenerated.Prelude use List, ◌++◌, ◌≡◌
+
+-- `ClientTls::step`'s loop: the actions taken so far, p, are a prefix of the step's actions, and
+-- `got` is the first completion among them.
+abbrev pub impl-ClientTls-step {𝓁} : impl-ClientTls-step-given {𝓁, _}
+impl-ClientTls-step = record {
+  acts = λ now. (p : List Action) × (now.rest-initial ≡ p ++ now.rest) × (now.got ≡ first_hc p);
+}
