@@ -208,7 +208,14 @@ Until one of those exists, f14 stays open.
 `transition`, so every path through `dispatch` and `resolve` must prove it, and only
 `policy_input`'s result can. `step` also `ensures deny`: under `DenyAll` no step emits a `Sign`
 (lemma `step-no-sign`: only P1 on an approving `PolicyResult` emits one; the core's `production`
-invariant pins the policy for the run). Re-run in the disposable worktree
+invariant pins the policy for the run).
+
+**Scope (narrowed after the final review, CR-9 item 6).** What is proved is exactly: the
+`requires` on `step`/`step_plain` (every stepped `PolicyResult` equals `decide` of the `Pair`'s
+own `cfg.policy`) and `step`'s local `deny` clause. That the `Pair`'s policy is the one the launch
+selected, and stays so across `bootstrap`, `step_plain`, `resolve` and `dispatch`, is part of the
+dispatcher's run invariant, which is **Open** (with the authentication outcome, the trace of
+transition calls, clock samples, the issued-nonce relation and response construction). Re-run in the disposable worktree
 `/home/ubuntu/code/rattle-cat-fplants3` at `a29e916` (expunged and removed), one plant at a time:
 
 | # | Bug | Where | First refused declaration | Intended property |
