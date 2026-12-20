@@ -756,12 +756,13 @@ impl Client {
             (a f : List ℕ) (c : Option (List ℕ)) → r.object ≡ specs.OOrder types.Invalid a f c
             → result ≡ true → self.new.phase ≡ types.Stopped
         }
+        // All of the above, as `specs/Trace.antt`'s step.
+        ensures step { specs.ReplyStep self.old r.object result self.new }
         // (3) `Downloaded(D, K, O)` is entered only from a 200 reply to O's certificate
         // POST-as-GET on a pinned connection, whose body decodes to exactly two certificates that
         // B's `validate_server` accepted under the run anchor for example.test (both entries in
-        // `log`), with leaf key K.
-        // All of the above but (3), as `specs/Trace.antt`'s step.
-        ensures step { specs.ReplyStep self.old r.object result self.new }
+        // `log`), with leaf key K (B's `check_enrolled`); the record keeps these facts after
+        // (the invariant `ok`, `specs.DlOk`).
         ensures downloaded {
             (d : specs.Dl) → self.new.downloaded ≡ Some d → self.old.downloaded ≡ None
             → (self.old.phase ≡ types.Downloading) × (self.new.phase ≡ types.Downloaded) × (result ≡ true)
