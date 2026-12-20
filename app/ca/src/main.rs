@@ -43,6 +43,66 @@ use tls_engine::ServerConfig;
 /// A connection that has not finished in this many seconds is dropped.
 const CONN_TIMEOUT_S: u64 = 60;
 
+/// The claims `ca` emits (rattle-cat README "Claims emitted in integration evidence", 28cfa94),
+/// the same in every scenario: (id, status, hypotheses). A constant table: never stronger than
+/// the README's rows.
+const T5_HYPOTHESES: &[&str] = &[
+    "A-ENT", "A-CLK", "A-RES", "A-KEY", "A-BOOT", "A-RUN", "H-WRAP-VERIFY", "H-WRAP-SIGN", "H-WRAP-KEYGEN",
+    "H-TAKEONCE", "H-MLDSA-VERIFY", "H-MLDSA-SIGN", "H-MLDSA-KEYGEN", "H-MLKEM", "H-SHA256", "H-AESGCM", "H-HKDF",
+    "C-EUF-CMA-MLDSA65", "C-EUF-CMA-MLDSA87", "C-IND-CCA-MLKEM768", "C-AEAD-AESGCM", "C-PRF-HMAC-SHA384", "C-CR-SHA2",
+    "C-TLS13-HANDSHAKE",
+];
+
+fn claims() -> Vec<(&'static str, &'static str, &'static [&'static str])> {
+    let mut v: Vec<(&'static str, &'static str, &'static [&'static str])> = vec![
+        ("T5", "reviewed", T5_HYPOTHESES),
+        ("T5-deny", "reviewed", T5_HYPOTHESES),
+        ("T5-lost", "reviewed", T5_HYPOTHESES),
+        ("I-1", "tested_only", &["H-WRAP-VERIFY"]),
+        ("I-2", "tested_only", &[]),
+        ("I-3", "proved_given", &["H-WRAP-VERIFY"]),
+        ("I-4", "tested_only", &["A-BOOT"]),
+        ("I-5", "proved", &[]),
+        ("I-6", "proved_given", &["H-WRAP-SIGN"]),
+        ("I-7", "tested_only", &["H-WRAP-VERIFY"]),
+        ("I-8", "reviewed", &["C-EUF-CMA-MLDSA65", "C-TLS13-HANDSHAKE", "C-AEAD-AESGCM", "A-KEY"]),
+        ("I-9", "reviewed", &["H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA65", "A-KEY"]),
+        ("I-R", "reviewed", &["H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA87", "A-KEY"]),
+        ("I-D", "reviewed", &[]),
+        ("I-L", "reviewed", &[]),
+    ];
+    for h in ["H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9", "H10", "H11", "H12"] {
+        v.push((h, "proved", &[]));
+    }
+    v.push(("RETRY", "tested_only", &[]));
+    v
+}
+
+fn claim_records() -> Vec<String> {
+    let mut out = Vec::new();
+    for (id, status, hyps) in claims() {
+        let mut j = Json::new();
+        j.raw("{");
+        j.key("id"); j.str(id); j.raw(",");
+        j.key("status"); j.str(status);
+        if !hyps.is_empty() {
+            j.raw(",");
+            j.key("hypotheses");
+            j.raw("[");
+            for (i, h) in hyps.iter().enumerate() {
+                if i > 0 {
+                    j.raw(",");
+                }
+                j.str(h);
+            }
+            j.raw("]");
+        }
+        j.raw("}");
+        out.push(j.out);
+    }
+    out
+}
+
 struct Wall;
 
 impl Clock for Wall {
@@ -311,6 +371,8 @@ fn main() -> u8 {
     write_list(&mut j, "fingerprint_observations", fingerprints.as_slice());
     j.raw(",");
     write_list(&mut j, "http_responses", responses.as_slice());
+    j.raw(",");
+    write_list(&mut j, "claims", claim_records().as_slice());
     j.raw(",");
     j.key("acme");
     j.raw("{\"transitions\":[],\"orders\":[],\"issuers\":[],");
