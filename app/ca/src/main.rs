@@ -427,7 +427,8 @@ fn main() -> u8 {
     let transitions = match transitions_or_abort(ca.trail_overflowed(), transitions) {
         Ok(t) => t,
         Err(why) => {
-            eprintln!("ca: {}", why);
+            // The log's last line names the reason (the launcher quotes it on a non-zero exit).
+            eprintln!("{}", why);
             return 1;
         }
     };

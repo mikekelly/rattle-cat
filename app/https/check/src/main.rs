@@ -421,6 +421,8 @@ fn main() -> u8 {
         let b = cat_https_net::transitions_or_abort(false, vec![String::from("{}")]);
         let v = if a.is_ok() {
             Err(String::from("an overflowed record was emitted"))
+        } else if a != Err("aborted: acme trail overflow (256)") {
+            Err(String::from("the abort line is not `aborted: acme trail overflow (256)`"))
         } else if b.map(|t| t.len()) != Ok(1) {
             Err(String::from("a bounded record was not emitted unchanged"))
         } else {
