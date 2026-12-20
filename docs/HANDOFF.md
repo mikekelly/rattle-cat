@@ -1,0 +1,208 @@
+# Handoff (workstreams A and F, rattle-cat)
+
+20 December 2026, after the final programme review's fix round (CR-9). The plans are
+`docs/PLAN.md` (A, revision 5) and `docs/PLAN-F.md` (F, revision 2). Reviews and dispositions are in
+`docs/REVIEWS.md`, the planted bugs in `docs/PROOFS.md` and `tests/mutations.py`, and the claims
+table in `README.md`. The frozen design and the rulings (CR-1 to CR-9) are in rattle-http's `docs/`.
+
+## Reproduce the last result
+
+Run these from `~/code/rattle-cat` on the shared host (slice 16-23), with every sibling at the pins
+below and a clean tree:
+
+```sh
+../rattle-http/tools/slice-lock 16-23 -- sh -c 'bazel build //app/ca:ca //app/enroll:enroll //app/memrun:memrun //cli:acmecli //acme/laws:cat_acme_laws && python3 -I acceptance/manifest.py'
+../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/run.py --provider command --require-integration --keep
+python3 -I tests/memrun.py              # stage 3 in memory, with C's JOSE
+python3 -I tests/acme_traces.py         # A's driver traces
+python3 -I tests/test_harness.py        # the launcher and evidence self-tests
+python3 -I tests/mutations.py --check   # every planted bug's patch still matches exactly once
+python3 -I tests/confinement.py         # the ca and enroll closures exclude the stand-in signer
+```
+
+`manifest.py` runs `tests/confinement.py` itself and writes no manifest if it fails.
+
+### Last result: the phase-1 gate passed (20 Dec, 23:23 UTC)
+
+The gate ran at rattle-cat `080745a`. The launcher exited 0, and the trusted build completed.
+
+| Case | Trace | Integration | Required items crossed by checked code | External checks |
+|---|---|---|---|---|
+| `success` | PASS | PASS | 30/30 | 5/5 |
+| `deny` | PASS | PASS | 21/21 | 3/3 |
+| `lost_reply` | PASS | PASS | 24/24 | 4/4 |
+
+The other checks at the same revision:
+
+| Check | Result |
+|---|---|
+| `tests/memrun.py` (C's instance) | 23 scenarios, 523 checks |
+| `tests/acme_traces.py` | 34 traces, 497 checks |
+| `tests/test_harness.py` | 160 tests |
+| `tests/mutations.py --check` | 45 plant patches, each matching exactly once |
+| `tests/confinement.py` | PASS |
+| `prove!` in rattle-cat's sources | none |
+| Working tree | clean |
+
+**Archive.** `acceptance/archive/2026-12-20T232312Z/` holds:
+
+- the three validated merged v2 evidence files (`success`, `deny`, `lost_reply`);
+- the checked `cat-build-manifest.json`;
+- the completed `build.log`;
+- the launcher's `report.json`.
+
+The archive is git-ignored, so it exists on this host only. The kept run directories
+(`/tmp/cat-success-tr9kk9o5`, `/tmp/cat-deny-t0qvhm5w`, `/tmp/cat-lost_reply-b_f2aix1`) are temporary.
+
+This file and the README's stale-row corrections that land with it (four rows: A's §R row, and F's
+adapter, SHA-256, client and stage-3 rows) are a docs-only commit made after the gate. No built
+input changed.
+
+### Pins (the manifest's revisions, all clean, untracked files included)
+
+| Repository | Commit |
+|---|---|
+| rattle-cat | `080745ae791e0a113022a6c03f5f10fa255d877a` |
+| rattle-http | `6a0c7b55a2a4bb4fc6aa7848c1a32ae6d7d0e85e` |
+| rattle-pki | `f257f54a70a77e1e38ae5cc534c6410155094001` |
+| rattle-jose | `aa11b0dfa0051e323d1682d461090cb43f8c4b84` |
+| rattle-tls | `136dce76278390a0b26b428948f4c6336a56de09` |
+| rattle-http1 | `8a6b907d26ec8d8b88820df09ebb8dffbc266028` |
+| rattle-sha2-sha256 | `917a2f28aa20026a19ffb1c5fb2e102ed3e6b0c3` |
+
+- `MODULE.bazel`: SHA-256 `49ddfe1707114e7cbfed3f211811d173a079a6a276ee6ca92cc3e4a5e558676d`.
+- `MODULE.bazel.lock`: SHA-256 `19909a5786d984c335ad6d85d2fe8187a48a448b393d48d9d2b7579761d03770`.
+
+### Executables (SHA-256)
+
+| Executable | SHA-256 |
+|---|---|
+| `ca` (`//app/ca:ca`) | `8e8697427c9aed771845774dfd3008832b7e5307e6dfd2615740285911937377` |
+| `enroll` (`//app/enroll:enroll`) | `da22527aaed7c923ba6f17c9f63d55ed20f0b1801f5ce87f65bdfcdff710b797` |
+| `memrun` (`//app/memrun:memrun`) | `3fa4ec89b8b07ea863b476029e3bdbb45c4859e4340450bf577a51dbf26b2705` |
+| `acmecli` (`//cli:acmecli`) | `82d6c895738ae5da1f016d74f862f4371403f028248b877c210fecf41345c3b9` |
+
+For each driver, the published copy's hash equals its verdict's hash, and neither driver lists axioms.
+
+### Compiler
+
+The compiler's SHA-256 is `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0`, built
+from Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56` with a clean tree.
+
+## The transition record's bound: how "the run fails (aborted)" is realised
+
+PROFILE.md's "Size limits" (line 291) requires the run to fail, aborted, when the transition record
+exceeds 256 entries. The parts:
+
+- **The dispatcher.** It does not stop at the bound. `Ca::trail_overflowed()` is proved to report
+  that the record went past its bound, and the record is never silently truncated (`6f9f5ac`).
+- **The `ca` driver.** It decides through `cat_https_net::transitions_or_abort` (`85b9827`). When the
+  record has overflowed, `ca`:
+  - writes no observations file;
+  - writes `aborted: acme trail overflow (256)` as the last line of its log (`1fb96ab`);
+  - exits 1.
+- **The launcher.** It refuses the run with `no_ca_observations` and `driver_exit_status ca=1`, and
+  quotes the log's last line as `ca_log_last_line` (`0e58bf5`).
+- **The `outcome` record** stays `enroll`'s alone.
+
+The evidence for each part:
+
+- `memrun`'s pagination scenario makes more than 256 transitions.
+- `https_check trail-overflow` tests the decision: an overflowed record is never emitted, and a
+  bounded one is unchanged. It also checks the log line.
+- The launcher's self-tests cover the quoted refusal.
+
+WIRE.md records this under "The transition record's bound".
+
+## Final review dispositions (CR-9, `astra-final-2026-12-20`, composition findings)
+
+| Finding | Disposition | Where |
+|---|---|---|
+| 1 I-5, I-6 | **Narrowed.** Both are tested only, and the component proofs are kept as separate statements. The postcondition and the history refinement are Open (below). | `faaf4aa` |
+| 2 I-8 and the T5 composition | **Narrowed.** I-1, I-2 and I-4 are tested only. I-8, I-D, I-L and T5 are reviewed, conditional on R-TLS-HIST and R-APP. | `faaf4aa`, `7fda008` |
+| 3 I5 success path | **Fixed.** Items are earned only from proved, operation-specific success observations (`Ca::crossed`; E's server and client successes; D's facts). memrun shows that a refusal earns no `verify_jws` or `verify_csr`. | `7faa80f`, `248cb08` |
+| 4 Payload decoding | **Fixed.** Payloads go through C's bounded JSON parser, and row 12 is checked over its parsed events. A known account no longer bypasses the parse. The client decodes replies with typed parsing (`decode_reply`, which is tested, not proved). | `c1e9ac6`, `9799816`, `248cb08` |
+| 5 The signer | **Fixed.** `Invoked` is recorded before the signing call. The stand-in has moved to `//acme/standin`, visible to `//cli` only. Recording requires the `//acme/recorder` capability. Confinement is checked and gates the manifest. | `62c6587`, `0b80edb`, `c881d38` |
+| 6 Dispatcher claims | **Narrowed.** The claims are exactly what is proved, plus the new clauses (g) quiet, ordered, counted and runs. The full run invariant and the dispatch trace are **Open**. | `faaf4aa`, `1ffc93d`, `7faa80f` |
+| 7 I-7's reason | **Fixed** (the record). The status stays tested only. The proof work is Open (below). | `faaf4aa` |
+| 8 The `ClientTls` fold | **Fixed / narrowed.** The fold invariant now keeps the client role and the log identity (`ClientOwner`), and carries `Client::new`'s configuration and log ensures. `send` carries `ClientRead::send`'s equation. D2 exports no accepted-byte equation, so the README row is limited to what is established. Admitted HTTP input is counted apart from all TLS AppData (tested). | `ac715b7`, `3641c2b` |
+| 9 T5-lost | **Fixed.** `t5-lost` is stated as prefix safety. `t5-recovered` gives the exact sequence once `Recovered` and binds the certificate URL. | `9799816`, `2d5b1c8` |
+| 10 I-9 and the hypothesis lists | **Fixed / Open.** The emitted claims follow THEOREM.md's statuses and hypotheses, with H-TAKEONCE in T5's list. The account-key association is **Open** (owner F). | `7fda008` |
+| 11 Connection evidence | **Fixed.** SNI and ALPN come from D's facts. The peer's anchor identity is checked. Each failure records its decided side. Closure endings use the D-T9 terms. | `c371b26`, `248cb08` |
+| 12 External attribution | **Fixed.** Successful `s_client` checks and external server records are matched one to one, by server role and connection tuple. A record with missing identity fails closed. | `c371b26`, `248cb08` |
+| 13 Correlated checks | **Fixed.** The origin records the request it actually dispatched and the response it produced. The dropped finalize's own injection is `response_delivery`, matching exactly one recorded injection. Every emitted claim is checked against `claims-matrix.json`. | `c371b26`, `248cb08`, `080745a` |
+| 14 Transition evidence | **Fixed.** The record is described as per-call phase deltas. Causes come from the affected resource and A's actual expiry decision. Overflow aborts the run (section above). `csr_error` is emitted. | `6f9f5ac`, `c059d60`, `d7236eb`, `e2fbec5`, `85b9827`, `1fb96ab`, `0e58bf5`, `0a2a01e` |
+| 15 Deviations and promises | **Fixed.** On F's side: D-A1's key authorization is passed to the policy. A reply without `Replay-Nonce` clears the client's nonce. Injection is retitled as the in-memory harness's. Closures distinguish orderly, truncated, timeout, `broken_adapter` and `injected_loss`. Lost newOrder, D-T9, D-H2, D-H4 and the limits were settled by the coordinator's ruling 8 and PROFILE revision 6. | `7faa80f`, `9799816`, `ff2f304`, `7fda008`, `c371b26` |
+| 16 Retained gate report | **Fixed.** `started_utc` is taken before launch. Each gate archives the merged v2 evidence, the manifest and the completed build log. This round's archive is above. | `c371b26` |
+| 17 Stale claims | **Fixed.** The stale status and the stale revision references are gone, and the review id is `astra-final-2026-12-20`. No F claim rests on `prove!`: there is none in rattle-cat's sources. | `faaf4aa`, `c371b26`, this commit |
+
+## First open proof obligations
+
+1. **R-TLS-HIST and R-APP** (THEOREM.md, "Open implementation refinements").
+   - **What they cover:** the concrete TLS connection's history (one transcript decomposition, the
+     application keys, a named validation time, the link to consumed bytes), and the association of
+     authenticated application bytes with HTTP on that connection.
+   - **What waits on them:** I-1, I-2 and I-4 are tested only because of them, and I-8, I-9, I-D,
+     I-L and T5 are conditional on them.
+   - **Owners:** D with F for the `ClientTls` fold (`app/https/specs/Run.antt`); F with D's
+     accepted-send and admitted-AppData exports (F-CR9 items 1–3).
+2. **The dispatcher's run invariant** (`app/dispatch`). It covers:
+   - the authentication outcome, including `Dropped`;
+   - the trace of transition calls;
+   - the clock samples;
+   - the launch-selected policy across `bootstrap`, `step_plain`, `resolve` and `dispatch`;
+   - the issued-nonce relation;
+   - response construction.
+
+   From it, two results are still to prove:
+   - (a) a successful certificate response is tied to the authenticated owner, the requested id and
+     the exact chain (I-5);
+   - (b) the history refinement runs from the authenticated finalize, through the stored CSR and the
+     signer execution, to the commit (I-6).
+3. **I-7's refusal side:**
+   - propagate C's exact refusal equations through F's `Jose` trait;
+   - give the refusal mapping a functional contract;
+   - prove the route and account-table (`KeyLookup`) construction, carrying the full
+     authenticated-request relation into A's input.
+4. **The account-key association for T5 (3).** The account key of O_P, under which the finalize
+   verified, must be shown to be the key P generated (composition finding 10).
+5. **Dispatcher (g)**, `acks = sign_actions` at every dispatch boundary. It is tested in every memrun
+   trace.
+6. **The connection ordering** in `app/https/src/conn.rs`. It is written in the Rust dialect and
+   tested.
+7. **A's exact sign-event accounting.** The bounds are proved; equality is open.
+
+The certificate URL in T5-lost's recovery is no longer open: `t5-recovered`, `2d5b1c8`.
+
+## Profile and interface change requests
+
+All of A's and F's change requests are ruled, and none is pending:
+
+- A-CR1 to A-CR3;
+- F-CR1 to F-CR9 (CR-1, CR-2, CR-3, CR-8);
+- the CR-9 rulings on the final review.
+
+## Next smallest useful claim
+
+The first clause of the dispatcher's run invariant: a refusal (every `Refusal`, and `Dropped`)
+leaves an empty trace of transition calls. This needs a ghost or runtime trace in `Ca`, stated in
+`dispatch`'s contract. The (g) "quiet" clause already proves that no item is crossed on those paths.
+Extending it to the trace turns finding 6's narrowed (a) into the full refusal-isolation theorem.
+
+## Output bases
+
+There is one live base, for this checkout:
+`~/.cache/bazel/_bazel_ubuntu/1a1b4828a58a6944ff8dda1763992120`, about 12 GB. It is the gate's
+output root.
+
+- The disposable worktrees' bases are expunged, and the worktrees are removed.
+- Two 8 KB stub directories (`0f0f292e…` and `96d3a64b…`) hold only a `lock` file.
+- The shared repository cache (`~/.cache/bazel/_bazel_ubuntu/cache`, about 2.6 GB) is
+  concurrency-safe.
+
+## Publication note (for the next round)
+
+Siblings come in by `local_path_override` to the live trees, and the build manifest binds each
+sibling's commit and clean state. Publication replaces those overrides with GitHub `git_override`
+pins. The manifest must then bind the pinned commits from `MODULE.bazel` (and the fetched sources'
+digests) instead of the sibling checkouts. Nothing has been changed for that yet.
