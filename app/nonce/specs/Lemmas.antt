@@ -1,0 +1,115 @@
+-- Lemmas about the store's lists (specs/Lib.antt), for this crate's proofs and its callers'.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, length, ltb, true, ℕ,
+    ◌&&◌, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.cat_nonce.specs.Model use mem, same, without, push_bounded, Wf, Disjoint, MAX_INVALIDATED, MAX_OUTSTANDING
+from native.List use lengths
+
+pub bcases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bcases true = inl refl
+bcases false = inr refl
+
+pub same-refl : (x : List ℕ) → same x x ≡ true
+same-refl [] = refl
+same-refl (a ∷ xs) = grind (same-refl xs)
+
+pub same-eq : (x y : List ℕ) → same x y ≡ true → x ≡ y
+same-eq [] [] _ = refl
+same-eq [] (b ∷ ys) h = absurd (cc h)
+same-eq (a ∷ xs) [] h = absurd (cc h)
+same-eq (a ∷ xs) (b ∷ ys) h =
+  let both : (eqb a b ≡ true) × (same xs ys ≡ true) = grind_qf only (h) in
+  let ab : a ≡ b = grind (both.0) in
+  let rest : xs ≡ ys = same-eq xs ys both.1 in
+  grind (ab, rest)
+
+pub same-sym : (x y : List ℕ) → same x y ≡ same y x
+same-sym [] [] = refl
+same-sym [] (b ∷ ys) = refl
+same-sym (a ∷ xs) [] = refl
+same-sym (a ∷ xs) (b ∷ ys) = grind (same-sym xs ys)
+
+pub mem-append : (x : List ℕ) (l m : List (List ℕ)) → mem x (l ++ m) ≡ (mem x l || mem x m)
+mem-append x [] m = refl
+mem-append x (y ∷ l) m = grind (mem-append x l m)
+
+pub mem-drop : (x : List ℕ) (l : List (List ℕ)) (k : ℕ) → mem x (drop k l) ≡ true → mem x l ≡ true
+mem-drop x [] zero h = h
+mem-drop x [] (suc k) h = h
+mem-drop x (y ∷ l) zero h = h
+mem-drop x (y ∷ l) (suc k) h = grind (mem-drop x l k h)
+
+pub mem-without-self : (n : List ℕ) (l : List (List ℕ)) → mem n (without n l) ≡ false
+mem-without-self n [] = refl
+mem-without-self n (y ∷ l) = grind (mem-without-self n l)
+
+pub mem-without : (n x : List ℕ) (l : List (List ℕ)) → mem x (without n l) ≡ true → (mem x l ≡ true) × (same n x ≡ false)
+mem-without n x [] h = absurd (cc h)
+mem-without n x (y ∷ l) h =
+  elim (bcases (same n y)) [
+    inl t ↦
+      let h2 : mem x (without n l) ≡ true = grind_qf only (h, t) in
+      let ih = mem-without n x l h2 in
+      grind_qf only (ih, t)
+  | inr f ↦
+      let h2 : (same x y || mem x (without n l)) ≡ true = grind_qf only (h, f) in
+      elim (bcases (same x y)) [
+        inl xy ↦
+          let e : x ≡ y = same-eq x y xy in
+          let nx : same n x ≡ false = rw e f in
+          grind_qf only (xy, nx)
+      | inr nxy ↦
+          let h3 : mem x (without n l) ≡ true = grind_qf only (h2, nxy) in
+          let ih = mem-without n x l h3 in
+          grind_qf only (ih) ] ]
+
+pub mem-push_bounded-self : (cap : ℕ) (l : List (List ℕ)) (x : List ℕ) → mem x (push_bounded cap l x) ≡ true
+mem-push_bounded-self cap l x =
+  let last : mem x [ x ] ≡ true = grind (same-refl x) in
+  elim (bcases (ltb (length l) cap)) [
+    inl t ↦ grind_qf only (t, mem-append x l [ x ], last)
+  | inr f ↦ grind_qf only (f, mem-append x (drop 1 l) [ x ], last) ]
+
+pub mem-push_bounded : (cap : ℕ) (l : List (List ℕ)) (x y : List ℕ) → mem y (push_bounded cap l x) ≡ true → (mem y l ≡ true) ⊎ (y ≡ x)
+mem-push_bounded cap l x y h =
+  let tail : mem y [ x ] ≡ true → y ≡ x = λ m. same-eq y x (grind_qf only (m)) in
+  elim (bcases (ltb (length l) cap)) [
+    inl t ↦
+      let h2 : (mem y l || mem y [ x ]) ≡ true = grind_qf only (h, t, mem-append y l [ x ]) in
+      elim (bcases (mem y l)) [ inl a ↦ inl a | inr b ↦ inr (tail (grind_qf only (h2, b))) ]
+  | inr f ↦
+      let h2 : (mem y (drop 1 l) || mem y [ x ]) ≡ true = grind_qf only (h, f, mem-append y (drop 1 l) [ x ]) in
+      elim (bcases (mem y (drop 1 l))) [ inl a ↦ inl (mem-drop y l 1 a) | inr b ↦ inr (tail (grind_qf only (h2, b))) ] ]
+
+pub length-push_bounded : (cap : ℕ) (l : List (List ℕ)) (x : List ℕ) → length l ≤ cap → 0 < cap → length (push_bounded cap l x) ≤ cap
+length-push_bounded cap l x le pos =
+  elim (bcases (ltb (length l) cap)) [
+    inl t ↦ grind (t, lengths)
+  | inr f ↦ grind (f, lengths) ]
+
+pub length-without : (n : List ℕ) (l : List (List ℕ)) → length (without n l) ≤ length l
+length-without n [] = omega
+length-without n (y ∷ l) = grind (length-without n l)
+
+-- The invariant is kept by `consume`'s change and by `admit`'s.
+pub wf-consume : (o i : List (List ℕ)) (n : List ℕ) → Wf o i → Wf (without n o) (push_bounded MAX_INVALIDATED i n)
+wf-consume o i n w =
+  let disjoint : Disjoint (without n o) (push_bounded MAX_INVALIDATED i n) = λ x hx.
+    let wo = mem-without n x o hx in
+    elim (bcases (mem x (push_bounded MAX_INVALIDATED i n))) [
+      inl t ↦ elim (mem-push_bounded MAX_INVALIDATED i n x t) [
+          inl xi ↦ absurd (cc (w.0 x wo.0, xi))
+        | inr e ↦ let t2 : same n x ≡ true = ap (λ z. same n z) e ∙ same-refl n in absurd (cc (t2, wo.1)) ]
+    | inr f ↦ f ] in
+  (disjoint, omega (length-without n o, w.1), length-push_bounded MAX_INVALIDATED i n w.2 omega)
+
+pub wf-admit : (o i : List (List ℕ)) (x : List ℕ) → Wf o i → mem x i ≡ false → Wf (push_bounded MAX_OUTSTANDING o x) i
+wf-admit o i x w xi =
+  let disjoint : Disjoint (push_bounded MAX_OUTSTANDING o x) i = λ y hy.
+    elim (mem-push_bounded MAX_OUTSTANDING o x y hy) [
+      inl yo ↦ w.0 y yo
+    | inr e ↦ ap (λ z. mem z i) e ∙ xi ] in
+  (disjoint, length-push_bounded MAX_OUTSTANDING o x w.1 omega, w.2)

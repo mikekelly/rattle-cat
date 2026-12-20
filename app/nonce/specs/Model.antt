@@ -1,0 +1,51 @@
+-- The NonceStore as contracts see it (rattle-cat docs/PLAN-F.md §2.1): a pair of lists of
+-- 16-byte values, the outstanding nonces (oldest first) and the record of recently invalidated
+-- ones (oldest first). Its invariant: the two are disjoint, and within their bounds.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, length, ltb, true, ℕ, ◌&&◌, ◌++◌,
+    ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+-- The bounds (PROFILE.md "Size limits": outstanding / recently-invalidated nonces).
+abbrev pub MAX_OUTSTANDING : ℕ
+MAX_OUTSTANDING = 1024
+
+abbrev pub MAX_INVALIDATED : ℕ
+MAX_INVALIDATED = 4096
+
+-- Equality of byte strings, as a Bool.
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same [] (y ∷ ys) = false
+same (x ∷ xs) [] = false
+same (x ∷ xs) (y ∷ ys) = eqb x y && same xs ys
+
+-- Whether n is in the list.
+abbrev pub mem : List ℕ → List (List ℕ) → Bool
+mem n [] = false
+mem n (y ∷ ys) = same n y || mem n ys
+
+-- The list without n.
+abbrev pub without : List ℕ → List (List ℕ) → List (List ℕ)
+without n [] = []
+without n (y ∷ ys) = cond (same n y) (without n ys) (y ∷ without n ys)
+
+-- Appending to a list of at most `cap`: below the cap, at the end; at it, the oldest (the
+-- first) is evicted.
+abbrev pub push_bounded : ℕ → List (List ℕ) → List ℕ → List (List ℕ)
+push_bounded cap l x = cond (ltb (length l) cap) (l ++ [ x ]) (drop 1 l ++ [ x ])
+
+pub record Store : Type 0 where
+  pub outstanding : List (List ℕ)
+  pub invalidated : List (List ℕ)
+
+abbrev pub store : List (List ℕ) → List (List ℕ) → Store
+store o i = record { outstanding = o; invalidated = i }
+
+-- The invariant: no value both outstanding and invalidated; the bounds.
+abbrev pub Disjoint : List (List ℕ) → List (List ℕ) → Type 0
+Disjoint o i = (x : List ℕ) → mem x o ≡ true → mem x i ≡ false
+
+abbrev pub Wf : List (List ℕ) → List (List ℕ) → Type 0
+Wf o i = Disjoint o i × (length o ≤ MAX_OUTSTANDING) × (length i ≤ MAX_INVALIDATED)

@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# F's NonceStore (rattle-cat docs/PLAN-F.md §2.1; INTERFACES.md "F's binding"; ACME.md "Nonces"):
+# 16-byte nonces, at most 1,024 outstanding (oldest evicted), a 4,096-entry record of recently
+# invalidated nonces, `issue` and `consume`. The nonce sources live here too: `FixtureNonces`
+# (SHAKE-256 of a public, named seed; fixtures only) and `OsNonces` (getrandom, A-ENT).
+rattle_library(
+    name = "cat_nonce",
+    deps = [
+        "@rattle//library/std",
+        "@rattle_sha3//sha3",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,298 @@
+//! F's `NonceStore` (rattle-cat docs/PLAN-F.md §2.1; rattle-http INTERFACES.md "F's binding";
+//! ACME.md "Nonces"; PROFILE.md "Size limits").
+//!
+//! - A nonce is 16 bytes. At most `MAX_OUTSTANDING` = 1,024 are outstanding; issuing beyond that
+//!   evicts the oldest, which is then unknown (so `badNonce`).
+//! - `consume(n)` is the invalidation on receipt (RFC 8555 §6.5): `Consumed` exactly when `n` was
+//!   outstanding; afterwards `n` is not outstanding, and, when it was `Consumed`, it is in the
+//!   record of recently invalidated nonces (at most `MAX_INVALIDATED` = 4,096, oldest evicted).
+//! - `issue` draws from a `NonceSource`, refuses a value already outstanding or in the record,
+//!   redraws at most `ISSUE_DRAWS` times in all, and otherwise fails closed with `None` and the
+//!   store unchanged.
+//! - Freshness beyond the record is the probabilistic premise under A-ENT (ACME.md "Nonces"),
+//!   not a theorem.
+//!
+//! Contracts see the store as `specs.Store`: the two lists, oldest first. Its invariant (the
+//! ghost field `ok`) is `specs.Wf`: disjoint, and within the bounds.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use core::marker::Model;
+
+/// The most nonces outstanding at once (PROFILE.md "Size limits").
+pub const MAX_OUTSTANDING: usize = 1024;
+/// The size of the record of recently invalidated nonces.
+pub const MAX_INVALIDATED: usize = 4096;
+/// How many draws `issue` makes, in all, before it fails closed.
+pub const ISSUE_DRAWS: usize = 8;
+
+/// What `consume` found.
+#[derive(Clone, Copy)]
+pub enum Consume {
+    /// The nonce was outstanding; it is now invalidated.
+    Consumed,
+    /// The nonce was not outstanding: never issued, evicted, or already used.
+    Unknown,
+}
+
+/// A source of 16-byte nonce values. `OsNonces` (getrandom, assumption A-ENT) for live runs,
+/// `FixtureNonces` for fixtures only. `None` means the source failed or is exhausted.
+///
+/// (rattle-http's shared `Entropy` yields only `Rnd32`, whose bytes no code outside the shared
+/// crate can read, so the store cannot draw from it directly: see the change request in the
+/// F-M2 report.)
+pub trait NonceSource {
+    fn draw(&mut self) -> Option<[u8; 16]>;
+}
+
+/// The store: the outstanding nonces and the record of recently invalidated ones, each oldest
+/// first.
+#[derive(Drop)]
+pub struct NonceStore {
+    outstanding: Vec<[u8; 16]>,
+    invalidated: Vec<[u8; 16]>,
+    ghost ok: { specs.Wf outstanding invalidated },
+}
+
+impl Model for NonceStore {
+    ghost Value = { specs.Store };
+    ghost NonceStore = { λ outstanding invalidated. specs.store outstanding invalidated };
+}
+
+/// Whether `n` is in `list`.
+#[total]
+fn contains(list: &[[u8; 16]], n: &[u8; 16]) -> bool
+    ensures { result ≡ specs.mem n.now list.now }
+{
+    for x in list {
+        if same(x, n) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether two nonces are the same bytes.
+#[total]
+fn same(a: &[u8; 16], b: &[u8; 16]) -> bool
+    ensures { result ≡ specs.same b.now a.now }
+{
+    let mut i = 0;
+    while i < 16 {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `list` without `n`.
+#[total]
+fn without(list: &[[u8; 16]], n: &[u8; 16]) -> Vec<[u8; 16]>
+    ensures { result ≡ specs.without n.now list.now }
+{
+    let mut out = Vec::new();
+    for x in list {
+        if !same(x, n) {
+            out.push(*x);
+        }
+    }
+    out
+}
+
+/// `list` with `x` appended, evicting the oldest when it already holds `cap`.
+#[total]
+fn push_bounded(list: Vec<[u8; 16]>, cap: usize, x: [u8; 16]) -> Vec<[u8; 16]>
+    requires { 0 < cap }
+    ensures { result ≡ specs.push_bounded cap list x }
+{
+    if list.len() < cap {
+        let mut list = list;
+        list.push(x);
+        list
+    } else {
+        let mut out = Vec::new();
+        let all = list.as_slice();
+        for y in &all[1..] {
+            out.push(*y);
+        }
+        out.push(x);
+        out
+    }
+}
+
+impl NonceStore {
+    /// An empty store.
+    #[total]
+    pub fn new() -> NonceStore
+        ensures { result ≡ specs.store [] [] }
+    {
+        NonceStore { outstanding: Vec::new(), invalidated: Vec::new() }
+    }
+
+    /// Whether `n` is outstanding.
+    #[total]
+    pub fn is_outstanding(&self, n: &[u8; 16]) -> bool
+        ensures { result ≡ specs.mem n.now self.now.outstanding }
+    {
+        contains(self.outstanding.as_slice(), n)
+    }
+
+    /// Whether `n` is in the record of recently invalidated nonces.
+    #[total]
+    pub fn is_invalidated(&self, n: &[u8; 16]) -> bool
+        ensures { result ≡ specs.mem n.now self.now.invalidated }
+    {
+        contains(self.invalidated.as_slice(), n)
+    }
+
+    /// The number of outstanding nonces.
+    #[total]
+    pub fn outstanding_len(&self) -> usize
+        ensures { result ≡ length self.now.outstanding }
+    {
+        self.outstanding.len()
+    }
+
+    /// Invalidates `n` on receipt (RFC 8555 §6.5). `Consumed` exactly when `n` was outstanding:
+    /// then it leaves the outstanding list and joins the record (evicting the record's oldest
+    /// when full). `Unknown` changes nothing.
+    #[total]
+    pub fn consume(&mut self, n: &[u8; 16]) -> Consume
+        ensures consumed {
+            result ≡ types.Consumed
+            → (specs.mem n.now self.old.outstanding ≡ true)
+              × (self.new.outstanding ≡ specs.without n.now self.old.outstanding)
+              × (self.new.invalidated ≡ specs.push_bounded types.MAX_INVALIDATED self.old.invalidated n.now)
+        }
+        ensures unknown {
+            result ≡ types.Unknown → (specs.mem n.now self.old.outstanding ≡ false) × (self.new ≡ self.old)
+        }
+        ensures gone { specs.mem n.now self.new.outstanding ≡ false }
+        ensures recorded { result ≡ types.Consumed → specs.mem n.now self.new.invalidated ≡ true }
+        ensures shrinks { (x : List ℕ) → specs.mem x self.new.outstanding ≡ true → specs.mem x self.old.outstanding ≡ true }
+    {
+        if !contains(self.outstanding.as_slice(), n) {
+            return Consume::Unknown;
+        }
+        let outstanding = without(self.outstanding.as_slice(), n);
+        let invalidated = core::mem::replace(&mut self.invalidated, Vec::new());
+        let invalidated = push_bounded(invalidated, MAX_INVALIDATED, *n);
+        self.outstanding = outstanding;
+        self.invalidated = invalidated;
+        Consume::Consumed
+    }
+
+    /// Records `x` as outstanding if it is neither outstanding nor in the record (evicting the
+    /// oldest outstanding when full); otherwise changes nothing.
+    #[total]
+    fn admit(&mut self, x: [u8; 16]) -> bool
+        ensures admitted {
+            result ≡ true
+            → (specs.mem x self.old.outstanding ≡ false) × (specs.mem x self.old.invalidated ≡ false)
+              × (self.new.outstanding ≡ specs.push_bounded types.MAX_OUTSTANDING self.old.outstanding x)
+              × (self.new.invalidated ≡ self.old.invalidated)
+        }
+        ensures refused { result ≡ false → self.new ≡ self.old }
+    {
+        if contains(self.outstanding.as_slice(), &x) || contains(self.invalidated.as_slice(), &x) {
+            return false;
+        }
+        let outstanding = core::mem::replace(&mut self.outstanding, Vec::new());
+        self.outstanding = push_bounded(outstanding, MAX_OUTSTANDING, x);
+        true
+    }
+
+    /// A fresh nonce: a drawn value that is neither outstanding nor in the record, now
+    /// outstanding. At most `ISSUE_DRAWS` draws; `None` (fail closed) when the source fails or
+    /// every draw was refused, with the store unchanged.
+    #[partial]
+    pub fn issue<S: NonceSource>(&mut self, src: &mut S) -> Option<[u8; 16]>
+        ensures issued {
+            (x : List ℕ) → result ≡ Some x
+            → (specs.mem x self.old.outstanding ≡ false) × (specs.mem x self.old.invalidated ≡ false)
+              × (self.new.outstanding ≡ specs.push_bounded types.MAX_OUTSTANDING self.old.outstanding x)
+              × (self.new.invalidated ≡ self.old.invalidated)
+        }
+        ensures none { result ≡ None → self.new ≡ self.old }
+    {
+        let mut tries = 0;
+        while tries < ISSUE_DRAWS {
+            match src.draw() {
+                None => return None,
+                Some(x) => {
+                    if self.admit(x) {
+                        return Some(x);
+                    }
+                }
+            }
+            tries += 1;
+        }
+        None
+    }
+}
+
+/// Fixture nonces: the n-th draw is the first 16 bytes of SHAKE-256(name ‖ n as 8 bytes,
+/// little-endian), for a public, named seed. Fixtures and tests only (`run.fixture`): the values
+/// are public and predictable. Exhausted after 2^64 - 1 draws.
+#[derive(Drop)]
+pub struct FixtureNonces {
+    name: Vec<u8>,
+    count: u64,
+}
+
+impl FixtureNonces {
+    pub fn new(name: &[u8]) -> FixtureNonces {
+        let mut copy = Vec::new();
+        for &b in name {
+            copy.push(b);
+        }
+        FixtureNonces { name: copy, count: 0 }
+    }
+}
+
+impl NonceSource for FixtureNonces {
+    fn draw(&mut self) -> Option<[u8; 16]> {
+        if self.count == u64::MAX {
+            return None;
+        }
+        let mut input = Vec::new();
+        for &b in self.name.as_slice() {
+            input.push(b);
+        }
+        input.extend_from_slice(&self.count.to_le_bytes());
+        let mut out = [0u8; 16];
+        sha3::shake256(input.as_slice(), &mut out);
+        self.count += 1;
+        Some(out)
+    }
+}
+
+/// Live nonces: Linux's getrandom (assumption A-ENT, as the shared crate's `OsEntropy`). Its
+/// `draw` makes a system call, so code that names this impl is unconfined. Anything but 16
+/// bytes is `None`.
+#[derive(Drop)]
+pub struct OsNonces {
+    _private: (),
+}
+
+impl OsNonces {
+    #[total]
+    pub fn new() -> OsNonces {
+        OsNonces { _private: () }
+    }
+}
+
+impl NonceSource for OsNonces {
+    #[unconfined]
+    fn draw(&mut self) -> Option<[u8; 16]> {
+        let mut out = [0u8; 16];
+        if std::os::linux::getrandom(&mut out, 0) == 16 {
+            Some(out)
+        } else {
+            None
+        }
+    }
+}

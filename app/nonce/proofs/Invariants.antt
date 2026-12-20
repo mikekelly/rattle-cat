@@ -1,0 +1,32 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cat_nonce.crate.given use contains-given, same-given, without-given, push_bounded-given, impl-NonceStore-issue-given
+from Rattle.cat_nonce.specs.Model use mem, same as s_same, without as s_without
+from RattleGenerated.Prelude use List, drop, length, ℕ, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
+
+abbrev pub contains {𝓁} : contains-given {𝓁, _}
+contains = record {
+  loop-x = λ now. mem now.n.now now.list.now ≡ mem now.n.now now.x-iterator;
+}
+
+abbrev pub same {𝓁} : same-given {𝓁, _}
+same = record {
+  loop-i = λ now. (now.i ≤ 16) × (s_same now.b.now now.a.now ≡ s_same (drop now.i now.b.now) (drop now.i now.a.now));
+  loop-i-measure = λ now. 16 - now.i;
+}
+
+abbrev pub without {𝓁} : without-given {𝓁, _}
+without = record {
+  loop-x = λ now. now.out ++ s_without now.n.now now.x-iterator ≡ s_without now.n.now now.list.now;
+}
+
+abbrev pub push_bounded {𝓁} : push_bounded-given {𝓁, _}
+push_bounded = record {
+  loop-y = λ now. now.out ++ now.y-iterator ≡ drop 1 now.list;
+}
+
+abbrev pub impl-NonceStore-issue {𝓁} : (g : _) → impl-NonceStore-issue-given {𝓁, _} g
+impl-NonceStore-issue = λ g. record {
+  loop-tries = λ now. now.self.old ≡ now.args.self.old;
+}

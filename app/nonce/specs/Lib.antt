@@ -1,0 +1,7 @@
+-- The vocabulary of cat_nonce's contracts: the store's model (Model.antt), re-exported so that
+-- clauses name it `specs.NAME`, and lemmas about it (Lemmas.antt) for callers' proofs.
+
+pub mod Model
+pub mod Lemmas
+
+pub from Rattle.cat_nonce.specs.Model use *

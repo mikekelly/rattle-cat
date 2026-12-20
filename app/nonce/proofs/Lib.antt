@@ -1,0 +1,35 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from std.List use append-nil, append_assoc
+from Rattle.cat_nonce.specs.Lemmas use
+    same-refl, same-eq, same-sym, mem-append, mem-drop, mem-without-self, mem-without,
+    mem-push_bounded-self, mem-push_bounded, length-push_bounded, length-without, wf-consume, wf-admit
+from Rattle.cat_nonce.crate.needs use same-returns-then-a-b-goal, same-loop-i-preserved-goal, impl-NonceStore-consume-returns-clause-shrinks-goal
+from Rattle.cat_nonce.specs.Model use mem, without
+from RattleGenerated.Prelude use List, true, ℕ, ◌≡◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, same-refl, mem-without-self, mem-push_bounded-self, wf-consume, wf-admit)
+
+pub same-returns-then-a-b {𝓁} : same-returns-then-a-b-goal {𝓁}
+same-returns-then-a-b known =
+  let inv = known.loop-i.invariant in
+  let da = drop_next known.args.a.now known.loop-i.i known.element-a.is in
+  let db = drop_next known.args.b.now known.loop-i.i known.element-b.is in
+  grind (inv.1, da, db, known.if-a-b.is)
+
+pub same-loop-i-preserved {𝓁} : same-loop-i-preserved-goal {𝓁}
+same-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let da = drop_next known.args.a.now known.loop-i.i known.element-a.is in
+  let db = drop_next known.args.b.now known.loop-i.i known.element-b.is in
+  (omega (known.i.is, known.loop-i-test.is), grind (inv.1, da, db, known.if-a-b.is, known.i.is))
+
+pub impl-NonceStore-consume-returns-clause-shrinks {𝓁} : impl-NonceStore-consume-returns-clause-shrinks-goal {𝓁}
+impl-NonceStore-consume-returns-clause-shrinks known x h =
+  let h2 : mem x (without known.args.n.now known.fields_of-self.outstanding) ≡ true =
+    grind (h, known.end-self, known.without-outstanding.ensures.value, known.as_slice-2.ensures.value) in
+  let w = mem-without known.args.n.now x known.fields_of-self.outstanding h2 in
+  grind (w.0, known.fields_of-self.is)
