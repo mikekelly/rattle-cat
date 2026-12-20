@@ -9,14 +9,15 @@ from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?, set, lengths
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
 from Rattle.cat_acme_twin.specs.State use
-    Account, AccountId, AccountR, Config, Created201, Csr, CsrError, Fail, HttpReply, NoReply, Ok200, Op, OpId,
+    Challenge, ChallengeId, Account, AccountId, AccountR, Config, Created201, Csr, CsrError, Fail, HttpReply, NoReply, Ok200, Op, OpId,
     Order, OrderId, OrderR, OrderReady, Outcome, Problem, Reply, Resource, State, bytes_eqb, key_in,
     names_eqb, order_at, rejectedIdentifier, unauthorized
 from Rattle.cat_acme_twin.specs.Op use
     OpInput, op_step, PolicyResult, PolicyLost, SignExecuted, SignNotExecuted, SignCompleted, Reconcile
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ByAccount, Finalize, Input, NewAccount, NewAccountKey, NewOrder, OpIn, Request,
-    account_of_key, all_authzs_valid, expire, known_keys, order_is_ready, same_account, step
+    RespondChallenge, u64_limit, account_of_key, all_authzs_valid, expire, known_keys, order_is_ready,
+    same_account, step
 from Rattle.cat_acme_laws.specs.Sound use bytes_eqb-sound, names_eqb-sound
 from Rattle.cat_acme_laws.specs.Inv1 use input_op
 from Rattle.cat_acme_laws.specs.Link use bytes_eqb-refl
@@ -135,3 +136,19 @@ H9-deferred cfg s i now r h = go (get_elem? (expire now s).ops (input_op i).ix) 
         × ((j : OrderId) → r ≡ Ok200 (OrderR j) → j ≡ p.order)
     go None w = absurd (deferred-none cfg s i now r w h)
     go (Some p) w = (p, w, λ j e. deferred-order cfg s i now p j w (rw (← e) h))
+
+-- Overflow rows (PLAN §A.6, moved into the table after Astra S1): a newOrder whose
+-- `now + lifetime` is 2^64 or more, and a challenge response whose `attempt + 1` is 2^64 or more,
+-- change nothing but expiry and emit nothing (where they reach the row, the reply is
+-- `500 serverInternal`: twin known answers `overflow_*`).
+pub overflow-new-order : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (ns : List (List ℕ)) (tok : List ℕ)
+  → q.operation ≡ NewOrder ns tok → u64_limit ≤ now + cfg.lifetime
+  → ((step cfg s (Request q c) now).0 ≡ expire now s) × ((step cfg s (Request q c) now).1 ≡ [])
+overflow-new-order cfg s q c now ns tok hq h = (grind (hq, h), grind (hq, h))
+
+pub overflow-respond : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (ch : ChallengeId) (x : Challenge)
+  → q.operation ≡ RespondChallenge ch → get_elem? (expire now s).challenges ch.ix ≡ Some x → u64_limit ≤ x.attempt + 1
+  → ((step cfg s (Request q c) now).0 ≡ expire now s) × ((step cfg s (Request q c) now).1 ≡ [])
+overflow-respond cfg s q c now ch x hq he h = (grind (hq, he, h), grind (hq, he, h))

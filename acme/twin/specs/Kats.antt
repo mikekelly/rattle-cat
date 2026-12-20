@@ -650,3 +650,19 @@ pub success_chain : chain (run approve_cfg s0 to_valid) k0 ≡ [
                  sig = [ 42 ] }),
   IssuerDer [ 4 ] ]
 success_chain = refl
+
+-- ---- Overflow rows: newOrder at a time where `now + 3600` does not fit a u64
+
+pub overflow_new_order : outcome approve_cfg [ at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000 ]
+  (req (by a0 (NewOrder [ example_test ] tok))) 18446744073709550000 ≡ Reply (Fail 500 serverInternal)
+overflow_new_order = refl
+
+pub overflow_no_order : status approve_cfg [
+    at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
+    at (req (by a0 (NewOrder [ example_test ] tok))) 18446744073709550000 ] ≡ None
+overflow_no_order = refl
+
+-- just below the limit the order is created
+pub overflow_boundary : outcome approve_cfg [ at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000 ]
+  (req (by a0 (NewOrder [ example_test ] tok))) 18446744073709548015 ≡ Reply (Created201 (OrderR o0))
+overflow_boundary = refl

@@ -209,6 +209,11 @@ new_account cfg s k = elim (account_of_key k 0 s.accounts) [
           ((record s { accounts = s.accounts ++ [ record { key = k } ] }), [],
            Reply (Created201 (AccountR (record { ix = length s.accounts }))))) ]
 
+-- 2^64: the first value a u64 cannot hold. A row that would store a time or a count at or above
+-- it fails closed with `500 serverInternal` and changes nothing but expiry.
+abbrev pub u64_limit : ℕ
+u64_limit = 18446744073709551616
+
 -- ---- R2: newOrder
 
 abbrev pub one_name : List (List ℕ) → Option (List ℕ)
@@ -236,8 +241,11 @@ new_order cfg s a ns tok now = elim (one_name ns) [
         (refuse s 400 rejectedIdentifier)
         (cond (leb cfg.max_orders (length s.orders))
           (refuse s 500 serverInternal)
-          (create_order cfg s a n tok now, [],
-           Reply (Created201 (OrderR (record { ix = length s.orders }))))) ]
+          -- overflow row: `expires = now + lifetime` must fit a u64 (PLAN §A.6; Astra S1)
+          (cond (leb u64_limit (now + cfg.lifetime))
+            (refuse s 500 serverInternal)
+            (create_order cfg s a n tok now, [],
+             Reply (Created201 (OrderR (record { ix = length s.orders })))))) ]
 
 -- ---- R8: respond to a challenge
 
@@ -265,9 +273,12 @@ respond s c k = elim (get_elem? s.challenges c.ix) [
     None ↦ not_found s
   | Some x ↦
       cond (chal_is_pending x.status && authz_pending_at s x.authz)
-        (record s { challenges = set s.challenges c.ix
-                      (record x { status = ChallengeProcessing; attempt = x.attempt + 1 }) },
-         [ ValidateChallenge c (x.attempt + 1) x.token k ], Reply (Ok200 (ChallengeR c)))
+        -- overflow row: `attempt + 1` must fit a u64 (PLAN §A.6; Astra S1)
+        (cond (leb u64_limit (x.attempt + 1))
+          (refuse s 500 serverInternal)
+          (record s { challenges = set s.challenges c.ix
+                        (record x { status = ChallengeProcessing; attempt = x.attempt + 1 }) },
+           [ ValidateChallenge c (x.attempt + 1) x.token k ], Reply (Ok200 (ChallengeR c))))
         (answer s (Ok200 (ChallengeR c))) ]
 
 -- ---- R10: finalize
