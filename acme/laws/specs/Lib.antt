@@ -3,4 +3,6 @@ pub mod Inv1
 pub mod Deny
 pub mod Steps
 pub mod Keys
+pub mod Link
+pub mod Sound
 pub mod Laws

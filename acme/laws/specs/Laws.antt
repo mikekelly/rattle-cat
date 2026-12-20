@@ -8,9 +8,12 @@ from RattleGenerated.Prelude use
     ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?
-from Rattle.cat_acme_twin.specs.State use Account, Config, DenyAll, Op, State, bytes_eqb, key_in
-from Rattle.cat_acme_twin.specs.Op use actions, successes
-from Rattle.cat_acme_twin.specs.Acme use Event, bootstrap, bootstrap_state, run
+from Rattle.cat_acme_twin.specs.State use
+    Account, Config, DenyAll, Ok200, Op, Order, OrderId, OrderR, Reply, State, bytes_eqb, key_in, order_at
+from Rattle.cat_acme_twin.specs.Op use OpInput, actions, op_step, successes
+from Rattle.cat_acme_twin.specs.Acme use Event, OpIn, bootstrap, bootstrap_state, expire, run, step
+from Rattle.cat_acme_laws.specs.Link use InvL, invl-all, invl-bootstrap, invl-expire, invl-op, is_valid, reply-valid
+from Rattle.cat_acme_laws.specs.Sound use Committed5, valid_ok-sound
 from Rattle.cat_acme_laws.specs.Keys use Inv11, inv11-all, inv11-bootstrap, issuer_leaf, keys-fixed
 from Rattle.cat_acme_laws.specs.Deny use Inv8, approves, inv8-all
 from Rattle.cat_acme_laws.specs.Inv1 use Inv1, OpOk, bootstrap-is, inv1-all, inv1-bootstrap, oid
@@ -71,3 +74,43 @@ H11 cfg root inter leaf s0 es b =
   (ik, ii, lk, grind only distinct, grind only distinct, grind only distinct,
    λ i a e. grind only (inv.0 i a e, ik, ii, lk), inv.1, inv.3,
    λ i k e. grind only (inv.2 i k e, ik, ii, lk))
+
+pub invl-reached : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0 → InvL (run cfg s0 es)
+invl-reached cfg root inter leaf s0 es b =
+  invl-all cfg s0 es (rw (bootstrap-is cfg root inter leaf s0 b) (invl-bootstrap root inter leaf))
+
+-- H5: at every state reached, a `valid` order j has an operation o with `commits = 1` (committed),
+-- a reservation r, a certificate k with store[k] = Stored{j, Cert(r.tbs, sig)}, and an `ok`
+-- production record e of o whose TBS is r.tbs and whose signature is sig.
+pub H5 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0
+  → (j : ℕ) (x : Order) → get_elem? (run cfg s0 es).orders j ≡ Some x → is_valid x.status ≡ true
+  → Committed5 (run cfg s0 es) j x
+H5 cfg root inter leaf s0 es b j x e v =
+  valid_ok-sound (run cfg s0 es) j x (grind only ((invl-reached cfg root inter leaf s0 es b).2 j x e, v))
+
+-- H5 (step lemma): a finalize reply `200 Order o` from a state reached names an order that is
+-- `valid`, with H5's facts, in the state that the reply is rendered from (the commit is in the
+-- same transition as the reply).
+pub H5-reply : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0
+  → (i : OpInput) (now : ℕ) (o : OrderId)
+  → (step cfg (run cfg s0 es) (OpIn i) now).2 ≡ Reply (Ok200 (OrderR o))
+  → (x : Order) × (order_at (step cfg (run cfg s0 es) (OpIn i) now).0 o ≡ Some x) × (is_valid x.status ≡ true)
+    × Committed5 (step cfg (run cfg s0 es) (OpIn i) now).0 o.ix x
+H5-reply cfg root inter leaf s0 es b i now o h =
+  let inv : InvL (expire now (run cfg s0 es)) = invl-expire now (run cfg s0 es) (invl-reached cfg root inter leaf s0 es b) in
+  let post : InvL (op_step cfg (expire now (run cfg s0 es)) i now).0 = invl-op cfg (expire now (run cfg s0 es)) i now inv in
+  let v = reply-valid cfg (expire now (run cfg s0 es)) i now o inv h in
+  go (order_at (op_step cfg (expire now (run cfg s0 es)) i now).0 o) refl v post
+    where
+      go : (y : Option Order) → order_at (op_step cfg (expire now (run cfg s0 es)) i now).0 o ≡ y
+        → elim (order_at (op_step cfg (expire now (run cfg s0 es)) i now).0 o) [ None ↦ false | Some x ↦ is_valid x.status ] ≡ true
+        → InvL (op_step cfg (expire now (run cfg s0 es)) i now).0
+        → (x : Order) × (order_at (step cfg (run cfg s0 es) (OpIn i) now).0 o ≡ Some x) × (is_valid x.status ≡ true)
+          × Committed5 (step cfg (run cfg s0 es) (OpIn i) now).0 o.ix x
+      go None r v post = absurd (grind only (r, v))
+      go (Some x) r v post =
+        let iv : is_valid x.status ≡ true = grind only (r, v) in
+        (x, r, iv, valid_ok-sound (op_step cfg (expire now (run cfg s0 es)) i now).0 o.ix x (grind only (post.2 o.ix x r, iv)))

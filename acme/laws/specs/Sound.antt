@@ -1,0 +1,108 @@
+-- The Boolean tests of the twin and of the invariant, read back as equations and witnesses.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.Bool use eqb-eq-true_iff
+from native.List use get_elem?
+from Rattle.cat_acme_twin.specs.State use
+    CertId, Committed, Intermediate, IssuerId, Op, OpId, Order, Reservation, Root, SignRecord, State,
+    Stored, Tbs, bytes_eqb, issuer_eqb, names_eqb, stage_is, tbs_eqb
+from Rattle.cat_acme_twin.specs.Op use record_matches
+from Rattle.cat_acme_laws.specs.Link use any_record, valid_ok
+
+pub bytes_eqb-sound : (a b : List ℕ) → bytes_eqb a b ≡ true → a ≡ b
+bytes_eqb-sound [] [] h = refl
+bytes_eqb-sound [] (y ∷ ys) h = absurd (grind only h)
+bytes_eqb-sound (x ∷ xs) [] h = absurd (grind only h)
+bytes_eqb-sound (x ∷ xs) (y ∷ ys) h =
+  let hd : x ≡ y = (eqb-eq-true_iff x y).0 (grind only h) in
+  let tl : xs ≡ ys = bytes_eqb-sound xs ys (grind only h) in
+  grind only (hd, tl)
+
+pub names_eqb-sound : (a b : List (List ℕ)) → names_eqb a b ≡ true → a ≡ b
+names_eqb-sound [] [] h = refl
+names_eqb-sound [] (y ∷ ys) h = absurd (grind only h)
+names_eqb-sound (x ∷ xs) [] h = absurd (grind only h)
+names_eqb-sound (x ∷ xs) (y ∷ ys) h =
+  let hd : x ≡ y = bytes_eqb-sound x y (grind only h) in
+  let tl : xs ≡ ys = names_eqb-sound xs ys (grind only h) in
+  grind only (hd, tl)
+
+pub issuer_eqb-sound : (a b : IssuerId) → issuer_eqb a b ≡ true → a ≡ b
+issuer_eqb-sound Root Root h = refl
+issuer_eqb-sound Root Intermediate h = absurd (grind only h)
+issuer_eqb-sound Intermediate Root h = absurd (grind only h)
+issuer_eqb-sound Intermediate Intermediate h = refl
+
+pub tbs_eqb-sound : (a b : Tbs) → tbs_eqb a b ≡ true → a ≡ b
+tbs_eqb-sound a b h =
+  let i : a.issuer ≡ b.issuer = issuer_eqb-sound a.issuer b.issuer (grind only h) in
+  let n : a.serial.value ≡ b.serial.value = (eqb-eq-true_iff a.serial.value b.serial.value).0 (grind only h) in
+  let p : a.public ≡ b.public = bytes_eqb-sound a.public b.public (grind only h) in
+  let m : a.names ≡ b.names = names_eqb-sound a.names b.names (grind only h) in
+  let f : a.not_before ≡ b.not_before = (eqb-eq-true_iff a.not_before b.not_before).0 (grind only h) in
+  let t : a.not_after ≡ b.not_after = (eqb-eq-true_iff a.not_after b.not_after).0 (grind only h) in
+  grind only (i, n, p, m, f, t)
+
+pub record_matches-sound : (o : OpId) (t : Tbs) (sig : List ℕ) (r : SignRecord) → record_matches o t sig r ≡ true
+  → (r.op ≡ o) × (r.ok ≡ true) × (r.tbs ≡ t) × (r.sig ≡ sig)
+record_matches-sound o t sig r h =
+  (let e : r.op.ix ≡ o.ix = (eqb-eq-true_iff r.op.ix o.ix).0 (grind only h) in grind only e,
+   grind only h, tbs_eqb-sound r.tbs t (grind only h), bytes_eqb-sound r.sig sig (grind only h))
+
+pub any_record-sound : (o : OpId) (t : Tbs) (sig : List ℕ) (rs : List SignRecord) → any_record o t sig rs ≡ true
+  → (e : ℕ) × (r : SignRecord) × (get_elem? rs e ≡ Some r) × (record_matches o t sig r ≡ true)
+any_record-sound o t sig [] h = absurd (grind only h)
+any_record-sound o t sig (r ∷ rs) h = go (record_matches o t sig r) refl (any_record-sound o t sig rs)
+  where
+    go : (b : Bool) → record_matches o t sig r ≡ b
+      → (any_record o t sig rs ≡ true → (e : ℕ) × (x : SignRecord) × (get_elem? rs e ≡ Some x) × (record_matches o t sig x ≡ true))
+      → (e : ℕ) × (x : SignRecord) × (get_elem? (r ∷ rs) e ≡ Some x) × (record_matches o t sig x ≡ true)
+    go true q rec = (zero, r, refl, q)
+    go false q rec =
+      let w = rec (grind only (h, q)) in
+      (suc w.0, w.1, w.2, w.3)
+
+-- H5's clause, read back.
+abbrev pub Committed5 : State → ℕ → Order → Type 0
+Committed5 s j x =
+  (o : OpId) × (x.op ≡ Some o) × (p : Op) × (get_elem? s.ops o.ix ≡ Some p)
+  × (stage_is p.stage Committed ≡ true) × (p.commits ≡ 1)
+  × (r : Reservation) × (p.reservation ≡ Some r) × (k : CertId) × (x.cert ≡ Some k) × (sig : List ℕ)
+  × (get_elem? s.store k.ix ≡ Some (record { order = record { ix = j }; cert = record { tbs = r.tbs; sig = sig } }))
+  × (e : ℕ) × (rec : SignRecord) × (get_elem? s.records e ≡ Some rec)
+  × (rec.op ≡ o) × (rec.ok ≡ true) × (rec.tbs ≡ r.tbs) × (rec.sig ≡ sig)
+
+pub valid_ok-sound : (s : State) (j : ℕ) (x : Order) → valid_ok s j x ≡ true → Committed5 s j x
+valid_ok-sound s j x h = g1 x.op refl
+  where
+    g1 : (y : Option OpId) → x.op ≡ y → Committed5 s j x
+    g1 None r1 = absurd (grind only (h, r1))
+    g1 (Some o) r1 = g2 (get_elem? s.ops o.ix) refl
+      where
+        g2 : (y : Option Op) → get_elem? s.ops o.ix ≡ y → Committed5 s j x
+        g2 None r2 = absurd (grind only (h, r1, r2))
+        g2 (Some p) r2 = g3 p.reservation refl
+          where
+            g3 : (y : Option Reservation) → p.reservation ≡ y → Committed5 s j x
+            g3 None r3 = absurd (grind only (h, r1, r2, r3))
+            g3 (Some r) r3 = g4 x.cert refl
+              where
+                g4 : (y : Option CertId) → x.cert ≡ y → Committed5 s j x
+                g4 None r4 = absurd (grind only (h, r1, r2, r3, r4))
+                g4 (Some k) r4 = g5 (get_elem? s.store k.ix) refl
+                  where
+                    g5 : (y : Option Stored) → get_elem? s.store k.ix ≡ y → Committed5 s j x
+                    g5 None r5 = absurd (grind only (h, r1, r2, r3, r4, r5))
+                    g5 (Some st) r5 =
+                      let ord : st.order.ix ≡ j = (eqb-eq-true_iff st.order.ix j).0 (grind only (h, r1, r2, r3, r4, r5)) in
+                      let tb : st.cert.tbs ≡ r.tbs = tbs_eqb-sound st.cert.tbs r.tbs (grind only (h, r1, r2, r3, r4, r5)) in
+                      let w = any_record-sound o r.tbs st.cert.sig s.records (grind only (h, r1, r2, r3, r4, r5)) in
+                      let m = record_matches-sound o r.tbs st.cert.sig w.1 w.3 in
+                      let ste : st ≡ record { order = record { ix = j }; cert = record { tbs = r.tbs; sig = st.cert.sig } } =
+                            grind only (ord, tb) in
+                      (o, r1, p, r2, grind only (h, r1, r2), grind only (h, r1, r2), r, r3, k, r4, st.cert.sig,
+                       r5 ∙ ap Some ste, w.0, w.1, w.2, m.0, m.1, m.2, m.3)
