@@ -9,17 +9,19 @@ CA Testing: the tracer bullet of the [rattle-http](../rattle-http) programme, wr
 3. A fresh authenticated connection gets `GET /health`.
 4. The run leaves evidence of which boundaries it actually crossed with checked code.
 
-**Status, 20 December 2026: Wave 1 (A's model; F's harness).**
+**Status, 20 December 2026: phase 1 integration (A and F), final fix round CR-9.**
 
 - **A, the ACME model:** an AnTT twin of the lifecycle (`acme/twin`), its history laws H1–H12 and
   RETRY over every finite input sequence (`acme/laws`), and a Rattle `transition` proved equal to
-  the twin's `step` (`acme/model`), driven by the proved driver `cli:acmecli`. Claims below.
-- **F:** the acceptance cases, evidence schema v1 and its validator, and the launcher with the
-  build manifest (B4). No `ca` or `enroll` driver exists yet, so **no fixture can satisfy an
-  integration case.**
-- The plan is `docs/PLAN.md` (revision 3); Astra's reviews and their dispositions are in
-  `docs/REVIEWS.md`. **A0 (the transition table) is released** (Astra A-R5, "released with
-  conditions"; the three conditions were applied in `0b5125c` and `fda4642`).
+  the twin's `step` (`acme/model`), driven by the proved driver `cli:acmecli`. A0 is released
+  (Astra A-R5).
+- **F, the integration:** the `ca` and `enroll` drivers, the dispatcher, authentication, the
+  signer, the client and the HTTPS adapter (`app/`), evidence schema v2 and the launcher. The
+  phase-1 gate (`acceptance/run.py --provider command --require-integration`) passed `success`,
+  `deny` and `lost_reply` at the pins recorded in `docs/HANDOFF.md`; the final programme review
+  (Astra, `astra-final-2026-12-20`) found the composition claims overstated, and this round narrows
+  them (CR-9). The gate is re-run after the round; `docs/HANDOFF.md` records the result.
+- Plans: `docs/PLAN.md` (A) and `docs/PLAN-F.md` (F); reviews and dispositions in `docs/REVIEWS.md`.
 - Not pushed.
 
 The frozen design is in rattle-http's `docs/`. The theorem these cases test is
@@ -69,13 +71,13 @@ production record are A-local abstractions. Their O1/O2/O3 discharge (I1's wrapp
 H-WRAP-SIGN, H-WRAP-KEYGEN, H-TAKEONCE, H-MLDSA-*) is claimed where F binds them (Waves 3–4), never here.
 
 **What is not claimed.** Nothing about bytes on the wire, JWS, nonces, CSR or certificate encoding,
-or signing; no process-level theorem (F's drivers do not exist yet); no uniqueness across restarts;
+or signing (F's, below); no uniqueness across restarts;
 no progress. A-CR1 and B-CR1–B-CR8, which the twin follows, were approved in CR-1, and A-CR2 (D-A6:
 valid authorizations and processing or valid orders do not expire) and A-CR3 (the orders list) in CR-2.
 
-## Workstream F: CAT integration (Waves 3–4, in progress)
+## Workstream F: CAT integration (Waves 3–4)
 
-Status at 21:30 UTC, 20 December (C integrated). Plan: `docs/PLAN-F.md` revision 2. Statuses exactly
+Status after the final review's fix round (CR-9). Plan: `docs/PLAN-F.md` revision 2. Statuses exactly
 CONVENTIONS.md's; "given C's instance" until F-M5's adapter is linked by a proved driver.
 
 | Claim | Status | Where |
@@ -85,34 +87,40 @@ CONVENTIONS.md's; "given C's instance" until F-M5's adapter is linked by a prove
 | F's adapter over C (`cat_jose_c`): C's `verify_jws`, `protected_nonce`, `sign_jws` (rattle-jose `fa628ed`) imply every clause of F's `Jose` trait, failures and log framing included; `sign_jws` also re-reads the body with C's `check` (fail closed) | **Proved** (the `kid`→account-index mapping of `KeyLookup`: Tested only) | `app/jose_c` |
 | SHA-256 fingerprints | **Proved, given H-SHA256** for one-shot `sha2::sha256` with length ≤ 2^61 − 1 (C's rattle-sha2 `sha256` worktree `cd39a31`) | `app/wire` |
 | Signer: a fresh one-call log per execution; `Produced sig` iff entry 0 is the ok production entry; the TBS relation; the root key only in bootstrap; serials agree at bootstrap | **Proved** (I-R confinement by encapsulation: Reviewed) | `app/signer` |
-| Dispatcher (a) a refusal reaches no transition; (b) exactly one `Replay-Nonce`; (c) CSR provenance; (e) the serial invariant incl. P1b; (f) certificate bytes only from the DER store (I-5); (h) the clock once per timed transition | **Proved** | `app/dispatch` |
+| Dispatcher, exactly as proved: (a) a `Response(_, Refused _)` result leaves the core and the transition counter unchanged; (b) every returned non-directory response has exactly one `Replay-Nonce` field (the field count, not the value's relation to the issued nonce); (c) the `Csr` passed to `transition` carries B's ok CsrSelf entry in this dispatch's fresh log and its DER equals the authenticated payload's; (e) B's intermediate serial counter equals A's after every step, P1b included; (f) the DER store relation and `cert_der` (rendered certificate bytes come only from the committed record's `encode_cert(prepared.tbs, 87, sig)`); (h) `step` samples the clock once and A's step ran at that time | **Proved** | `app/dispatch` |
+| Dispatcher run invariant: authentication outcome (incl. `Dropped` after a failed nonce draw), the trace of transition calls, clock samples, preservation of the launch-selected policy across `bootstrap`/`step_plain`/`resolve`/`dispatch`, the issued-nonce relation, response construction; a postcondition tying a successful certificate response to the authenticated owner, the requested certificate id and the exact chain; the history refinement from the authenticated finalize through the stored CSR and the signer execution to the commit | **Open** (not required for phase 1; Astra final review findings 1 and 6) | `app/dispatch` |
 | Dispatcher (d) the configured policy is the only source of every stepped `PolicyResult` (a `requires` of `step`/`step_plain`, the only callers of `transition`), and H8 at the dispatcher (under `DenyAll` no step emits a `Sign`) | **Proved** (`a29e916`; plants f14, f14c, f14b refused by proof) | `app/dispatch`, `docs/PROOFS.md` §F.1 |
 | Dispatcher (g) `acks = sign_actions` at every dispatch boundary | **Tested only** (every memrun trace) | `tests/memrun.py` |
-| Client: at most one finalize; after a lost finalize exactly the recovery sequence; `Downloaded`/`Installed` guards; stop on denial; every CA connection pinned to the bootstrap leaf | **Proved** | `app/client` |
-| HTTPS adapter: E's input ≡ admitted AppData (E's `feed`/`feed_mixed`), TLS sends ≡ E's output prefix, nothing before `HandshakeComplete` (type-level) | **Proved**; the connection ordering (`conn.rs`) **Tested only** | `app/https` |
+| Client: at most one finalize; after a lost finalize the requests are a **prefix** of the recovery sequence (HEAD newNonce, POST-as-GET of the order, POST-as-GET of its certificate), and the exact sequence when `Recovered` is reached; `Downloaded`/`Installed` guards; stop on denial; every CA connection pinned to the bootstrap leaf | **Proved** (whether the certificate URL is carried through the trace theorem: see `docs/HANDOFF.md`) | `app/client` |
+| HTTPS adapter: the read direction (E's state is the twin's `feed`/`feed_mixed` of the admitted stream); the write direction (offers are E's output prefix, acknowledged only after TLS consumed them); E is fed only with a `HandshakeFacts` (type-level); the `ClientTls` fold of D2's client steps (role, configuration and log identity as kept in its invariant; `client-history`, `client-at-most-once`, `client-no-early-appdata`) | **Proved**, as stated in `app/https/specs/`; the connection ordering (`conn.rs`) and the relation of TLS AppData to admitted HTTP input on non-reading states **Tested only** | `app/https` |
 | Stage 3 in memory (E + A + B + C + signer + dispatcher + client) | **Tested only**: with C's instance 22 scenarios / 494 checks (incl. C-CR4 cases), with the test instance 21 / 478; `memrun` `bc431e19…` rebuilt by the lead at `a29e916` | `tests/memrun.py` |
-| I-1, I-2, I-4…I-9 at the process level; the exit gate | **Open** | PLAN-F §0 |
+| The exit gate (three fresh integration runs) | **Tested only** (the launcher's result, archived with evidence, manifest and build log) | `docs/HANDOFF.md` |
 
 ### Claims emitted in integration evidence (`ca`'s `claims` record)
 
 The `ca` driver emits exactly these records (schema v2 `claims`), the same in every scenario; the
-launcher requires each scenario's subset (`acceptance/cases.py`) and refuses `open` in command
-evidence. Each status is the weakest link of the implication's chain in THEOREM.md, never stronger
-than the rows above, A's table and the providers' claims tables.
+launcher validates **every** emitted claim against `acceptance/claims-matrix.json`, which equals this
+table, and refuses `open` in command evidence. Each status is the weakest link of the implication's
+chain in THEOREM.md, never stronger than the rows above, A's table or the providers' tables.
+**R-TLS-HIST** (the concrete TLS history: this connection's transcript, keys and validation time)
+and **R-APP** (the association of authenticated application bytes with requests and responses) are
+the named implementation refinements of THEOREM.md's ledger (CR-9) that the paper steps assume.
 
-| Id | Status | Hypotheses | Why this status |
-|---|---|---|---|
-| T5, T5-deny, T5-lost | reviewed (**Astra W0-R1/W0-R2, THEOREM.md revision 3**; later changes — H-TAKEONCE, the H-WRAP-SIGN wording, CR-1–CR-8 — not reviewed; the final programme review re-reviews them on the final revisions) | A-ENT, A-CLK, A-RES, A-KEY, A-BOOT, A-RUN, H-WRAP-VERIFY, H-WRAP-SIGN, H-WRAP-KEYGEN, H-TAKEONCE, H-MLDSA-VERIFY, H-MLDSA-SIGN, H-MLDSA-KEYGEN, H-MLKEM, H-SHA256, H-AESGCM, H-HKDF, C-EUF-CMA-MLDSA65, C-EUF-CMA-MLDSA87, C-IND-CCA-MLKEM768, C-AEAD-AESGCM, C-PRF-HMAC-SHA384, C-CR-SHA2, C-TLS13-HANDSHAKE | the composition is THEOREM.md's paper argument (reviewed by Astra, W0-R1/W0-R2, revision 3); several implications below are only tested |
-| I-1 | tested_only | H-WRAP-VERIFY | D2's exported client theorems and F's `ClientTls` fold and adapter equations are proved; the connection ordering (`conn.rs`) and part of F-CR9 are tested only |
-| I-2 | tested_only | — | E's theorems and F's adapter `feed` relations are proved; D2's admitted-AppData accounting is Open (F-CR9 item 3) |
-| I-3 | proved_given | H-WRAP-VERIFY | B's `validate_server` (rattle-pki claims table) |
-| I-4 | tested_only | A-BOOT | F's client states are proved; request–response association over sockets is the driver's, tested |
-| I-5 | proved | — | A's H6/H9 and the dispatcher's DER-store clause (f) |
-| I-6 | proved_given | H-WRAP-SIGN | A's H1/H2/H5/H7/H11, the signer's relation, the dispatcher's (c), (e), (f); B's leaf completeness is checked at run time (fail closed) |
-| I-7 | tested_only | H-WRAP-VERIFY | `authenticate` and C's adapter are proved; `KeyLookup`'s kid-URL → account-index mapping is tested only |
-| I-8, I-9, I-R, I-D, I-L | reviewed (**Astra W0-R1/W0-R2, THEOREM.md revision 3**; the same qualification) | (I-8: C-EUF-CMA-MLDSA65, C-TLS13-HANDSHAKE, C-AEAD-AESGCM, A-KEY; I-9: H-MLDSA-VERIFY, C-EUF-CMA-MLDSA65, A-KEY; I-R: H-MLDSA-VERIFY, C-EUF-CMA-MLDSA87, A-KEY) | paper steps of THEOREM.md, reviewed by Astra (W0-R1/W0-R2) over the mechanized parts (A's H8/H5/H6, the dispatcher's (d)/H8, the client's T5-lost and denial clauses, the signer's root confinement) |
-| H1–H12 | proved | — | A's laws, linked by `acmecli` |
-| RETRY | tested_only | — | A's side proved (`Retry.RETRY`), F's AUTH-AFTER lemmas proved; the composition over two signed requests is tested (memrun) |
+| Id | Status | Review | Hypotheses | Weakest link |
+|---|---|---|---|---|
+| T5, T5-deny, T5-lost | reviewed | `astra-final-2026-12-20` | R-TLS-HIST, R-APP, A-ENT, A-CLK, A-RES, A-KEY, A-BOOT, A-RUN, H-WRAP-VERIFY, H-WRAP-SIGN, H-WRAP-KEYGEN, H-TAKEONCE, H-MLDSA-VERIFY, H-MLDSA-SIGN, H-MLDSA-KEYGEN, H-MLKEM, H-SHA256, H-AESGCM, H-HKDF, C-EUF-CMA-MLDSA65, C-EUF-CMA-MLDSA87, C-IND-CCA-MLKEM768, C-AEAD-AESGCM, C-PRF-HMAC-SHA384, C-CR-SHA2, C-TLS13-HANDSHAKE | the composition is a reviewed paper argument conditional on R-TLS-HIST and R-APP, over implications several of which are tested only |
+| I-1 | tested_only | — | H-WRAP-VERIFY | D2's client history is proved over abstract runs and F's fold is proved; the transcript/keys link (R-TLS-HIST), the connection ordering and part of F-CR9 are not |
+| I-2 | tested_only | — | — | E's theorems and F's adapter relations are proved; the AppData accounting and request association (R-APP) are not |
+| I-3 | proved_given | — | H-WRAP-VERIFY | B's `validate_server` with exact log framing |
+| I-4 | tested_only | — | A-BOOT | F's client states are proved; the association of replies with requests over the transport (R-APP) is tested |
+| I-5 | tested_only | — | — | A's H6/H9 and the dispatcher's DER-store relation are proved; no dispatcher postcondition ties a successful certificate response to the authenticated owner, the requested id and the exact chain (Open) |
+| I-6 | tested_only | — | H-WRAP-SIGN | A's H1/H2/H5/H7/H11, the signer relation and the dispatcher's (c), (e), (f) are proved; the history refinement from the authenticated finalize to the commit is Open |
+| I-7 | tested_only | — | H-WRAP-VERIFY | `authenticate`'s success clauses and C's adapter are proved; F's `Jose` trait exports no exact refusal classification (C's exact refusal equations are not propagated), the refusal mapping has no functional contract, the route and account-table construction (`KeyLookup`) are outside the proved relation, and the authenticated request keeps only URL equality when it reaches A |
+| I-8, I-D, I-L | reviewed | `astra-final-2026-12-20` | R-TLS-HIST, R-APP, H-WRAP-VERIFY, H-MLDSA-VERIFY, C-EUF-CMA-MLDSA65, C-TLS13-HANDSHAKE, C-AEAD-AESGCM, A-KEY | paper steps conditional on R-TLS-HIST and R-APP, over A's H8/H5/H6, the dispatcher's (d)/H8 and the client's prefix and denial clauses |
+| I-9 | reviewed | `astra-final-2026-12-20` | R-TLS-HIST, H-WRAP-VERIFY, H-MLDSA-VERIFY, C-EUF-CMA-MLDSA65, A-KEY | paper step: K signs CSRs and CertificateVerify inputs only, which are distinguishable messages |
+| I-R | reviewed | `astra-final-2026-12-20` | H-MLDSA-VERIFY, C-EUF-CMA-MLDSA87, A-KEY | the root is used by the two bootstrap calls only (by encapsulation) |
+| H1–H12 | proved | — | — | A's laws, linked by `acmecli` |
+| RETRY | tested_only | — | — | A's `Retry.RETRY` and F's AUTH-AFTER lemmas are proved; the composition over two signed requests is tested |
 
 ## Commands
 
@@ -123,8 +131,8 @@ than the rows above, A's table and the providers' claims tables.
 | Harness self-tests | `python3 -I tests/test_harness.py` | 147 tests OK (about 15 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v2 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
 | Validate evidence | `python3 -I evidence/validate.py [--v1 \| --v2] FILE.json` | `valid (schema v2)`, or the first problem. Rejected values are never echoed. `--v2` (the launcher's path) refuses v1 evidence and `--v1` refuses v2. | — |
 | The mixed-chain recipe (S5) | `python3 -I acceptance/mixed_chain.py [--keep DIR]` | `mixed chain: pass`: OpenSSL 3.5.5 builds and verifies a chain of the profile's shape, and refuses another root and the wrong name | A-LAUNCH (OpenSSL is trusted test code) |
-| Trusted build of the drivers, then their build manifest (once the drivers exist) | `../rattle-http/tools/slice-lock 16-23 -- sh -c 'bazel build //app/ca:ca //app/enroll:enroll && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
-| **Phase-1 gate** (once F lands the drivers) | `../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, every claim its scenario requires (none `open`), and every external check passed. Today: `not built`, exit 3. Without slice-lock or a matching build manifest it refuses before launch, and no driver starts. | THEOREM.md's ledger: H-WRAP-*, H-TAKEONCE, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
+| Trusted build of the drivers, then their build manifest | `../rattle-http/tools/slice-lock 16-23 -- sh -c 'bazel build //app/ca:ca //app/enroll:enroll && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
+| **Phase-1 gate** | `../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, every claim matching the claims matrix (none `open`), and every external check passed; the result is archived with the merged evidence, the manifest and the build log (`docs/HANDOFF.md`). Without slice-lock or a matching build manifest it refuses before launch, and no driver starts. | THEOREM.md's ledger: H-WRAP-*, H-TAKEONCE, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
 
 **Mutation check of the harness (re-run for the F-R2 follow-ups).** Each of `cases.py`'s 114
 checks was neutralised alone (`f.require(True or …)`) in a scratch copy and the self-tests run
