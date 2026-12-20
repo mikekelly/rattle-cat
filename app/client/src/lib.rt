@@ -45,6 +45,7 @@ ghost { use Rattle.fips180.specs.Sha2 as fips };
 ghost { use Rattle.pki_decode.specs as dec };
 ghost { from native.List use get_or };
 ghost { use Rattle.cat_jose_api.specs as jm };
+ghost { use Rattle.pki_spec.specs.Csr as csr };
 
 /// "example.test": the one name P orders (PROFILE.md "ACME profile").
 pub const EXAMPLE_TEST: &[u8] = b"example.test";
@@ -437,6 +438,13 @@ impl Client {
               × (c.dir_nonce ≡ dir.new_nonce) × (c.dir_account ≡ dir.new_account)
               × (c.dir_order ≡ dir.new_order)
         }
+        // I-4 "The CSR": B's `build_csr` built it from K for exactly example.test, and it is a CSR
+        // of the profile.
+        ensures built {
+            (c : specs.C) → result ≡ Ok c
+            → (t : List ℕ) × (c.csr ≡ csr.encode_csr (csr.encode_cri k true specs.EXAMPLE_TEST) t)
+              × (csr.accepts c.csr ≡ true)
+        }
     {
         let anchor = match pki_validate::anchor_from_root(root_der) {
             None => return Err(NewError::Root),
@@ -517,6 +525,15 @@ impl Client {
             Some(d) => Some((copy(d.peer.leaf_der()), copy(d.peer.intermediate_der()))),
             None => None,
         }
+    }
+
+    /// The run's trust anchor (B's `anchor_from_root` of the root `ca` wrote), for the TLS client
+    /// configuration of every CA connection (`validate_server` for `cat.test` under it).
+    #[total]
+    pub fn anchor(&self) -> &TrustAnchor
+        ensures { result.now ≡ self.now.anchor }
+    {
+        &self.anchor
     }
 
     /// The pin check for one CA connection (THEOREM.md "The run"; I-8): the connection's validated

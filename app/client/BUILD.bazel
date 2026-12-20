@@ -14,6 +14,7 @@ rattle_library(
         "@rattle_http_shared//rattle_http_shared",
         "@rattle_pki//decode:pki_decode",
         "@rattle_pki//pki:pki_api",
+        "@rattle_pki//spec:pki_spec",
         "@rattle_pki//validate:pki_validate",
         "@rattle_sha2//fips180",
         "@rattle_sha2//sha2",
