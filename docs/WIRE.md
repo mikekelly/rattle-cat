@@ -151,8 +151,9 @@ details of PLAN.md §R:
   finalize: exactly `{"csr":B64URL(DER)}`, canonical base64url without padding. A string is
   printable ASCII without `"` or `\` (no escapes). These are decoded by `cat_wire::payloads::
   JsonPayloads`, the `cat_auth::Payloads` instance, proved equal to specs/Payloads.antt (exact
-  byte shapes; a challenge response is `{` … `}`, its members ignored). It is F-local and is
-  replaced by C's bounded JSON at F-M5.
+  byte shapes; a challenge response is `{` … `}`, its members ignored). F's client encodes them
+  with `cat_wire::encode::JsonEncoder` (its `PayloadEncoder`; newAccount sends
+  `{"termsOfServiceAgreed":true}`). Both are F-local and are replaced by C's bounded JSON at F-M5.
 - **Challenge token.** 32 bytes (two nonce-source draws), base64url, 43 characters. The **key
   authorization** (`token "." b64url(SHA-256(JWK thumbprint input))`) needs C's thumbprint and
   SHA-256: the simulated validation policy (`Validation::AlwaysValid`/`AlwaysInvalid`, D-A1)
@@ -189,7 +190,10 @@ tests/memrun.py checks each, with the transition count.
   to one `Unauthorized`, so the URL mismatch reads "signature does not verify" instead of PLAN
   §R's "URL mismatch". Distinguishing them needs a variant in `cat_auth` (S2's crate).
 - **PEM.** The chain is written by an **interim** F-local encoder (`cat_wire::text::pem_certificate`,
-  RFC 7468 strict: 64-character lines, LF); C's strict PEM replaces it at F-M5.
+  RFC 7468 strict: 64-character lines, LF) and read by the client through an interim F-local
+  decoder (`cat_wire::pem::PemDecoder`, the `cat_client::PemChain` instance, proved equal to
+  specs/Pem.antt: exactly two `CERTIFICATE` blocks, padded canonical base64 broken by line feeds,
+  nothing after). C's strict PEM replaces both at F-M5.
 - **JSON payloads.** The F-local reader accepts only the canonical byte shapes above (no
   whitespace, member order fixed, no escapes); C's bounded JSON (F-M5) replaces it. A challenge
   response is checked only for its braces.
