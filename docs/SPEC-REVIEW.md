@@ -108,8 +108,10 @@ S2.1 (untimed signer inputs), S2.2 (challenge expiry). Traces: `b1_*`, `p1a_stag
 ### A.4b Revision 3 (after Astra's re-review A-R2, `f748bec` "Op.antt rev 3")
 
 - **S3, token association.** `SignerRun`/`SignerDrop` carry the `Token {op, tbs}` they consume; a
-  held authorization for another TBS (or another state) is a no-op (`signer_other_tbs_*`,
-  `Rev3.disabled-run`, `Rev3.disabled-drop`).
+  held authorization whose operation and abstract TBS are not exactly an outstanding token is a
+  no-op (`signer_other_tbs_*`, `Rev3.disabled-run`, `Rev3.disabled-drop`). The twin checks no state
+  or run identity: keeping each authorization with the state and bootstrap issuer that created it
+  is F's obligation (PLAN.md §A.10, signer simulation).
 - **B4 / B-CR1, preparation domain.** `Op.prep_ok`: `prepare_leaf` refuses when `now < 60`, when
   `now ≥ 2524608000` (2050-01-01T00:00:00Z) or when the window is empty; then P1b (`PrepFailed`).
   P1a (serial exhausted) keeps its priority. Known answers `prep_too_early*`, `prep_too_late`,
@@ -158,7 +160,7 @@ to these shared obligations:
 
 ### A.6 Sign events (A-R3 S1)
 
-`H1-sign-events`: over any input sequence from bootstrap, at most one step emits a `Sign` for any one operation (`signs_for … ≤ 1`; per order by `op-unique` and `H1-order`), and the number of emitting steps is at most the number of operations created (`signs … ≤ length ops`, through `esum-step`: each emitting step raises the sum of the emitted counters by exactly one at the emitting operation and no step lowers it). `H7-from-sign` and `H9-deferred-all` export the creation-index equality `length (run s0 (take k es)).ops ≡ op index`.
+`H1-sign-events`: over any input sequence from bootstrap, at most one step emits a `Sign` for any one operation (`signs_for … ≤ 1`; per order by `op-unique` and `H1-order`), and the number of emitting steps is at most the number of operations created (`signs … ≤ length ops`, through `esum-step`: each emitting step raises the sum of the emitted counters by at least one, and no step lowers it; the exact event/counter correspondence is Open). `H7-from-sign` and `H9-deferred-all` export the creation-index equality `length (run s0 (take k es)).ops ≡ op index`.
 
 ### A.7 Leaf preparation completeness (Astra A-R3 B4): B's obligation, Open
 
