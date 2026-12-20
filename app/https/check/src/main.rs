@@ -18,6 +18,7 @@
 //   `FAIL two-connections: second connection: no ServerConfig (F-CR7)`.
 
 use cat_https::conn::{imf_date, Conn, ServerCredential};
+use cat_https_net::{client_link, now_secs, origin_with_health, Fetch, HttpsServer};
 use http1_types::{Field, Method, Request, Response};
 use pki_x509::issue::IssuerIds;
 use rattle_http_shared::keys::{Entropy, FixtureEntropy};
@@ -30,6 +31,7 @@ const NOW: u64 = T0 + 10;
 struct World {
     ids: LogIds,
     root: Vec<u8>,
+    leaf: Vec<u8>,
     cred: ServerCredential,
     fe: FixtureEntropy,
     count: u8,
@@ -66,14 +68,19 @@ fn response(body: &[u8]) -> Response {
 }
 
 fn setup() -> Option<World> {
+    setup_at(T0)
+}
+
+fn setup_at(t0: u64) -> Option<World> {
     let mut ids = LogIds::take()?;
     let mut issuers = IssuerIds::take()?;
     let mut e = FixtureEntropy::new(b"cat-https check CA");
     let run: [u8; 16] = *b"0123456789abcdef";
-    let (_signer, boot) = cat_signer::bootstrap(&mut issuers, &mut ids, &run, T0, &mut e)?;
+    let (_signer, boot) = cat_signer::bootstrap(&mut issuers, &mut ids, &run, t0, &mut e)?;
     let (_state, key, root, inter, leaf, _log) = boot.into_parts();
     let cfg = ServerConfig::new(leaf.as_slice(), inter.as_slice(), key, b"cat.test")?;
-    Some(World { ids, root, cred: ServerCredential::new(cfg), fe: FixtureEntropy::new(b"cat-https check conn"), count: 0 })
+    let leaf = leaf.clone();
+    Some(World { ids, root, leaf, cred: ServerCredential::new(cfg), fe: FixtureEntropy::new(b"cat-https check conn"), count: 0 })
 }
 
 fn client_entropy(n: u8) -> ClientEntropy {
@@ -233,7 +240,8 @@ fn main() -> u8 {
     let mut failures: u32 = 0;
     let args: Vec<String> = std::env::args().collect();
     let name: String = if args.len() > 1 { args[1].clone() } else { String::from("exchange-wholes") };
-    let mut w = match setup() {
+    let at = if name.starts_with("loopback") { now_secs() } else { T0 };
+    let mut w = match setup_at(at) {
         Some(w) => w,
         None => {
             println!("FAIL setup: bootstrap or ServerConfig refused");
@@ -256,6 +264,8 @@ fn main() -> u8 {
                 Err(e) => report(n, Err(format!("second connection: {}", e)), &mut failures),
             },
         }
+    } else if n == "loopback" || n == "loopback-pin-refused" || n == "loopback-two" {
+        report(n, loopback(&mut w, n), &mut failures);
     } else if n == "truncated" {
         match run(&mut w, usize::MAX, Some(40)) {
             Ok(o) => {
@@ -278,4 +288,77 @@ fn main() -> u8 {
         failures += 1;
     }
     if failures == 0 { 0 } else { 1 }
+}
+
+/// Over real loopback sockets, with the live clock (the bootstrap is at T0, so the `cat.test`
+/// chain is valid now only near T0: these checks bootstrap at the current time instead).
+///
+/// - `loopback`: `origin_with_health`, enroll's cooperative loop: the server and one pinned
+///   client in one loop; the client gets 200 and both sides close with close_notify.
+/// - `loopback-pin-refused`: the client's check refuses the peer: it abandons the connection
+///   before submitting, and the server dispatches nothing.
+/// - `loopback-two` (F-CR7): two consecutive clients; the second is closed without TLS.
+fn loopback(w: &mut World, name: &str) -> Result<(), String> {
+    let cfg = w.cred.for_connection().ok_or("no ServerConfig")?;
+    let mut srv = HttpsServer::new(ServerCredential::new(cfg), "cat.test", 100).map_err(|_| String::from("listen"))?;
+    let root = w.root.clone();
+    let leaf = w.leaf.clone();
+    let mut answer = |req: &Request, date: &[u8]| -> Option<Response> {
+        let _ = date;
+        if req.target.as_slice() == b"/health" { Some(response(b"healthy\n")) } else { None }
+    };
+    let start = || true;
+    let mut make = |ids: &mut LogIds, port: u16, now: u64| -> Option<Fetch> {
+        let anchor = pki_validate::anchor_from_root(root.as_slice())?;
+        let cfg = ClientConfig::new(anchor, b"cat.test")?;
+        let auth = format!("cat.test:{}", port).into_bytes();
+        let link = client_link(port, cfg, ids, auth.as_slice(), 200, now).ok()?;
+        let req = Request { method: Method::Get, target: b"/health".to_vec(), fields: vec![field(b"Host", auth.as_slice()), field(b"Connection", b"close")], body: Vec::new() };
+        Some(Fetch::new(link, req))
+    };
+    let refuse = name == "loopback-pin-refused";
+    let check = |f: &tls_engine::HandshakeFacts| match f.peer() {
+        Some(p) => !refuse && p.leaf_der() == leaf.as_slice(),
+        None => false,
+    };
+    let deadline = now_secs() + 120;
+    let (ended, fetch) = origin_with_health(&mut srv, &mut w.ids, &mut answer, &start, &mut make, &check, deadline, 60);
+    let f = fetch.ok_or("no fetch")?;
+    if refuse {
+        if f.accepted != Some(false) || f.response.is_some() || srv.dispatched != 0 {
+            return Err(format!("accepted {:?} response {} dispatched {}", f.accepted, f.response.is_some(), srv.dispatched));
+        }
+        return Ok(());
+    }
+    let r = f.response.as_ref().ok_or_else(|| format!("no response: client alert {:?} eof {:?} broken {:?}; server ended {}", f.link.conn.alert(), f.link.conn.app_eof(), f.link.conn.broken(), ended.len()))?;
+    if r.status != 200 || r.body.as_slice() != b"healthy\n" {
+        return Err(String::from("response changed"));
+    }
+    let s = ended.first().ok_or("no server connection")?;
+    if !s.conn.close_notify_sent() || !f.link.conn.close_notify_sent() || s.conn.app_eof() != Some(true) || f.link.conn.app_eof() != Some(true) {
+        return Err(String::from("closure"));
+    }
+    if s.conn.admitted() != f.link.conn.sent() || f.link.conn.admitted() != s.conn.sent() {
+        return Err(String::from("byte equations"));
+    }
+    if name == "loopback-two" {
+        let mut make2 = |ids: &mut LogIds, port: u16, now: u64| -> Option<Fetch> {
+            let anchor = pki_validate::anchor_from_root(w.root.as_slice())?;
+            let cfg = ClientConfig::new(anchor, b"cat.test")?;
+            let auth = format!("cat.test:{}", port).into_bytes();
+            let link = client_link(port, cfg, ids, auth.as_slice(), 201, now).ok()?;
+            let req = Request { method: Method::Get, target: b"/health".to_vec(), fields: vec![field(b"Host", auth.as_slice()), field(b"Connection", b"close")], body: Vec::new() };
+            Some(Fetch::new(link, req))
+        };
+        let deadline = now_secs() + 120;
+        let (_ended2, fetch2) = origin_with_health(&mut srv, &mut w.ids, &mut answer, &start, &mut make2, &check, deadline, 60);
+        let f2 = fetch2.ok_or("no second fetch")?;
+        if f2.response.is_none() {
+            return Err(format!(
+                "second connection: no response (client alert {:?}, handshake {}); server refused {} for want of a ServerConfig (F-CR7)",
+                f2.link.conn.alert(), f2.link.conn.facts().is_some(), srv.refused
+            ));
+        }
+    }
+    Ok(())
 }
