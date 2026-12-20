@@ -79,20 +79,21 @@ valid authorizations and processing or valid orders do not expire) and A-CR3 (th
 |---|---|---|---|
 | Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. `required items crossed by checked code: 0/30`, `0/21` and `0/24`. Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
 | Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Harness self-tests | `python3 -I tests/test_harness.py` | 140 tests OK (about 15 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v2 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 143 tests OK (about 20 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v2 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
 | Validate evidence | `python3 -I evidence/validate.py [--v1 \| --v2] FILE.json` | `valid (schema v2)`, or the first problem. Rejected values are never echoed. `--v2` (the launcher's path) refuses v1 evidence and `--v1` refuses v2. | — |
 | The mixed-chain recipe (S5) | `python3 -I acceptance/mixed_chain.py [--keep DIR]` | `mixed chain: pass`: OpenSSL 3.5.5 builds and verifies a chain of the profile's shape, and refuses another root and the wrong name | A-LAUNCH (OpenSSL is trusted test code) |
-| Trusted build of the drivers, then their build manifest (once the drivers exist) | `../rattle-http/tools/slice-lock 8-15 -- sh -c 'bazel build //app:ca //app:enroll && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
-| **Phase-1 gate** (once F lands the drivers) | `../rattle-http/tools/slice-lock 8-15 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, every claim its scenario requires (none `open`), and every external check passed. Today: `not built`, exit 3. Without a build manifest it refuses before launch. | THEOREM.md's ledger: H-WRAP-*, H-TAKEONCE, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
-| Development run of unattested drivers | `../rattle-http/tools/slice-lock 8-15 -- python3 -I acceptance/run.py --provider command --trial` | The trace checks run; `trial_run_never_integrates`. Refused with `--require-integration` (exit 2). | — |
+| Trusted build of the drivers, then their build manifest (once the drivers exist) | `../rattle-http/tools/slice-lock 16-23 -- sh -c 'bazel build //app/ca:ca //app/enroll:enroll && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
+| **Phase-1 gate** (once F lands the drivers) | `../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, every claim its scenario requires (none `open`), and every external check passed. Today: `not built`, exit 3. Without slice-lock or a matching build manifest it refuses before launch, and no driver starts. | THEOREM.md's ledger: H-WRAP-*, H-TAKEONCE, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
 
-**Mutation check of the harness (at `1c3930e`).** Each of `cases.py`'s 109 checks was neutralised
-alone (`f.require(True or …)`) in a scratch copy and the self-tests run with `-B`: none survives
-(the `Guards` class holds a plant naming each check that the other tests cover only
-redundantly). Twenty-one targeted mutations of `run.py`, `validate.py` and `mixed_chain.py`
-(ownership, the missing-manifest refusal, `--trial`, the version check, the s_client parser,
-the anchor file, the v2-only path) are each caught, except `-no-CApath -no-CAstore` alone, which
-is redundant by design with the launcher's empty `SSL_CERT_FILE`/`SSL_CERT_DIR`.
+**Mutation check of the harness (re-run for the F-R2 follow-ups).** Each of `cases.py`'s 110
+checks was neutralised alone (`f.require(True or …)`) in a scratch copy and the self-tests run
+with `-B`: none survives (the `Guards` class holds a plant naming each check that the other
+tests cover only redundantly). Twenty-eight targeted mutations of `run.py`, `validate.py` and
+`mixed_chain.py` (ownership, fragment closure, bounds and duplicates, the 1 MiB fragment cap,
+the missing-manifest and missing-slice refusals, the version check, the s_client parser, the
+anchor file and its SPKI fingerprint, the v2-only path) are each caught, except
+`-no-CApath -no-CAstore` alone, which is redundant by design with the launcher's empty
+`SSL_CERT_FILE`/`SSL_CERT_DIR`.
 
 Regenerate the fixtures with `python3 -I fixtures/make_fixtures.py`. The harness needs only
 Python's standard library and, for the external checks, OpenSSL 3.5.5. Run it with `-I`.
@@ -146,7 +147,7 @@ They correlate events rather than test for their existence.
   Every connection to the CA is authenticated by the bootstrap leaf.
 - **Observations.** The scenario's exact observation points, once each, all for one DER and the
   generated key. That key is not the account key.
-- **Declarations** (S4). The deviations are PROFILE.md revision 5's 26 identifiers. The claims
+- **Declarations** (S4). The deviations are exactly PROFILE.md's 27 identifiers (D-J1 from CR-7). The claims
   include the scenario's theorem and the implications it is assembled from (`success`: T5,
   I-1–I-9, I-R; `deny`: T5-deny, I-D, I-5, I-8; `lost_reply`: T5-lost, I-L, I-4, I-5, I-6, I-8),
   each once. In command evidence none of them is `open`, and the theorem is not `proved` but
@@ -154,7 +155,8 @@ They correlate events rather than test for their existence.
   H-MLDSA-*, H-MLKEM).
 - **External observations** (S5). Each passed `s_client` record negotiated the profile's
   version, suite, group, CertificateVerify scheme and ALPN, verified its target name, against an
-  anchor whose DER is the run's root; its served chain is the scenario's leaf (the bootstrap leaf
+  anchor whose DER and SPKI are the run's root's (the SPKI fingerprint is the SHA-256 of
+  rattle-pki's `TrustAnchor::spki()`, as in the clients' validated-peer records); its served chain is the scenario's leaf (the bootstrap leaf
   for `cat.test`, the enrolled leaf, as the health client validated it, for `example.test`) and
   the intermediate, with the profile's algorithms. A passed `verify_chain` record holds the
   downloaded leaf (the `acme_download` observation) and the intermediate, under the run's root.
@@ -195,11 +197,13 @@ says about itself.
     same. The cases compare these with the credentials and observations.
 - **What counts as checked.** An item counts only if the process that owns it reported it, and
   that process's executable is attested by the build manifest (below), checked before launch.
-  Otherwise the item is `unattested` or `not_crossed`. A `--trial` run never counts an item as
-  checked.
+  Otherwise the item is `unattested` or `not_crossed`.
 - **Who reported what** (B5). Before merging, the launcher checks each record's owner (Driver
   protocol, below). A misattributed record is not merged and the run cannot integrate
-  (`fragment_ownership ROLE CATEGORY`).
+  (`fragment_ownership ROLE CATEGORY`). Fragments are closed and bounded first: every record
+  is checked against its schema-v2 definition and its category's bound, the items and flags
+  against theirs, and duplicates are refused (`fragment_invalid`, `fragment_duplicate`); a
+  fragment over 1 MiB is not read (`ROLE_observations_over_1_MiB`).
 - **The pathname heuristic is gone.** Until B4 an executable counted when its real path merely
   looked like a Bazel output (`/bazel-out/` and the like), so a copy under such a path attested.
   Now the executable must lie inside this workspace's own output tree (the real path of
@@ -247,12 +251,10 @@ check below passes.
 
 - **The launcher executes only what it attests.** Any problem below, a missing manifest
   included, refuses the run before a driver process starts (`error: refused before launch: …`),
-  and every item is `not_crossed`. There are no unattested trials under the command provider
-  (the B4 decision).
-- **`--trial`** is for stand-ins and for drivers before their first manifest: it runs without a
-  manifest (a manifest that is present and wrong still refuses it), every item is `unattested`
-  at best, `trial_run_never_integrates` is recorded, and it cannot be combined with
-  `--require-integration`.
+  and every item is `not_crossed`. The same holds without `RATTLE_SLICE`
+  (`not_run_under_slice_lock`; there is no default slice). Phase 1 has no unattested trial
+  mode (the B4 decision; Astra F-R2 S3): the self-tests drive stand-in drivers through a
+  test-only function (`run._launch` with nothing attested), never through the command line.
 
 | Problem string | Meaning |
 |---|---|
@@ -316,11 +318,11 @@ Each driver's emitter contract is in INTERFACES.md I5.
 ## Evidence schema v2
 
 `evidence/schema-v2.json` implements INTERFACES.md I5 as changed by F-CR6
-(`evidence/SCHEMA-V2.md`, the change request: B5, B6, S4, S5, W0-D2-1 item 3, the 26 deviation
+(`evidence/SCHEMA-V2.md`, the change request approved in CR-8: B5, B6, S4, S5, W0-D2-1 item 3, the 27 deviation
 identifiers). `evidence/schema-v1.json` stays only so that old records can be read;
 `fixtures/v1-success.json` is its last trace, kept for the version-refusal tests.
 
-- **Records.** `run` (with the profile's revision and its 26 deviations), `boundaries`,
+- **Records.** `run` (with the profile's revision and its 27 deviations), `boundaries`,
   `handshakes`, `failures`, `closures`, `credentials`, `fingerprint_observations`,
   `enrollment`, `acme` (transitions, orders naming their resources, issuers, injections),
   `http_responses`, `http_deliveries`, `health`, `claims` (ids and the hypothesis registry of

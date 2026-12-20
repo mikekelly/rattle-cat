@@ -277,8 +277,9 @@ class Schema(unittest.TestCase):
 
     def test_deviation_registry(self):
         ev = load("success")
-        self.assertEqual(len(ev["run"]["profile"]["deviations"]), 26)
-        for bad in (["tls-no-hrr"], ["D-T10"], ["D-A7"], ["D-P2"]):
+        self.assertEqual(len(ev["run"]["profile"]["deviations"]), 27)
+        self.assertIn("D-J1", ev["run"]["profile"]["deviations"])
+        for bad in (["tls-no-hrr"], ["D-T10"], ["D-A7"], ["D-P2"], ["D-J2"]):
             with self.subTest(bad=bad):
                 ev = load("success")
                 ev["run"]["profile"]["deviations"] = ev["run"]["profile"]["deviations"][:-1] + bad
@@ -314,15 +315,37 @@ class Schema(unittest.TestCase):
 
     def test_hypothesis_registry_and_claim_ids(self):
         ev = load("success")
-        ev["claims"][0]["hypotheses"] = ["H-WRAP-SIGN", "I-R", "A-TRANS-PROGRESS", "C-EUF-CMA-MLDSA87"]
+        ev["claims"][0]["hypotheses"] = ["H-WRAP-SIGN", "H-TAKEONCE", "A-TRANS-PROGRESS", "C-EUF-CMA-MLDSA87"]
         validate.validate_bytes(json.dumps(ev).encode(), version=2)
-        for bad in (["H-WRAP-ANY"], ["A-NONE"], ["I-1"]):
+        # Implications are claim ids, never hypotheses (Astra F-R2 S2): I-R, I-8 and I-9 included.
+        for bad in (["H-WRAP-ANY"], ["A-NONE"], ["I-1"], ["I-R"], ["I-8"], ["I-9"], ["T5"]):
             with self.subTest(hypotheses=bad):
                 ev["claims"][0]["hypotheses"] = bad
                 self.invalid(ev)
         ev = load("success")
         ev["claims"][0]["id"] = "I-10"
         self.invalid(ev)
+
+    def test_record_limits_and_the_evidence_cap(self):
+        # PROFILE.md "Size limits": 256 transitions and 256 HTTP records retained; evidence 1 MiB.
+        for path in (("acme", "transitions"), ("http_deliveries",), ("http_responses",)):
+            with self.subTest(path=path):
+                ev = load("success")
+                parent = ev
+                for k in path[:-1]:
+                    parent = parent[k]
+                records = parent[path[-1]]
+                parent[path[-1]] = (records * (256 // len(records) + 1))[:256]
+                validate.validate_bytes(json.dumps(ev).encode(), version=2)          # 256: in bounds
+                parent[path[-1]].append(records[0])
+                self.invalid(ev, "more than 256 items")
+        raw = json.dumps(load("success")).encode()
+        padded = raw[:-1] + b" " * ((1 << 20) - len(raw) + 1) + b"}"
+        self.assertEqual(len(padded), (1 << 20) + 1)
+        with self.assertRaises(validate.Invalid) as cm:
+            validate.validate_bytes(padded, version=2)
+        self.assertIn("larger than", str(cm.exception))
+        validate.validate_bytes(padded[:-2] + b"}", version=2)                        # exactly 1 MiB
 
     def test_resource_reference_kinds(self):
         for ref in ({"kind": "order", "id": "z1"}, {"kind": "cert", "id": "o1"}, {"kind": "none", "id": "o1"},
@@ -567,9 +590,18 @@ def driver_text(role, script=None, token_override="", exit_code=0, extra="pass")
             .replace("PREMISES", repr(PREMISES)).replace("EXTRA", extra))
 
 
+def stand_in_run(case, cfg):
+    """The test-only path (run._launch): stand-in drivers, none attested, so nothing they report
+    counts as checked. The command line has no way to reach it without the pre-launch checks."""
+    r = run.Run(case, "command")
+    drivers = {role: manifest.verdict_path(cfg, role) for role in ("ca", "enroll")}
+    return run._launch(r, case, cfg, drivers, attested=set(), slice_="8-15", keep=False)
+
+
 class Launcher(unittest.TestCase):
     """Stand-in drivers outside any build. Without a manifest the launcher refuses them before
-    launch; as a --trial they run, and never integrate."""
+    launch; the merge and trace tests drive them through the test-only path, and they never
+    integrate."""
 
     def config(self, token_override="", exit_code=0, extra=None):
         d = tempfile.mkdtemp()
@@ -602,42 +634,44 @@ class Launcher(unittest.TestCase):
             self.assertIn("manifest_missing", r.error)
             self.assertEqual(set(r.crossed.values()), {"not_crossed"})
             self.assertFalse(os.path.exists(marker))
-        r = run.run_command("deny", cfg, keep=False, trial=True)
+        r = stand_in_run("deny", cfg)          # control: the marker does show an execution
         self.assertIsNone(r.error, r.error)
         self.assertTrue(os.path.exists(marker))
 
     def test_unproved_drivers_never_integrate_even_when_the_trace_passes(self):
         for case in cases.CASES:
-            r = run.run_command(case, self.config(), keep=False, trial=True)
+            r = stand_in_run(case, self.config())
             self.assertTrue(r.trace_ok, (case, r.error, r.trace and r.trace.failures))
             self.assertFalse(r.integration_ok)
             self.assertIn("unattested", set(r.crossed.values()))
             self.assertNotIn("checked", set(r.crossed.values()))
-            self.assertIn("trial_run_never_integrates", r.integration_problems)
-            self.assertTrue(any("not_a_bazel_output" in p for p in r.integration_problems))
             self.assertTrue(any("external_check_missing" in p for p in r.integration_problems))
 
-    def test_trial_cannot_be_asked_to_integrate(self):
+    def test_there_is_no_trial_mode(self):
+        # Astra F-R2 S3: phase 1 has no public way to run unattested drivers.
         cmd = [sys.executable, "-I", os.path.join(ROOT, "acceptance", "run.py")]
-        for args in (["--trial", "--provider", "command", "--require-integration"], ["--trial"]):
-            with self.subTest(args=args):
-                r = subprocess.run(cmd + args, capture_output=True, text=True)
-                self.assertEqual(r.returncode, 2)
-                self.assertIn("--trial", r.stderr)
+        r = subprocess.run(cmd + ["--provider", "command", "--trial"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("unrecognized arguments", r.stderr)
+        self.assertNotIn("trial", run.run_command.__code__.co_varnames)
 
-    def test_outside_slice_lock_is_reported(self):
+    def test_outside_slice_lock_nothing_is_launched(self):
         os.environ.pop("RATTLE_SLICE", None)
-        r = run.run_command("deny", self.config(), keep=False, trial=True)
+        marker = os.path.join(tempfile.mkdtemp(), "executed")
+        cfg = self.config(extra={"ca": f"open({marker!r}, 'w').close()"})
+        r = run.run_command("deny", cfg, keep=False)
         self.assertIn("not_run_under_slice_lock", r.integration_problems)
+        self.assertTrue(r.error.startswith("refused before launch"), r.error)
+        self.assertFalse(os.path.exists(marker))
 
     def test_observations_from_another_run_are_ignored(self):
-        r = run.run_command("deny", self.config(token_override="0" * 32), keep=False, trial=True)
+        r = stand_in_run("deny", self.config(token_override="0" * 32))
         self.assertFalse(r.integration_ok)
         self.assertTrue(any("not_from_this_run" in p for p in r.integration_problems))
         self.assertEqual(set(r.crossed.values()), {"not_crossed"})
 
     def test_a_failing_driver_blocks_integration(self):
-        r = run.run_command("deny", self.config(exit_code=1), keep=False, trial=True)
+        r = stand_in_run("deny", self.config(exit_code=1))
         self.assertTrue(any("driver_exit_status" in p for p in r.integration_problems))
         self.assertFalse(r.integration_ok)
 
@@ -663,17 +697,41 @@ class Launcher(unittest.TestCase):
             ("ca", "frag['outcome'] = ev['outcome']", "fragment_ownership ca outcome"),
             ("ca", "frag['health'] = ev['health']", "fragment_ownership ca health"),
             ("enroll", "frag['claims'] = ev['claims']", "fragment_ownership enroll claims"),
-            ("ca", "frag['http_responses'] = {}", "fragment_ownership ca http_responses"),
+            ("ca", "frag['http_responses'] = {}", "fragment_invalid ca http_responses"),
         ]
         for role, code, problem in moves:
             with self.subTest(role=role, code=code):
-                r = run.run_command("success", self.config(extra={role: code}), keep=False, trial=True)
+                r = stand_in_run("success", self.config(extra={role: code}))
                 self.assertIn(problem, r.integration_problems)
                 self.assertFalse(r.integration_ok)
         # The origin's server side comes from enroll: dropping it there loses it for good.
-        r = run.run_command("success", self.config(extra={
-            "enroll": "frag['http_responses'] = []"}), keep=False, trial=True)
+        r = stand_in_run("success", self.config(extra={"enroll": "frag['http_responses'] = []"}))
         self.assertIn("origin_server_side_not_reported", " ".join(r.trace.failures))
+
+    def test_fragments_are_closed_bounded_and_without_duplicates(self):
+        """Astra F-R2 S2: each record is checked against its schema-v2 definition and its
+        category's bound before merging; a duplicate is refused; a fragment is at most 1 MiB."""
+        plants = [
+            ("ca", "frag['acme']['orders'][0]['note'] = 'x'", "fragment_invalid ca acme"),
+            ("ca", "frag['handshakes'][0]['session_ticket'] = 'x'", "fragment_invalid ca handshakes"),
+            ("enroll", "frag['http_deliveries'][0]['seq'] = True", "fragment_invalid enroll http_deliveries"),
+            ("enroll", "frag['http_deliveries'] = frag['http_deliveries'] * 40", "fragment_invalid enroll http_deliveries"),
+            ("enroll", "frag['http_deliveries'].append(dict(frag['http_deliveries'][0]))",
+             "fragment_duplicate enroll http_deliveries"),
+            ("ca", "frag['credentials'].append(dict(frag['credentials'][0]))", "fragment_duplicate ca credentials"),
+            ("ca", "frag['items'] = frag['items'] + ['ca:unknown']", "fragment_invalid ca items"),
+            ("ca", "frag['items'] = frag['items'] + frag['items'][:1]", "fragment_invalid ca items"),
+            ("enroll", "frag['fixture'] = {'entropy': 0}", "fragment_invalid enroll fixture"),
+            ("enroll", "frag['outcome'] = {'case': 'success'}", "fragment_invalid enroll outcome"),
+            ("ca", "frag['claims'][0]['hypotheses'] = ['I-R']", "fragment_invalid ca claims"),
+            ("enroll", "frag['pad'] = 'x'", "enroll_observations_malformed_or_not_from_this_run"),
+            ("enroll", "frag['enrollment'] = dict(frag['enrollment'], pad='x' * (1 << 20))", "enroll_observations_over_1_MiB"),
+        ]
+        for role, code, problem in plants:
+            with self.subTest(role=role, code=code):
+                r = stand_in_run("success", self.config(extra={role: code}))
+                self.assertIn(problem, r.integration_problems)
+                self.assertFalse(r.integration_ok)
 
 
 def git(path, *args):
@@ -808,8 +866,8 @@ class BuildManifest(unittest.TestCase):
         return r
 
     def test_missing_manifest(self):
-        # B4 decision: under the command provider a missing manifest refuses before launch; only a
-        # --trial runs, and nothing it reports is checked.
+        # B4 decision (Astra F-R2 S3): under the command provider a missing manifest refuses before
+        # launch, and no child process starts.
         self.assertIn("manifest_missing", self.problems())
         scripts = {role: self.marked(role) for role in ("ca", "enroll")}
         for role, (script, _) in scripts.items():
@@ -820,24 +878,39 @@ class BuildManifest(unittest.TestCase):
         self.assertFalse(any(os.path.exists(m) for _, m in scripts.values()))
         r = self.assert_never_checked(self.config(), case="success")
         self.assertTrue(r.error.startswith("refused before launch"), r.error)
-        for case in cases.CASES:
-            r = run.run_command(case, self.config(), keep=False, trial=True)
-            self.assertIsNone(r.error, r.error)
-            self.assertTrue(r.trace_ok, (case, r.trace.failures))
-            self.assertTrue(all(os.path.exists(m) for _, m in scripts.values()))
-            self.assertNotIn("checked", set(r.crossed.values()))
-            self.assertIn("unattested", set(r.crossed.values()))
-            self.assertFalse(r.integration_ok)
+        self.assertFalse(any(os.path.exists(m) for _, m in scripts.values()))
 
-    def test_a_trial_with_a_consistent_manifest_still_counts_nothing(self):
-        manifest.write(self.config())
-        r = run.run_command("deny", self.config(), keep=False, trial=True)
-        self.assertTrue(r.trace_ok, r.trace and r.trace.failures)
-        self.assertNotIn("checked", set(r.crossed.values()))
-        self.assertIn("trial_run_never_integrates", r.integration_problems)
-        self.build("ca", FAKE_DRIVER + "# rebuilt after the manifest\n")       # a wrong manifest refuses a trial too
-        r = run.run_command("deny", self.config(), keep=False, trial=True)
+    def no_child(self, expect, case="deny"):
+        """Run with marker stand-ins: refused before launch with `expect`, and neither started."""
+        scripts = {role: self.marked(role) for role in ("ca", "enroll")}
+        r = run.run_command(case, self.config(), keep=False)
         self.assertTrue(r.error.startswith("refused before launch"), r.error)
+        self.assertIn(expect, r.integration_problems)
+        self.assertEqual(set(r.crossed.values()), {"not_crossed"})
+        self.assertFalse(any(os.path.exists(m) for _, m in scripts.values()))
+
+    def test_no_child_starts_for_a_malformed_manifest_a_mismatch_or_a_missing_slice(self):
+        for role in ("ca", "enroll"):
+            self.build(role, self.marked(role)[0])
+        path = os.path.join(self.out, "cat-build-manifest.json")
+        facts, _ = manifest.write(self.config())
+        # Control: with the manifest and the slice the stand-ins do start.
+        r = run.run_command("deny", self.config(), keep=False)
+        self.assertIsNone(r.error, r.error)
+        self.assertTrue(all(os.path.exists(self.marked(role)[1]) for role in ("ca", "enroll")))
+        for role in ("ca", "enroll"):
+            os.remove(self.marked(role)[1])
+        for raw in ("not json", "[]", json.dumps(dict(facts, format="v0"))):
+            with self.subTest(manifest=raw[:12]):
+                write(path, raw)
+                self.no_child("manifest_unreadable")
+        write(path, json.dumps(dict(facts, proof=dict(facts["proof"], violations=["x"]))))
+        self.no_child("manifest_mismatch proof")
+        manifest.write(self.config())
+        os.environ.pop("RATTLE_SLICE")
+        self.no_child("not_run_under_slice_lock", case="success")
+        os.environ["RATTLE_SLICE"] = ""
+        self.no_child("not_run_under_slice_lock")
 
     def test_consistent_manifest_attests_while_stand_ins_still_never_integrate(self):
         manifest.write(self.config())
@@ -1269,6 +1342,15 @@ class TransitionSequences(unittest.TestCase):
                 found = self.failures(case, self.renumber(ev, ts))
                 self.assertIn("setup_transitions_wrong", found)
                 self.assertIn("resource_without_an_order", found)
+
+    def test_a_missing_setup_step(self):
+        for case in cases.CASES:
+            for drop in cases.SETUP_TRANSITIONS:
+                with self.subTest(case=case, drop=drop):
+                    ev = load(case)
+                    ts = [t for t in ev["acme"]["transitions"]
+                          if (t["resource"], t["from"], t["to"], t["cause"]) != drop]
+                    self.assertIn("setup_transitions_wrong", self.failures(case, self.renumber(ev, ts)))
 
     def test_a_reordered_transition(self):
         # Swapping the challenge's validation with the authorization's keeps each resource's chain
@@ -1803,6 +1885,9 @@ class ExternalObservations(unittest.TestCase):
             ("lost_reply", "verify_chain", "enrolled_chain", lambda o: o.pop("chain"),
              "external_chain_differs_from_observations"),
             ("deny", "s_client", "cat.test", lambda o: o.update(anchor_der_sha256=OTHER), "external_anchor_not_the_run_root"),
+            ("deny", "s_client", "cat.test", lambda o: o.update(anchor_spki_sha256=OTHER), "external_anchor_not_the_run_root"),
+            ("lost_reply", "verify_chain", "enrolled_chain", lambda o: o.pop("anchor_spki_sha256"),
+             "external_anchor_not_the_run_root"),
             ("deny", "s_client", "cat.test", lambda o: o.update(group="0x001d"), "external_negotiation_outside_profile"),
             ("deny", "s_client", "cat.test", lambda o: o.update(cipher_suite="0x1301"), "external_negotiation_outside_profile"),
             ("deny", "s_client", "cat.test", lambda o: o.update(cv_scheme="0x0906"), "external_negotiation_outside_profile"),
@@ -1940,6 +2025,11 @@ class OpenSSLChecks(unittest.TestCase):
         self.assertEqual({k: o.get(k) for k in cases.NEGOTIATED}, cases.NEGOTIATED)
         self.assertEqual(o["verified_name"], "example.test")
         self.assertEqual(o["anchor_der_sha256"], self.der_sha256("root.pem"))
+        # The SPKI TLV, as rattle-pki's TrustAnchor::spki() returns it, computed independently.
+        spki = subprocess.run(["openssl", "pkey", "-in", "root.key", "-pubout", "-outform", "DER"], cwd=self.chain_dir,
+                              capture_output=True, env=mixed_chain.env_for(self.chain_dir)).stdout
+        self.assertEqual(len(spki), 4 + 13 + 4 + 1 + 2592)          # PROFILE.md: the ML-DSA-87 SPKI, 2,614 octets
+        self.assertEqual(o["anchor_spki_sha256"], hashlib.sha256(spki).hexdigest())
         self.assertEqual([c["der_sha256"] for c in o["chain"]], [self.der_sha256("leaf.pem"), self.der_sha256("inter.pem")])
         self.assertEqual([(c["public_key_alg"], c["signature_alg"]) for c in o["chain"]],
                          [("ML-DSA-65", "ML-DSA-87"), ("ML-DSA-87", "ML-DSA-87")])
@@ -2012,6 +2102,9 @@ class OpenSSLChecks(unittest.TestCase):
         self.assertEqual(result["outcome"], "pass", result)
         self.assertEqual([c["der_sha256"] for c in result["observed"]["chain"]],
                          [self.der_sha256("leaf.pem"), self.der_sha256("inter.pem")])
+        spki = subprocess.run(["openssl", "pkey", "-in", "root.key", "-pubout", "-outform", "DER"], cwd=self.chain_dir,
+                              capture_output=True, env=mixed_chain.env_for(self.chain_dir)).stdout
+        self.assertEqual(result["observed"]["anchor_spki_sha256"], hashlib.sha256(spki).hexdigest())
         d2 = self.run_dir(anchor="other.pem")
         shutil.copy(os.path.join(d, "enrolled-chain.pem"), d2)
         run.verify_chain(r, d2, {"external_checks": True})
@@ -2081,6 +2174,7 @@ class Guards(unittest.TestCase):
             ("success", lambda ev: ev["health"].update(accepted=False), "health_not_accepted"),
             ("deny", lambda ev: ev["acme"]["orders"][0].update(policy="none"), "no_finalized_order"),
             ("deny", lambda ev: both(ev, 8, status=400, problem="badCSR"), "finalize_not_refused_unauthorized"),
+            ("deny", lambda ev: lose(ev, 8), "denial_not_delivered"),
             ("deny", lambda ev: both(ev, 8, resource={"kind": "order", "id": "o2"}), "finalize_not_of_the_finalized_order"),
             ("deny", lambda ev: ev["acme"]["issuers"][1].update(acme_sign_actions=1), "intermediate_signed_for_acme_after_deny"),
             ("deny", lambda ev: ev["acme"]["transitions"][-1].update(cause="expiry"), "no_accepted_deny_transition"),
@@ -2109,7 +2203,15 @@ class Pin(unittest.TestCase):
         self.assertEqual(manifest.REQUIRED_COMPILER_SHA256, pinned)
         self.assertEqual(run.REQUIRED_COMPILER_SHA256, pinned)
         with open(os.path.join(ROOT, "acceptance", "command.json")) as f:
-            self.assertIn("rattle-sha2-sha256", json.load(f)["repos"])
+            cfg = json.load(f)
+        self.assertTrue({"rattle-cat", "rattle-http", "rattle-jose", "rattle-sha2-sha256", "rattle-tls", "rattle-pki",
+                         "rattle-http1"} <= set(cfg["repos"]))
+        # S5's driver packages (Astra F-R2 S3).
+        self.assertEqual((cfg["ca"]["target"], cfg["ca"]["verdict"]), ("//app/ca:ca", "bazel-bin/app/ca/ca.verdict"))
+        self.assertEqual((cfg["enroll"]["target"], cfg["enroll"]["verdict"]),
+                         ("//app/enroll:enroll", "bazel-bin/app/enroll/enroll.verdict"))
+        for role in ("ca", "enroll"):         # the verdict path is the target's own (PKG/NAME.verdict)
+            self.assertEqual(manifest.target_of({role: {"verdict": cfg[role]["verdict"]}}, role), cfg[role]["target"])
 
 
 if __name__ == "__main__":

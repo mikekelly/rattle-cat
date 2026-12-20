@@ -2,7 +2,7 @@
 """The build manifest: what the trusted build attests about the `ca` and `enroll` drivers.
 
 Usage (right after `bazel build` of the verdict targets, under slice-lock like every build):
-  ../rattle-http/tools/slice-lock 8-15 -- python3 -I acceptance/manifest.py [--config FILE]
+  ../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/manifest.py [--config FILE]
 
 It writes the manifest named by the configuration (default `bazel-bin/cat-build-manifest.json`,
 next to the outputs) and prints why the build could not be attested, if it cannot. Exit status:

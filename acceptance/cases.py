@@ -59,9 +59,9 @@ HEALTH_BODY_SHA256 = hashlib.sha256(HEALTH_BODY).hexdigest()
 PROFILE = {"version": "0x0304", "cipher_suite": "0x1302", "group": "0x11ec",
            "cv_scheme": "0x0905", "cert_sig_scheme": "0x0906", "alpn": "http/1.1"}
 NEGOTIATED = {k: PROFILE[k] for k in ("version", "cipher_suite", "group", "cv_scheme", "alpn")}
-# PROFILE.md revision 5, "Deviations from the standards" (CR-1, CR-2): 26 identifiers.
+# PROFILE.md "Deviations from the standards" (CR-1, CR-2, CR-7): 27 identifiers, exactly.
 DEVIATIONS = ({f"D-T{i}" for i in range(1, 10)} | {f"D-A{i}" for i in range(1, 7)}
-              | {f"D-X{i}" for i in range(1, 6)} | {f"D-H{i}" for i in range(1, 6)} | {"D-P1"})
+              | {f"D-X{i}" for i in range(1, 6)} | {f"D-H{i}" for i in range(1, 6)} | {"D-P1", "D-J1"})
 THEOREM = {"success": "T5", "deny": "T5-deny", "lost_reply": "T5-lost"}
 # The implications each theorem is assembled from (THEOREM.md "The implications").
 REQUIRED_CLAIMS = {
@@ -447,6 +447,7 @@ def _external(ev, f, cred):
     seen = set()
     obs = {o["where"]: o["der_sha256"] for o in ev["fingerprint_observations"]}
     root = cred.get("root", {}).get("der_sha256")
+    root_spki = cred.get("root", {}).get("spki_sha256")
     inter = cred.get("intermediate", {}).get("der_sha256")
     for x in ev["external_checks"]:
         key = (x["check"], x["target"])
@@ -474,8 +475,9 @@ def _external(ev, f, cred):
                   and (chain[0]["public_key_alg"], chain[0]["signature_alg"]) == ("ML-DSA-65", "ML-DSA-87")
                   and (chain[1]["public_key_alg"], chain[1]["signature_alg"]) == ("ML-DSA-87", "ML-DSA-87"),
                   "external_chain_differs_from_observations", x["target"])
-        f.require(o.get("anchor_der_sha256") == root and root is not None, "external_anchor_not_the_run_root",
-                  x["target"])
+        f.require(o.get("anchor_der_sha256") == root and root is not None
+                  and o.get("anchor_spki_sha256") == root_spki and root_spki is not None,
+                  "external_anchor_not_the_run_root", x["target"])
         f.require(o.get("verified_name") == name, "external_verified_name_wrong", x["target"])
 
 
@@ -617,6 +619,7 @@ def check_deny(ev):
     fin = _op(ex, "finalize", "POST")
     refused = [x for x in fin if x["status"] == 403 and x.get("problem") == "unauthorized"]
     f.require(bool(refused), "finalize_not_refused_unauthorized")
+    f.require(all(x["delivered"] for x in refused), "denial_not_delivered")
     f.require(all(x["resource"] == _of(issued, "order") for x in refused), "finalize_not_of_the_finalized_order")
     inter = [i for i in ev["acme"]["issuers"] if i["role"] == "intermediate"]
     f.require(len(inter) == 1 and inter[0]["acme_sign_actions"] == 0, "intermediate_signed_for_acme_after_deny")

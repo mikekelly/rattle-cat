@@ -3,14 +3,14 @@
 
 Usage:
   python3 -I acceptance/run.py [--provider fixture|command] [--case all|success|deny|lost_reply]
-                               [--require-integration | --trial] [--report OUT.json] [--keep]
+                               [--require-integration] [--report OUT.json] [--keep]
 
 Providers:
   fixture  Reads fixtures/<case>.json and checks the trace's shape (schema v2 and the case
            checks). Every item counts as crossed by a fixture, whatever the file says. A
            fixture can never satisfy an integration case.
   command  The launcher. For each case it does the following in a fresh 0700 run directory with
-           a fresh run token:
+           a fresh run token, and only under slice-lock (RATTLE_SLICE; the gate uses 16-23):
            * starts the `ca` driver itself, from the configured Bazel *verdict* output, which in
              Rattle is the compiled executable (rattle/bazel/rules.bzl `_publish`);
            * checks `openssl version` (tool and library 3.5.5) and runs the mixed-chain recipe
@@ -27,11 +27,9 @@ Providers:
            it, and that process was launched here from an executable that the build manifest
            attests: before launching, the launcher recomputes every fact the manifest binds
            (acceptance/manifest.py) and requires exact equality. When the manifest is missing or
-           anything is wrong, nothing is launched.
+           malformed, anything differs, or RATTLE_SLICE is unset, nothing is launched. There is
+           no unattested trial mode in phase 1 (Astra F-R2 S3).
            Everything this launcher does is trusted test code (THEOREM.md, A-LAUNCH).
-  --trial  (command provider only) Runs the drivers without consulting the manifest, for
-           development. Nothing a trial reports counts as checked, so it can never integrate;
-           it cannot be combined with --require-integration.
 
 Exit status: 0 when every requested case's trace passes (and, with --require-integration,
 every case is an integration pass); 1 when a case fails; 2 on bad usage; 3 when a driver is
@@ -72,6 +70,7 @@ FRAGMENT_KEYS = {"role", "token", "items", "fixture", "handshakes", "failures", 
 LIST_CATEGORIES = ("handshakes", "failures", "closures", "credentials", "fingerprint_observations",
                    "http_responses", "http_deliveries", "claims")
 SINGLE_OWNER = {"acme": "ca", "enrollment": "enroll", "health": "enroll", "outcome": "enroll"}
+SCHEMA_V2 = validate.load_schema(2)
 
 
 def owner(category, record):
@@ -236,7 +235,8 @@ def certificate_record(run_dir, pem):
 
 
 def run_anchor(run_dir):
-    """The run's root as the only certificate of the -CAfile, and its DER fingerprint; or None."""
+    """The run's root as the only certificate of the -CAfile: (path, SHA-256 of its DER, SHA-256 of its
+    SPKI TLV, which is what rattle-pki's TrustAnchor::spki() returns); or None."""
     root_der, root_pem = os.path.join(run_dir, "root.der"), os.path.join(run_dir, "root.pem")
     if not os.path.exists(root_pem):
         if not os.path.exists(root_der):
@@ -248,7 +248,15 @@ def run_anchor(run_dir):
         certs = pem_certificates(f.read())
     if not certs or len(certs) != 1:
         return None
-    return root_pem, hashlib.sha256(certs[0][1]).hexdigest()
+    code, out = openssl(run_dir, "x509", "-in", root_pem, "-pubkey", "-noout")
+    keys = re.findall(r"-----BEGIN PUBLIC KEY-----\n(.*?)-----END PUBLIC KEY-----", out, re.S)
+    if code != 0 or len(keys) != 1:
+        return None
+    try:
+        spki = base64.b64decode("".join(keys[0].split()), validate=True)
+    except ValueError:
+        return None
+    return root_pem, hashlib.sha256(certs[0][1]).hexdigest(), hashlib.sha256(spki).hexdigest()
 
 
 def openssl_version_ok(text):
@@ -278,7 +286,7 @@ def openssl_ok(run):
     return run.external.get(("version", "openssl"), {}).get("outcome") == "pass"
 
 
-def parse_s_client(run_dir, out, name, anchor_sha256):
+def parse_s_client(run_dir, out, name, anchor_sha256, anchor_spki_sha256=None):
     """The negotiated parameters, the served chain and the verification, as s_client printed them."""
     observed, ok = {}, True
     want = {"Protocol: TLSv1.3": ("version", "0x0304")}
@@ -300,6 +308,8 @@ def parse_s_client(run_dir, out, name, anchor_sha256):
     if verified:
         observed["verified_name"] = name
     observed["anchor_der_sha256"] = anchor_sha256
+    if anchor_spki_sha256 is not None:
+        observed["anchor_spki_sha256"] = anchor_spki_sha256
     certs = pem_certificates(out) or []
     chain = [certificate_record(run_dir, pem) for pem, _ in certs]
     if len(chain) == 2 and None not in chain:
@@ -324,7 +334,7 @@ def openssl_checks(run, run_dir, which, config):
                    "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-showcerts"]
             try:
                 code, out = openssl(run_dir, *cmd, timeout=30)
-                ok, observed = parse_s_client(run_dir, out, name, anchor[1])
+                ok, observed = parse_s_client(run_dir, out, name, anchor[1], anchor[2])
                 result = {"outcome": "pass" if code == 0 and ok else "fail", "observed": observed}
             except (OSError, subprocess.TimeoutExpired):
                 pass
@@ -348,7 +358,7 @@ def verify_chain(run, run_dir, config):
             code, _ = openssl(run_dir, "verify", "-x509_strict", "-no-CApath", "-no-CAstore", "-CAfile", anchor[0],
                               "-untrusted", inter, "-verify_hostname", "example.test", "-purpose", "sslserver", leaf)
             chain = [certificate_record(run_dir, pem) for pem, _ in certs]
-            observed = {"anchor_der_sha256": anchor[1]}
+            observed = {"anchor_der_sha256": anchor[1], "anchor_spki_sha256": anchor[2]}
             if None not in chain:
                 observed["chain"] = chain
             if code == 0:
@@ -365,36 +375,70 @@ def merge(run, case, token, fragments, facts, executables):
     for k in LIST_CATEGORIES:
         ev[k] = []
     fixture = {"entropy": False, "clock": False}
-    reported, misattributed, claim_from = {}, set(), {}
+    reported, misattributed, invalid, duplicate, claim_from, seen = {}, set(), set(), set(), {}, set()
+    props = SCHEMA_V2["properties"]
     for role, frag in fragments.items():
         if (not isinstance(frag, dict) or set(frag) - FRAGMENT_KEYS or frag.get("role") != role
                 or frag.get("token") != token):
             run.integration_problems.append(f"{role}_observations_malformed_or_not_from_this_run")
             continue
+        # Closed and bounded before anything is merged (Astra F-R2 S2): the flags, the items, and
+        # every record against its schema-v2 definition and its category's bound.
+        flags = frag.get("fixture", {})
+        if not (isinstance(flags, dict) and set(flags) <= {"entropy", "clock"}
+                and all(isinstance(v, bool) for v in flags.values())):
+            invalid.add((role, "fixture"))
+            flags = {}
         for k in ("entropy", "clock"):
-            fixture[k] = fixture[k] or bool(frag.get("fixture", {}).get(k, True))
-        for item in frag.get("items", []):
-            if isinstance(item, str) and item.split(":", 1)[0] == role:
+            fixture[k] = fixture[k] or flags.get(k, True)
+        items = frag.get("items", [])
+        if not (isinstance(items, list) and len(items) <= len(cases.ALL_ITEMS)
+                and all(isinstance(i, str) and i in cases.ITEM_BOUNDARY for i in items)
+                and len(items) == len(set(items))):
+            invalid.add((role, "items"))
+            items = []
+        for item in items:
+            if item.split(":", 1)[0] == role:
                 reported[item] = role
         # B5: fragment ownership, per category and per record, before anything is merged.
         for k in LIST_CATEGORIES:
             records = frag.get(k, [])
-            if not isinstance(records, list):
-                misattributed.add((role, k))
+            if not isinstance(records, list) or len(records) > props[k]["maxItems"]:
+                invalid.add((role, k))
                 continue
             for rec in records:
+                try:
+                    validate.check(rec, props[k]["items"], f"$.{role}.{k}")
+                except validate.Invalid:
+                    invalid.add((role, k))
+                    continue
                 if owner(k, rec) not in (role, "either"):
                     misattributed.add((role, k))
                     continue
                 if k == "claims" and claim_from.setdefault(rec.get("id"), role) != role:
-                    misattributed.add((role, k))
+                    misattributed.add((role, k))         # a claim comes from one driver only
+                    continue
+                key = (k, json.dumps(rec, sort_keys=True))
+                if key in seen:
+                    duplicate.add((role, k))
+                    continue
+                seen.add(key)
                 ev[k].append(rec)
         for k, who in SINGLE_OWNER.items():
             if k in frag:
-                if who == role:
-                    ev[k] = frag[k]
-                else:
+                if who != role:
                     misattributed.add((role, k))
+                    continue
+                try:
+                    validate.check(frag[k], props[k], f"$.{role}.{k}")
+                except validate.Invalid:
+                    invalid.add((role, k))
+                    continue
+                ev[k] = frag[k]
+    for role, k in sorted(invalid):
+        run.integration_problems.append(f"fragment_invalid {role} {k}")
+    for role, k in sorted(duplicate):
+        run.integration_problems.append(f"fragment_duplicate {role} {k}")
     for role, k in sorted(misattributed):
         run.integration_problems.append(f"fragment_ownership {role} {k}")
     ev["http_deliveries"].sort(key=lambda h: h.get("seq", 0) if isinstance(h, dict) else 0)
@@ -426,7 +470,17 @@ def merge(run, case, token, fragments, facts, executables):
     return ev
 
 
-def run_command(case, config, keep, trial=False):
+def refuse(run, why):
+    run.error = f"refused before launch: {why}"
+    for item in cases.ALL_ITEMS:
+        run.crossed[item] = "not_crossed"
+    return run
+
+
+def run_command(case, config, keep):
+    """The command provider. Nothing is launched unless the slice lock is held and the build
+    manifest attests both drivers exactly (B4, S6): a missing or malformed manifest, any mismatch,
+    and a missing RATTLE_SLICE all refuse before a child process starts."""
     run = Run(case, "command")
     drivers = {}
     for role in ("ca", "enroll"):
@@ -437,38 +491,29 @@ def run_command(case, config, keep, trial=False):
                 run.crossed[item] = "not_crossed"
             return run
         drivers[role] = path
-    facts = evidence_facts(config)
-    # B4: a driver is attested only when the build manifest matches what this launcher recomputes,
-    # exactly. This replaces the former pathname heuristic. The launcher executes only what it
-    # attests: a missing manifest, or any problem, refuses the run before a process starts (no
-    # unattested trials under the command provider). A --trial run (stand-ins, drivers before
-    # their manifest) may run without a manifest, but nothing it reports counts as checked, so it
-    # can never integrate; a manifest that is present and wrong still refuses it.
+    slice_ = os.environ.get("RATTLE_SLICE")
+    if not slice_:
+        run.integration_problems.append("not_run_under_slice_lock")
+        return refuse(run, "not run under slice-lock (RATTLE_SLICE is not set)")
     manifest_problems, role_problems = manifest.check(config)
     run.integration_problems.extend(manifest_problems)
     for r in drivers:
         run.integration_problems.extend(role_problems[r])
-    if trial:
-        run.integration_problems.append("trial_run_never_integrates")
-    refuse = manifest_problems or any(role_problems.values())
-    if trial and manifest_problems[:1] == ["manifest_missing"]:
-        refuse = False
-    if refuse:
-        first = (manifest_problems + [p for r in drivers for p in role_problems[r]])[0]
-        run.error = f"refused before launch: the build manifest does not attest the drivers ({first})"
-        for item in cases.ALL_ITEMS:
-            run.crossed[item] = "not_crossed"
-        return run
-    executables = [{"role": r, "sha256": sha256_file(p),
-                    "attested": not trial and not manifest_problems and not role_problems[r]}
-                   for r, p in drivers.items()]
+    problems = manifest_problems + [p for r in drivers for p in role_problems[r]]
+    if problems:
+        return refuse(run, f"the build manifest does not attest the drivers ({problems[0]})")
+    return _launch(run, case, config, drivers, attested=set(drivers), slice_=slice_, keep=keep)
+
+
+def _launch(run, case, config, drivers, attested, slice_, keep):
+    """Launch, observe and merge. Reached from the command line only through run_command, after
+    the pre-launch checks. The harness self-tests call it directly with stand-in drivers and
+    `attested` empty (a test-only path: nothing it reports can count as checked)."""
+    facts = evidence_facts(config)
+    executables = [{"role": r, "sha256": sha256_file(p), "attested": r in attested} for r, p in drivers.items()]
     preflight(run, config)
     token = secrets.token_hex(16)
     run_dir = tempfile.mkdtemp(prefix=f"cat-{case}-")
-    slice_ = os.environ.get("RATTLE_SLICE")
-    if slice_ is None:
-        run.integration_problems.append("not_run_under_slice_lock")
-        slice_ = "8-15"
     prefix = ["nice", "-n", "19", "taskset", "-c", slice_]
     env = {"PATH": "/usr/bin:/bin", "HOME": run_dir, "TMPDIR": run_dir}
     common = ["--run-dir", run_dir, "--token", token, "--case", case, "--bind", "127.0.0.1"]
@@ -507,8 +552,11 @@ def run_command(case, config, keep, trial=False):
             try:
                 with open(os.path.join(run_dir, f"{role}.observations.json"), "rb") as f:
                     raw = f.read(validate.MAX_EVIDENCE_BYTES + 1)
-                fragments[role] = json.loads(raw)
-            except (OSError, ValueError):
+                if len(raw) > validate.MAX_EVIDENCE_BYTES:
+                    run.integration_problems.append(f"{role}_observations_over_1_MiB")
+                    continue
+                fragments[role] = validate.parse_evidence(raw)
+            except (OSError, ValueError, validate.Invalid):
                 run.integration_problems.append(f"no_{role}_observations")
         for e in executables:
             if sha256_file(drivers[e["role"]]) != e["sha256"]:
@@ -571,18 +619,14 @@ def main(argv):
     ap.add_argument("--require-integration", action="store_true")
     ap.add_argument("--report", help="also write a JSON summary here")
     ap.add_argument("--keep", action="store_true", help="keep the command provider's run directories")
-    ap.add_argument("--trial", action="store_true",
-                    help="command provider: run without a build manifest; can never integrate")
     args = ap.parse_args(argv[1:])
-    if args.trial and (args.provider != "command" or args.require_integration):
-        ap.error("--trial needs --provider command and can never satisfy --require-integration")
     selected = list(cases.CASES) if args.case == "all" else [args.case]
     if args.provider == "fixture":
         runs = [run_fixture(c) for c in selected]
     else:
         with open(COMMAND_CONFIG, "rb") as f:
             config = json.load(f)
-        runs = [run_command(c, config, args.keep, args.trial) for c in selected]
+        runs = [run_command(c, config, args.keep) for c in selected]
     print(report(runs))
     if args.report:
         with open(args.report, "w") as f:

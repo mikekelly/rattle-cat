@@ -584,6 +584,7 @@
    "observed": {
     "alpn": "http/1.1",
     "anchor_der_sha256": "1bbf0282477016d49ddcf087a1a4aa7880712cedf1aaaf36b927de4cac03b7f1",
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
     "chain": [
      {
       "der_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
@@ -610,6 +611,7 @@
    "implementation": "openssl-3.5.5",
    "observed": {
     "anchor_der_sha256": "1bbf0282477016d49ddcf087a1a4aa7880712cedf1aaaf36b927de4cac03b7f1",
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
     "chain": [
      {
       "der_sha256": "2b0f016013c17cb2707f44a2eba44632eef4057307fd6e55b3ec578229559590",
@@ -1392,7 +1394,8 @@
     "D-H3",
     "D-H4",
     "D-H5",
-    "D-P1"
+    "D-P1",
+    "D-J1"
    ],
    "id": "rattle-cat-phase1",
    "revision": 5

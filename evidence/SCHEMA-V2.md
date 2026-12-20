@@ -9,15 +9,15 @@ frozen contract of A, B, C, D2 or E; it changes I5 and the drivers' observation 
 
 **Proposed change from F (A/F lead): F-CR6, I5 evidence schema v2 (INTERFACES.md I5; THEOREM.md
 "Boundaries and scenario coverage"; affects F only, and D2/E for information).** Schema v1
-cannot express what W0-3 (B5, B6, S4, S5), W0-D2-1 item 3 and CR-1/CR-2 (26 deviation
+cannot express what W0-3 (B5, B6, S4, S5), W0-D2-1 item 3 and CR-1/CR-2/CR-7 (27 deviation
 identifiers) require, so integration evidence moves to v2. v1 stays readable (the validator
 dispatches on `schema_version`); the v1 path refuses v2 and the v2 path refuses v1, and only v2
 evidence can satisfy an acceptance case.
 
 1. **Profile and deviations (S4, CR-1, CR-2).** `run.profile` is `{id: "rattle-cat-phase1",
    revision: 5, deviations}`, and `deviations` (`maxItems` 32, unique) takes exactly
-   PROFILE.md revision 5's 26 identifiers: D-T1–D-T9, D-A1–D-A6, D-X1–D-X5, D-H1–D-H5, D-P1.
-   Every run declares all 26.
+   PROFILE.md's 27 identifiers: D-T1–D-T9, D-A1–D-A6, D-X1–D-X5, D-H1–D-H5, D-P1 and D-J1
+   (CR-7). Every run declares exactly these 27.
 2. **Connections (W0-D2-1 item 3).** Three record kinds replace v1's `connections`. Each names
    `conn_id`, `server_role` (`ca` | `origin`), `observer` (`client` | `server`) and `source`.
    - `handshakes`: the `HandshakeFacts` of a **completed** handshake only (version, suite, group,
@@ -68,10 +68,11 @@ evidence can satisfy an acceptance case.
    I-1–I-9, I-R, I-D, I-L, H1–H12 and RETRY. `claims[].hypotheses` (`maxItems` 32) names
    entries of THEOREM.md's ledger: H-WRAP-VERIFY, H-WRAP-SIGN, H-WRAP-KEYGEN, H-TAKEONCE,
    H-MLDSA-VERIFY, H-MLDSA-SIGN, H-MLDSA-KEYGEN, H-MLKEM, H-SHA256, H-AESGCM, H-HKDF; A-ENT,
-   A-CLK, A-TRANS, A-TRANS-PROGRESS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH; the paper steps
-   I-R, I-8, I-9; and the computational assumptions as C-EUF-CMA-MLDSA65,
+   A-CLK, A-TRANS, A-TRANS-PROGRESS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH; and the
+   computational assumptions as C-EUF-CMA-MLDSA65,
    C-EUF-CMA-MLDSA87, C-IND-CCA-MLKEM768, C-AEAD-AESGCM, C-PRF-HMAC-SHA384, C-CR-SHA2 and
    C-TLS13-HANDSHAKE (names proposed here; the ledger has no identifiers for them).
+   Implications (I-1–I-9, I-R, I-D, I-L) are claim ids only, never hypotheses (Astra F-R2 S2).
    **Scenario-specific requirements:** `success` needs T5 with I-1–I-9 and I-R; `deny` needs
    T5-deny with I-D, I-5 and I-8; `lost_reply` needs T5-lost with I-L, I-4, I-5, I-6 and I-8.
    The theorem's claim is `proved_given`, `reviewed` or `tested_only` (never `proved`: it has
@@ -82,20 +83,30 @@ evidence can satisfy an acceptance case.
    OpenSSL actually reported: checks `version` (the tool and library are 3.5.5), `mixed_chain`
    (the checked-in recipe `acceptance/mixed_chain.py`), `s_client` and `verify_chain`, with
    `observed`: version, suite, group, CertificateVerify scheme and ALPN as negotiated, the
-   chain's DER fingerprints and algorithms, the anchor's DER fingerprint (`-CAfile` holds
-   only the run's root; no default store), and the verified name. The cases compare the
+   chain's DER fingerprints and algorithms, the anchor's DER and SPKI fingerprints (`-CAfile`
+   holds only the run's root; no default store), and the verified name. Every
+   `anchor_spki_sha256` in the evidence, the client's validated peer included, is the SHA-256 of
+   rattle-pki's `TrustAnchor::spki()` (the root's SPKI TLV), not `ValidatedPeer::anchor()`
+   (a SHA-384 identifier). The cases compare the
    chain and anchor fingerprints with the credentials and fingerprint observations.
 6. **Fragment ownership (B5).** Before merging, the launcher checks each record's owner: `ca`
    reports the CA's server-side connection records and responses, the credentials, `acme`
    and `ca_commit`; `enroll` reports every client-side record, **both sides of the origin
    connection** (its server-side records and the `/health` response), every delivery,
    `enrollment`, `health`, `outcome` and the other observation points; a claim comes from one
-   driver only. A misattributed record is not merged and the run cannot integrate.
+   driver only. A misattributed record is not merged and the run cannot integrate. Fragments
+   are closed and bounded before merging: each record is checked against its v2 definition and
+   its category's bound, duplicates are refused, and a fragment over 1 MiB is not read.
+   Limits as PROFILE.md "Size limits": 256 transitions and 256 HTTP records of each kind; the
+   evidence file 1 MiB.
 7. **Exclusions** as v1, plus: no transcript hash, secret or signature randomness (also
    refused by key name: `random`, `psk`, `master`, `shared_key`).
-8. **Launcher (B4 decision).** Under `--provider command` a missing build manifest refuses
-   the run before launch. `--trial` runs unattested drivers for development and can never
-   integrate (it is refused together with `--require-integration`).
+8. **Launcher (B4, S6; Astra F-R2 S3).** Under `--provider command` a missing or malformed
+   manifest, any mismatch, and a missing `RATTLE_SLICE` all refuse before a child process
+   starts. There is no unattested trial mode in phase 1. The drivers are `//app/ca:ca` and
+   `//app/enroll:enroll`; the gate runs under slice 16-23.
+9. **Frozen wording.** WORKSTREAMS.md's phase-1 exit gate ("It validates against schema v1")
+   and INTERFACES.md's I5 references to schema v1 read "schema v2".
 
 Lost-reply recovery (B6) is now checked as "the polled order and the downloaded certificate
 are the finalized order's", by resource id, replacing v1's "exactly one order in the run";

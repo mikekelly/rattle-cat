@@ -31,7 +31,7 @@ PINS = [
     ("rattle_mldsa", "f36032f396461e2c6e6f765230f46ea36685694d"),
 ]
 DEVIATIONS = ([f"D-T{i}" for i in range(1, 10)] + [f"D-A{i}" for i in range(1, 7)]
-              + [f"D-X{i}" for i in range(1, 6)] + [f"D-H{i}" for i in range(1, 6)] + ["D-P1"])
+              + [f"D-X{i}" for i in range(1, 6)] + [f"D-H{i}" for i in range(1, 6)] + ["D-P1", "D-J1"])
 PROFILE = {"version": "0x0304", "cipher_suite": "0x1302", "group": "0x11ec",
            "cv_scheme": "0x0905", "cert_sig_scheme": "0x0906", "alpn": "http/1.1"}
 ITEMS = [
@@ -210,12 +210,13 @@ def external(targets):
     for t in targets:
         if t == "enrolled_chain":
             observed = {"verified_name": "example.test", "anchor_der_sha256": fp("root der"),
-                        "chain": chain("enrolled leaf der")}
+                        "anchor_spki_sha256": fp("root spki"), "chain": chain("enrolled leaf der")}
             out.append({"implementation": "openssl-3.5.5", "check": "verify_chain", "target": t, "outcome": "pass",
                         "observed": observed})
         else:
             leaf = "bootstrap leaf der" if t == "cat.test" else "enrolled leaf der"
-            observed = dict(negotiated, verified_name=t, anchor_der_sha256=fp("root der"), chain=chain(leaf))
+            observed = dict(negotiated, verified_name=t, anchor_der_sha256=fp("root der"),
+                            anchor_spki_sha256=fp("root spki"), chain=chain(leaf))
             out.append({"implementation": "openssl-3.5.5", "check": "s_client", "target": t, "outcome": "pass",
                         "observed": observed})
     return out
