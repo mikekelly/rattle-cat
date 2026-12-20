@@ -1,1 +1,528 @@
-// The connection state machines (filled in next).
+// The HTTPS connection state machines over the proved core (lib.rt): one TLS engine of D2 and one
+// HTTP engine of E per connection, sans IO. The Rust dialect: proved safe, with no functional
+// contract; the ordering below is what `//app/https/check` tests.
+//
+// - `Conn::server` / `Conn::client` build the TLS engine and step it once with `NetInput(&[])`
+//   (D2: "a driver steps once with NetInput(&[]) after new to receive the first NetWrite").
+// - `net_input` keeps the bytes TLS has not consumed (TLS consumes whole records only), at most
+//   `NET_IN_MAX` of them (`net_room` says how many more fit), steps TLS once, and steps again at
+//   once with the rest only after a step that emitted `HandshakeComplete` (D2 decision 7). After
+//   `Fail`, `Close` or `AppEof` later input is discarded (D2: it is not consumed).
+// - `NetWrite(n)` exposes the first n bytes of TLS's queue (`net_output`); `net_written(k)` is
+//   `NetWriteCompleted(k)`, k at most the exposure.
+// - `HandshakeComplete` keeps the facts; only then do `AppData` reach E (through the core's
+//   `feed`, which takes the facts) and E's output reach `AppSend` (the core's send functions).
+//   `AppData` before it breaks the connection (`Broken::AppDataBeforeHandshake`).
+// - E's output goes to TLS one chunk at a time; if TLS takes nothing (back pressure) the offer
+//   is repeated after the next `net_written`. When E closes (its response sent, or its request
+//   delivered), the adapter sends `AppClose` (close_notify).
+// - `AppEof` is E's `eof` (close_notify or truncation, as `app_eof` records); `Fail(a)` and
+//   `Close` end the connection.
+//
+// F-CR7: D2's `ServerConfig::new` consumes the TLS leaf key and `Server::new` consumes the
+// configuration, so one `ServerConfig` serves one connection. `ServerCredential::for_connection`
+// is the one place that hands a configuration to a new server connection: switch it when F-CR7
+// is ruled (a borrowed configuration, or `Server::retire`).
+
+use crate::{server_send, ClientRead, Sent, ServerRead};
+use http1_engine::{Action as HAction, Client as HClient, Reason, Server as HServer, Step as HStep};
+use http1_types::{Request, Response};
+use rattle_http_shared::sig::CryptoLog;
+use tls_engine::{
+    Client as TClient, ClientConfig, ClientEntropy, HandshakeFacts, Server as TServer, ServerConfig, ServerEntropy,
+    Step as TStep, TlsAction, TlsEvent,
+};
+
+/// The most network bytes kept for TLS: two whole records (5 + 2^14 + 256 each) and slack.
+pub const NET_IN_MAX: usize = 34314;
+
+/// Why the adapter stopped a connection that TLS had not ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Broken {
+    /// TLS emitted `AppData` before `HandshakeComplete`.
+    AppDataBeforeHandshake,
+    /// The admitted stream would pass `ADMIT_MAX`.
+    AdmitFull,
+    /// The driver presented more network bytes than `net_room`.
+    NetInputFull,
+    /// TLS reported consuming more input than it was given.
+    ConsumedTooMuch,
+    /// TLS consumed neither 0 nor the offered bytes of an `AppSend`.
+    SendCount,
+    /// The driver acknowledged more than TLS exposed.
+    WrittenTooMuch,
+    /// E refused to encode the client's request.
+    Unencodable,
+}
+
+enum Tls {
+    C(TClient),
+    S(TServer),
+}
+
+impl Tls {
+    fn step(&mut self, ev: TlsEvent, now: u64) -> TStep {
+        match self {
+            Tls::C(c) => c.step(ev, now),
+            Tls::S(s) => s.step(ev, now),
+        }
+    }
+    fn output(&self) -> &[u8] {
+        match self {
+            Tls::C(c) => c.output(),
+            Tls::S(s) => s.output(),
+        }
+    }
+    fn log(&self) -> &CryptoLog {
+        match self {
+            Tls::C(c) => c.log(),
+            Tls::S(s) => s.log(),
+        }
+    }
+}
+
+enum Side {
+    /// The server's E, reading its request.
+    SReading(ServerRead),
+    /// The server's E after its read phase: responding, failed or closed.
+    SWriting(HServer),
+    /// The client's request, waiting for `HandshakeComplete`.
+    CPending(Request),
+    /// The client's E, from its submit until its response is decided.
+    CReading(ClientRead),
+    /// E has finished.
+    Gone,
+}
+
+/// One HTTPS connection, either role.
+pub struct Conn {
+    tls: Tls,
+    side: Side,
+    auth: Vec<u8>,
+    facts: Option<HandshakeFacts>,
+    net_in: Vec<u8>,
+    exposed: usize,
+    sent: Vec<u8>,
+    request: Option<Request>,
+    response: Option<Response>,
+    http_failure: Option<Reason>,
+    alert: Option<u8>,
+    app_eof: Option<bool>,
+    tls_closed: bool,
+    app_closed: bool,
+    broken: Option<Broken>,
+    ignored: usize,
+}
+
+/// The server's TLS configuration source (F-CR7).
+pub struct ServerCredential {
+    cfg: Option<ServerConfig>,
+    served: usize,
+}
+
+impl ServerCredential {
+    pub fn new(cfg: ServerConfig) -> ServerCredential {
+        ServerCredential { cfg: Some(cfg), served: 0 }
+    }
+
+    /// **The F-CR7 seam.** The configuration for the next server connection. With D2 at acb9b6e
+    /// a `ServerConfig` is consumed by `Server::new` and cannot be rebuilt without its key, so
+    /// only the first connection gets one and later ones get None (the driver closes them
+    /// without TLS). When F-CR7 is ruled this returns a borrow of the one configuration (or the
+    /// configuration retired from the previous connection).
+    pub fn for_connection(&mut self) -> Option<ServerConfig> {
+        let c = self.cfg.take();
+        if c.is_some() {
+            self.served += 1;
+        }
+        c
+    }
+
+    /// How many connections have been given a configuration.
+    pub fn served(&self) -> usize {
+        self.served
+    }
+}
+
+fn new_conn(tls: Tls, side: Side, auth: &[u8]) -> Conn {
+    Conn {
+        tls,
+        side,
+        auth: auth.to_vec(),
+        facts: None,
+        net_in: Vec::new(),
+        exposed: 0,
+        sent: Vec::new(),
+        request: None,
+        response: None,
+        http_failure: None,
+        alert: None,
+        app_eof: None,
+        tls_closed: false,
+        app_closed: false,
+        broken: None,
+        ignored: 0,
+    }
+}
+
+impl Conn {
+    /// A server connection: TLS under `cfg` (owning the fresh `log`), E's server for authority
+    /// `auth` and connection date `date`. None if E refuses `auth` or `date`.
+    pub fn server(cfg: ServerConfig, log: CryptoLog, e: ServerEntropy, auth: &[u8], date: &[u8], now: u64) -> Option<Conn> {
+        let read = ServerRead::open(auth, date)?;
+        let tls = Tls::S(TServer::new(cfg, log, e));
+        let mut c = new_conn(tls, Side::SReading(read), auth);
+        c.start(now);
+        Some(c)
+    }
+
+    /// A client connection: TLS under `cfg` (owning the fresh `log`); once the handshake is
+    /// complete, E's client for authority `auth` submits `req`.
+    pub fn client(cfg: ClientConfig, log: CryptoLog, e: ClientEntropy, auth: &[u8], req: Request, now: u64) -> Conn {
+        let tls = Tls::C(TClient::new(cfg, log, e));
+        let mut c = new_conn(tls, Side::CPending(req), auth);
+        c.start(now);
+        c
+    }
+
+    fn start(&mut self, now: u64) {
+        let st = self.tls.step(TlsEvent::NetInput(&[]), now);
+        self.apply(st.actions, now);
+        self.pump(now);
+    }
+
+    // ---- What the driver sees
+
+    /// Whether the connection is over: TLS closed it, or the adapter broke it off.
+    pub fn finished(&self) -> bool {
+        self.tls_closed || self.broken.is_some()
+    }
+    /// The bytes that may be written to the transport now.
+    pub fn net_output(&self) -> &[u8] {
+        let out = self.tls.output();
+        let n = if self.exposed <= out.len() { self.exposed } else { out.len() };
+        &out[..n]
+    }
+    /// How many more network bytes `net_input` takes.
+    pub fn net_room(&self) -> usize {
+        if self.read_closed() {
+            return NET_IN_MAX;
+        }
+        NET_IN_MAX - self.net_in.len()
+    }
+    /// Whether TLS takes no more input (failed, closed, or the peer's close_notify or EOF).
+    pub fn read_closed(&self) -> bool {
+        self.tls_closed || self.alert.is_some() || self.app_eof.is_some() || self.broken.is_some()
+    }
+    pub fn facts(&self) -> Option<&HandshakeFacts> {
+        self.facts.as_ref()
+    }
+    pub fn alert(&self) -> Option<u8> {
+        self.alert
+    }
+    /// `Some(true)`: the peer's close_notify; `Some(false)`: EOF without it (truncation).
+    pub fn app_eof(&self) -> Option<bool> {
+        self.app_eof
+    }
+    pub fn http_failure(&self) -> Option<Reason> {
+        self.http_failure
+    }
+    pub fn broken(&self) -> Option<Broken> {
+        self.broken
+    }
+    pub fn tls_closed(&self) -> bool {
+        self.tls_closed
+    }
+    /// The bytes TLS accepted from E, in order (the core's witness).
+    pub fn sent(&self) -> &[u8] {
+        self.sent.as_slice()
+    }
+    /// The application data admitted to E, in order (while E is still reading).
+    pub fn admitted(&self) -> &[u8] {
+        match &self.side {
+            Side::SReading(r) => r.admitted(),
+            Side::CReading(c) => c.admitted(),
+            _ => &[],
+        }
+    }
+    /// Application data that E never consumed (after its read phase, or a pipelined rest).
+    pub fn ignored(&self) -> usize {
+        self.ignored
+    }
+    pub fn log(&self) -> &CryptoLog {
+        self.tls.log()
+    }
+    /// The server's dispatched request, once.
+    pub fn take_request(&mut self) -> Option<Request> {
+        self.request.take()
+    }
+    /// The client's delivered response, once.
+    pub fn take_response(&mut self) -> Option<Response> {
+        self.response.take()
+    }
+
+    // ---- Events from the driver
+
+    /// Bytes read from the transport.
+    pub fn net_input(&mut self, b: &[u8], now: u64) {
+        if self.finished() || self.read_closed() {
+            return;
+        }
+        if b.len() > NET_IN_MAX - self.net_in.len() {
+            self.broken = Some(Broken::NetInputFull);
+            return;
+        }
+        self.net_in.extend_from_slice(b);
+        loop {
+            if self.read_closed() {
+                self.net_in.clear();
+                return;
+            }
+            let input = core::mem::replace(&mut self.net_in, Vec::new());
+            let st = self.tls.step(TlsEvent::NetInput(input.as_slice()), now);
+            if st.consumed > input.len() {
+                self.broken = Some(Broken::ConsumedTooMuch);
+                return;
+            }
+            self.net_in = input[st.consumed..].to_vec();
+            let completed = self.apply(st.actions, now);
+            self.pump(now);
+            if !completed || self.net_in.is_empty() {
+                break;
+            }
+        }
+        if self.read_closed() {
+            self.net_in.clear();
+        }
+    }
+
+    /// The transport reported end of input.
+    pub fn net_eof(&mut self, now: u64) {
+        if self.finished() {
+            return;
+        }
+        self.net_in.clear();
+        let st = self.tls.step(TlsEvent::NetEof, now);
+        self.apply(st.actions, now);
+        self.pump(now);
+    }
+
+    /// The transport wrote the first k bytes of `net_output`.
+    pub fn net_written(&mut self, k: usize, now: u64) {
+        if self.finished() || k == 0 {
+            return;
+        }
+        if k > self.exposed {
+            self.broken = Some(Broken::WrittenTooMuch);
+            return;
+        }
+        self.exposed -= k;
+        let st = self.tls.step(TlsEvent::NetWriteCompleted(k), now);
+        self.apply(st.actions, now);
+        self.pump(now);
+    }
+
+    /// The server's one response to its dispatched request.
+    pub fn respond(&mut self, r: &Response, now: u64) {
+        let side = core::mem::replace(&mut self.side, Side::Gone);
+        match side {
+            Side::SWriting(mut http) => {
+                let st = http.respond(r);
+                self.side = Side::SWriting(http);
+                self.on_http(st, now);
+                self.pump(now);
+            }
+            other => self.side = other,
+        }
+    }
+
+    // ---- Internals
+
+    /// TLS's actions, in order; true if one was `HandshakeComplete`.
+    fn apply(&mut self, actions: Vec<TlsAction>, now: u64) -> bool {
+        let mut completed = false;
+        for a in actions {
+            match a {
+                TlsAction::NeedInput => {}
+                TlsAction::NetWrite(n) => self.exposed = n,
+                TlsAction::HandshakeComplete(f) => {
+                    self.facts = Some(f);
+                    completed = true;
+                    self.after_handshake();
+                }
+                TlsAction::AppData(d) => self.on_app_data(d.as_slice(), now),
+                TlsAction::AppEof { close_notify } => {
+                    self.app_eof = Some(close_notify);
+                    self.on_app_eof(now);
+                }
+                TlsAction::Close => self.tls_closed = true,
+                TlsAction::Fail(alert) => self.alert = Some(alert),
+            }
+        }
+        completed
+    }
+
+    /// The client submits its request once the handshake is complete.
+    fn after_handshake(&mut self) {
+        let side = core::mem::replace(&mut self.side, Side::Gone);
+        match side {
+            Side::CPending(req) => match ClientRead::submit(self.auth.as_slice(), &req) {
+                Some(c) => self.side = Side::CReading(c),
+                None => self.broken = Some(Broken::Unencodable),
+            },
+            other => self.side = other,
+        }
+    }
+
+    fn on_app_data(&mut self, d: &[u8], now: u64) {
+        if self.facts.is_none() {
+            self.broken = Some(Broken::AppDataBeforeHandshake);
+            return;
+        }
+        let side = core::mem::replace(&mut self.side, Side::Gone);
+        match side {
+            Side::SReading(mut r) => {
+                let fed = match &self.facts {
+                    Some(f) => r.feed(f, d),
+                    None => None,
+                };
+                self.side = Side::SReading(r);
+                match fed {
+                    Some(st) => self.on_http(st, now),
+                    None => self.broken = Some(Broken::AdmitFull),
+                }
+            }
+            Side::CReading(mut c) => {
+                let fed = match &self.facts {
+                    Some(f) => c.feed(f, d),
+                    None => None,
+                };
+                self.side = Side::CReading(c);
+                match fed {
+                    Some(st) => self.on_http(st, now),
+                    None => self.broken = Some(Broken::AdmitFull),
+                }
+            }
+            other => {
+                self.side = other;
+                self.ignored += d.len();
+            }
+        }
+    }
+
+    fn on_app_eof(&mut self, now: u64) {
+        let side = core::mem::replace(&mut self.side, Side::Gone);
+        match side {
+            Side::SReading(r) => {
+                let mut http = r.into_server();
+                let st = http.eof();
+                self.side = Side::SWriting(http);
+                self.on_http(st, now);
+            }
+            Side::CReading(c) => {
+                let mut http: HClient = c.into_client();
+                let st = http.eof();
+                self.on_http(st, now);
+            }
+            Side::SWriting(mut http) => {
+                let st = http.eof();
+                self.side = Side::SWriting(http);
+                self.on_http(st, now);
+            }
+            Side::CPending(_) => {}
+            Side::Gone => {}
+        }
+    }
+
+    /// E's actions, in order.
+    fn on_http(&mut self, st: HStep, now: u64) {
+        for a in st.actions {
+            match a {
+                HAction::NeedInput => {}
+                HAction::Write(_) => {}
+                HAction::Dispatch(req) => {
+                    self.request = Some(req);
+                    self.end_reading();
+                }
+                HAction::Deliver(resp) => {
+                    self.response = Some(resp);
+                    self.end_reading();
+                }
+                HAction::Fail(reason) => {
+                    self.http_failure = Some(reason);
+                    self.end_reading();
+                }
+                HAction::Close => {
+                    self.end_reading();
+                    self.side = Side::Gone;
+                    self.app_close(now);
+                }
+            }
+        }
+    }
+
+    /// E leaves its read phase: the server's goes on to respond; the client's is done.
+    fn end_reading(&mut self) {
+        let side = core::mem::replace(&mut self.side, Side::Gone);
+        match side {
+            Side::SReading(r) => {
+                self.ignored += r.pending().len();
+                self.side = Side::SWriting(r.into_server());
+            }
+            Side::CReading(c) => {
+                let _ = c.into_client();
+                self.side = Side::Gone;
+            }
+            other => self.side = other,
+        }
+    }
+
+    /// Our close_notify, once.
+    fn app_close(&mut self, now: u64) {
+        if self.app_closed || self.tls_closed {
+            return;
+        }
+        self.app_closed = true;
+        let st = self.tls.step(TlsEvent::AppClose, now);
+        self.apply(st.actions, now);
+    }
+
+    /// E's output to TLS, one chunk at a time, while TLS takes it.
+    fn pump(&mut self, now: u64) {
+        loop {
+            if self.finished() || self.alert.is_some() || self.app_closed {
+                return;
+            }
+            let side = core::mem::replace(&mut self.side, Side::Gone);
+            let mut acts: Vec<TlsAction> = Vec::new();
+            let (side, sent) = match side {
+                Side::SWriting(mut http) => {
+                    let r = match (&mut self.tls, &self.facts) {
+                        (Tls::S(t), Some(f)) => server_send(&mut http, t, f, &mut self.sent, &mut acts, now),
+                        _ => Sent::Idle,
+                    };
+                    (Side::SWriting(http), r)
+                }
+                Side::CReading(mut c) => {
+                    let r = match (&mut self.tls, &self.facts) {
+                        (Tls::C(t), Some(f)) => c.send(t, f, &mut self.sent, &mut acts, now),
+                        _ => Sent::Idle,
+                    };
+                    (Side::CReading(c), r)
+                }
+                other => (other, Sent::Idle),
+            };
+            self.side = side;
+            self.apply(acts, now);
+            match sent {
+                Sent::Accepted(_, st) => self.on_http(st, now),
+                Sent::Idle => return,
+                Sent::Blocked => return,
+                Sent::Broken => {
+                    self.broken = Some(Broken::SendCount);
+                    return;
+                }
+            }
+        }
+    }
+}

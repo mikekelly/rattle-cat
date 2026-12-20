@@ -18,6 +18,10 @@
 //!   if TLS consumed all k: then the witness `sent` grows by exactly those k bytes, and E's new
 //!   state is its twin's step on `SWritten k` / `CWritten k`. If TLS consumed 0 (back pressure)
 //!   nothing changes; any other count is `Broken` and E is told nothing.
+//! - **Handshake gate.** `feed` and the two send functions take a `&HandshakeFacts`, which only
+//!   D2's engines make (its fields are private and it has no public constructor), as they emit
+//!   `HandshakeComplete`: no byte reaches E, and no E byte reaches `AppSend`, without one in
+//!   hand. That it is this connection's own is `conn`'s (tested).
 //! - **Bounded buffers.** At most `ADMIT_MAX` bytes are ever admitted to one E engine (the
 //!   pending bytes are a suffix of them); at most `SEND_CHUNK` bytes are offered per `AppSend`
 //!   (D2's queue is 49,920 bytes and accepts 49,808 on an empty queue).
@@ -33,7 +37,7 @@
 use core::marker::Model;
 use http1_engine::{Client as HClient, Server as HServer, Step as HStep};
 use http1_types::{Method, Request};
-use tls_engine::{Client as TClient, Server as TServer, Step as TStep, TlsAction, TlsEvent};
+use tls_engine::{Client as TClient, HandshakeFacts, Server as TServer, Step as TStep, TlsAction, TlsEvent};
 
 ghost { use Rattle.rfc9112.specs.Engine as eng };
 
@@ -156,7 +160,7 @@ impl ServerRead {
     /// appended to the admitted stream, and the unconsumed rest becomes `pending`. None, with
     /// nothing changed, if d would take the admitted stream past `ADMIT_MAX`.
     #[total]
-    pub fn feed(&mut self, d: &[u8]) -> Option<HStep>
+    pub fn feed(&mut self, hs: &HandshakeFacts, d: &[u8]) -> Option<HStep>
         ensures fed {
             (st : eng.Step) → result ≡ Some st
             → (self.new.admitted ≡ self.old.admitted ++ d.now)
@@ -184,6 +188,14 @@ impl ServerRead {
         self.admitted.as_slice()
     }
 
+    /// The admitted bytes E has not consumed (a pipelined second request, if any).
+    #[total]
+    pub fn pending(&self) -> &[u8]
+        ensures { result.now ≡ self.now.pending }
+    {
+        self.pending.as_slice()
+    }
+
     /// Ends the read phase: E's server, for its response (or its error response) and its EOF.
     #[total]
     pub fn into_server(self) -> HServer
@@ -197,7 +209,7 @@ impl ServerRead {
 /// Offers TLS the first k = min(|out|, SEND_CHUNK) bytes of E's server output as one `AppSend`
 /// and, only if TLS consumed all k, tells E `written(k)`. TLS's actions are appended to `acts`.
 #[partial]
-pub fn server_send(http: &mut HServer, tls: &mut TServer, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+pub fn server_send(http: &mut HServer, tls: &mut TServer, hs: &HandshakeFacts, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
     ensures accepted {
         (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
         → (0 < k) × (k ≡ min (length http.old.out) specs.SEND_CHUNK)
@@ -279,7 +291,7 @@ impl ClientRead {
     /// Admits one response chunk d: E's `input` is given exactly `pending ++ d` (feed_mixed's
     /// `Chunk d`). None, with nothing changed, past `ADMIT_MAX`.
     #[total]
-    pub fn feed(&mut self, d: &[u8]) -> Option<HStep>
+    pub fn feed(&mut self, hs: &HandshakeFacts, d: &[u8]) -> Option<HStep>
         ensures fed {
             (st : eng.Step) → result ≡ Some st
             → (self.new.admitted ≡ self.old.admitted ++ d.now)
@@ -303,7 +315,7 @@ impl ClientRead {
     /// Offers TLS the first k = min(|out|, SEND_CHUNK) bytes of E's request queue as one
     /// `AppSend` and, only if TLS consumed all k, tells E `written(k)` (feed_mixed's `Ack k`).
     #[partial]
-    pub fn send(&mut self, tls: &mut TClient, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+    pub fn send(&mut self, tls: &mut TClient, hs: &HandshakeFacts, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
         ensures accepted {
             (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
             → (0 < k) × (k ≡ min (length self.old.http.out) specs.SEND_CHUNK)
