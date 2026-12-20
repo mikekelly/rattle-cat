@@ -1,0 +1,10 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cat_jose_fixture.crate.given use copy-given
+from RattleGenerated.Prelude use ◌++◌, ◌≡◌
+
+abbrev pub copy {𝓁} : copy-given {𝓁, _}
+copy = record {
+  loop-b = λ now. now.out ++ now.b-iterator ≡ now.bytes.now;
+}

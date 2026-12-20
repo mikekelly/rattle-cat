@@ -1,0 +1,7 @@
+-- The fixture envelope's decoder (Envelope.antt) and lemmas (Lemmas.antt), re-exported as
+-- `specs.NAME`.
+
+pub mod Envelope
+pub mod Lemmas
+
+pub from Rattle.cat_jose_fixture.specs.Envelope use *

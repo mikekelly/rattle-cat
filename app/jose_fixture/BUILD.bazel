@@ -1,0 +1,22 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# TEST ONLY (status: Tested). A stand-in for C's JOSE behind the frozen interface
+# (rattle-cat docs/PLAN-F.md §2.2), for stage-3 `memrun` until C lands: a simplified binary
+# envelope (no JSON, no base64url) signed and verified through rattle_http_shared's I1 wrappers,
+# so the CryptoLog entries are genuine. It meets the `Jose` and `Payloads` traits' clauses (the
+# build proves it), but it is NOT the JOSE profile: it must never be linked into `ca` or
+# `enroll`; the visibility below admits only tests and `memrun`.
+rattle_library(
+    name = "cat_jose_fixture",
+    deps = [
+        "//app/auth:cat_auth",
+        "//app/jose_api:cat_jose_api",
+        "@rattle//library/std",
+        "@rattle_http_shared//rattle_http_shared",
+    ],
+    visibility = [
+        "//app/memrun:__subpackages__",
+        "//app/jose_fixture:__subpackages__",
+        "//tests:__subpackages__",
+    ],
+)

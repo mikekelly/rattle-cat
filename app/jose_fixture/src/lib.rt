@@ -1,0 +1,319 @@
+//! TEST ONLY (status: Tested). A stand-in for C's JOSE behind the frozen interface
+//! (rattle-cat docs/PLAN-F.md §2.2), used by stage-3 `memrun` until C lands (F-M5).
+//!
+//! The envelope is simplified (specs/Envelope.antt): no JSON and no base64url. But every
+//! signature is made and checked by `rattle_http_shared`'s I1 wrappers (`sig::sign_jws`,
+//! `sig::verify_jws`), in the caller's log, so the `CryptoLog` entries that `authenticate`'s proof
+//! rests on are genuine. The build proves that this instance meets the `Jose` and `Payloads`
+//! traits' clauses; it does not make the fixture the JOSE profile, and it must never be linked
+//! into `ca` or `enroll`.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use cat_auth::Payloads;
+use cat_jose_api::{Jose, JwsError, JwsVerified, KeyLookup, KeyRef, ProtectedHeader, ProtectedNonce, SignJwsError, SignKey};
+use rattle_http_shared::keys::{AccountKey, Public65, Rnd32, Sig65};
+use rattle_http_shared::sig::{self, CryptoLog};
+use rattle_http_shared::LOG_LIMIT;
+
+ghost { from native.List use get_elem? as entry_at };
+ghost { from native.List use get_or };
+ghost { use Rattle.cat_jose_api.specs.Model as jm };
+
+const SIG_LEN: usize = 3309;
+const JWK_LEN: usize = 1952;
+
+/// The fixture's JOSE.
+#[derive(Drop, Clone, Copy)]
+pub struct FixtureJose {
+    _private: (),
+}
+
+impl FixtureJose {
+    #[total]
+    pub fn new() -> FixtureJose {
+        FixtureJose { _private: () }
+    }
+}
+
+/// The bytes from `a` to `b`.
+#[total]
+fn seg(l: &[u8], a: usize, b: usize) -> Vec<u8>
+    requires { (a ≤ b) × (b ≤ length l.now) }
+    ensures { result ≡ specs.seg a b l.now }
+{
+    let (_, rest) = l.split_at(a);
+    let (mid, _) = rest.split_at(b - a);
+    copy(mid)
+}
+
+#[total]
+fn copy(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ bytes.now }
+{
+    let mut out = Vec::new();
+    for &b in bytes {
+        out.push(b);
+    }
+    out
+}
+
+/// Whether two byte strings are equal (true only if they are).
+#[total]
+fn eq_bytes(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ true → a.now ≡ b.now }
+{
+    a == b
+}
+
+/// The byte at `i`, or 0.
+#[total]
+fn byte_at(l: &[u8], i: usize) -> usize
+    ensures { result ≡ get_or l.now i 0 }
+{
+    if i < l.len() { l[i] as usize } else { 0 }
+}
+
+/// (P, Q, S).
+#[total]
+fn split(body: &[u8]) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)>
+    ensures { result ≡ specs.split body.now }
+{
+    let n = byte_at(body, 0) * 256 + byte_at(body, 1);
+    if 2 + n + SIG_LEN > body.len() {
+        return None;
+    }
+    let end = body.len() - SIG_LEN;
+    Some((seg(body, 2, 2 + n), seg(body, 2 + n, end), seg(body, end, body.len())))
+}
+
+#[total]
+fn keyref(p: &[u8]) -> Option<KeyRef>
+    requires { specs.hdr_ok p.now ≡ true }
+    ensures { result ≡ specs.keyref p.now }
+{
+    let key = seg(p, 18 + byte_at(p, 17), p.len());
+    let kind = byte_at(p, 0);
+    if kind == 0 {
+        if key.len() == JWK_LEN {
+            match key.as_slice().as_array::<1952>() {
+                Some(a) => Some(KeyRef::Jwk(Public65::from_bytes(*a))),
+                None => None,
+            }
+        } else {
+            None
+        }
+    } else if kind == 1 {
+        Some(KeyRef::Kid(key))
+    } else {
+        None
+    }
+}
+
+const ML_DSA_65: [u8; 9] = [77, 76, 45, 68, 83, 65, 45, 54, 53];
+
+#[total]
+fn fheader(p: &[u8]) -> Option<ProtectedHeader>
+    ensures { result ≡ specs.fheader p.now }
+{
+    let ulen = byte_at(p, 17);
+    if 18 + ulen > p.len() {
+        return None;
+    }
+    match keyref(p) {
+        None => None,
+        Some(k) => Some(ProtectedHeader { alg: copy(&ML_DSA_65), nonce: seg(p, 1, 17), url: seg(p, 18, 18 + ulen), key: k }),
+    }
+}
+
+/// Whether the route's key form is the header's.
+#[total]
+fn is_jwk(k: &KeyRef) -> bool {
+    match k {
+        KeyRef::Jwk(_) => true,
+        KeyRef::Kid(_) => false,
+    }
+}
+
+#[total]
+fn starts(p: &[u8], c: u8) -> bool
+    ensures { result ≡ specs.starts p.now c }
+{
+    if 1 <= p.len() { p[0] == c } else { false }
+}
+
+#[total]
+fn tail_if(c: u8, p: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.tail_if c p.now }
+{
+    if starts(p, c) {
+        let (_, rest) = p.split_at(1);
+        Some(copy(rest))
+    } else {
+        None
+    }
+}
+
+impl Jose for FixtureJose {
+    ghost protected_nonce = { specs.protected_nonce };
+    ghost nonce_value = { specs.nonce_value };
+    ghost nonce_text = { specs.nonce_text };
+    ghost decode = { specs.decode };
+    ghost signing_input = { specs.signing_input };
+    ghost sig = { specs.sig };
+
+    fn decode_protected(&self, body: &[u8]) -> ProtectedNonce {
+        match split(body) {
+            None => ProtectedNonce::Unparseable,
+            Some((p, _, _)) => {
+                if 17 <= p.len() {
+                    ProtectedNonce::Nonce(seg(p.as_slice(), 1, 17))
+                } else {
+                    ProtectedNonce::Unparseable
+                }
+            }
+        }
+    }
+
+    fn nonce_bytes(&self, text: &[u8]) -> Option<[u8; 16]> {
+        if text.len() != 16 {
+            return None;
+        }
+        match text.as_array::<16>() {
+            Some(a) => Some(*a),
+            None => None,
+        }
+    }
+
+    fn nonce_string(&self, n: &[u8; 16]) -> Vec<u8> {
+        copy(n)
+    }
+
+    fn verify_jws<K: KeyLookup>(&self, log: &mut CryptoLog, body: &[u8], expected_url: &[u8], keys: &K)
+        -> Result<JwsVerified, JwsError>
+    {
+        let (p, q, s) = match split(body) {
+            None => return Err(JwsError::Malformed),
+            Some(t) => t,
+        };
+        let h = match fheader(p.as_slice()) {
+            None => {
+                if byte_at(p.as_slice(), 0) == 2 {
+                    return Err(JwsError::BadSignatureAlgorithm);
+                }
+                return Err(JwsError::Malformed);
+            }
+            Some(h) => h,
+        };
+        if is_jwk(&h.key) != keys.expects_jwk() {
+            return Err(JwsError::Malformed);
+        }
+        if !eq_bytes(h.url.as_slice(), expected_url) {
+            return Err(JwsError::WrongUrl);
+        }
+        let pk = match &h.key {
+            KeyRef::Jwk(pk) => Public65::from_bytes(pk.to_bytes()),
+            KeyRef::Kid(kid) => match keys.account(kid.as_slice()) {
+                None => return Err(JwsError::AccountDoesNotExist),
+                Some((_, pk)) => pk,
+            },
+        };
+        let sig_bytes = match s.as_slice().as_array::<3309>() {
+            None => return Err(JwsError::Malformed),
+            Some(a) => *a,
+        };
+        if log.len() >= LOG_LIMIT {
+            return Err(JwsError::LogFull);
+        }
+        let start = log.len();
+        if !sig::verify_jws(log, &pk, p.as_slice(), q.as_slice(), &Sig65::from_bytes(sig_bytes)) {
+            return Err(JwsError::BadSignature);
+        }
+        Ok(JwsVerified { header: h, payload: q, entry: start })
+    }
+
+    fn sign_jws(&self, log: &mut CryptoLog, k: &AccountKey, nonce: &[u8], url: &[u8], key: &SignKey, payload: &[u8], rnd: Rnd32)
+        -> Result<Vec<u8>, SignJwsError>
+    {
+        if nonce.len() != 16 || url.len() > 255 {
+            return Err(SignJwsError::Refused);
+        }
+        let mut p = Vec::new();
+        match key {
+            SignKey::Jwk => p.push(0),
+            SignKey::Kid(_) => p.push(1),
+        }
+        p.extend_from_slice(nonce);
+        p.push(url.len() as u8);
+        p.extend_from_slice(url);
+        match key {
+            SignKey::Jwk => {
+                let pk = k.public_key().to_bytes();
+                p.extend_from_slice(&pk);
+            }
+            SignKey::Kid(kid) => p.extend_from_slice(kid.as_slice()),
+        }
+        if p.len() > 65535 {
+            return Err(SignJwsError::Refused);
+        }
+        let s = match sig::sign_jws(log, k, p.as_slice(), payload, rnd) {
+            Err(e) => return Err(SignJwsError::Sign(e)),
+            Ok(s) => s.to_bytes(),
+        };
+        let mut b = Vec::new();
+        b.push((p.len() / 256) as u8);
+        b.push((p.len() % 256) as u8);
+        b.extend_from_slice(p.as_slice());
+        b.extend_from_slice(payload);
+        b.extend_from_slice(&s);
+        // The envelope must read back as exactly what was signed: checked here, at run time,
+        // so the clause about `b` rests on the decoder's own contract.
+        match split(b.as_slice()) {
+            None => Err(SignJwsError::Refused),
+            Some((p2, q2, s2)) => {
+                if eq_bytes(p2.as_slice(), p.as_slice()) && eq_bytes(q2.as_slice(), payload) && eq_bytes(s2.as_slice(), &s) {
+                    Ok(b)
+                } else {
+                    Err(SignJwsError::Refused)
+                }
+            }
+        }
+    }
+}
+
+/// The fixture's payload decoders.
+#[derive(Drop, Clone, Copy)]
+pub struct FixturePayloads {
+    _private: (),
+}
+
+impl FixturePayloads {
+    #[total]
+    pub fn new() -> FixturePayloads {
+        FixturePayloads { _private: () }
+    }
+}
+
+impl Payloads for FixturePayloads {
+    ghost account_ok = { specs.is_object };
+    ghost order_name = { specs.tail_if 111 };
+    ghost is_object = { specs.is_object };
+    ghost csr_of = { specs.tail_if 102 };
+
+    fn new_account(&self, p: &[u8]) -> bool {
+        starts(p, 123)
+    }
+
+    fn new_order(&self, p: &[u8]) -> Option<Vec<u8>> {
+        tail_if(111, p)
+    }
+
+    fn object(&self, p: &[u8]) -> bool {
+        starts(p, 123)
+    }
+
+    fn finalize(&self, p: &[u8]) -> Option<Vec<u8>> {
+        tail_if(102, p)
+    }
+}

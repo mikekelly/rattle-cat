@@ -1,0 +1,26 @@
+-- Lemmas for the fixture's proofs.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, length, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌
+from native.List use get_elem?
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.cat_jose_api.specs.Model use Header, KeyRef, ML_DSA_65, header
+from Rattle.cat_jose_fixture.specs.Envelope use fheader, keyref, hdr_ok, seg, url_of
+
+-- An entry of a list is still there once something is appended.
+pub kept-push : {A : Type 0} (l : List A) (x : A) (i : ℕ) (e : A) → get_elem? l i ≡ Some e → get_elem? (l ++ [ x ]) i ≡ Some e
+kept-push [] x zero e h = absurd (cc h)
+kept-push [] x (suc i) e h = absurd (cc h)
+kept-push (y ∷ l) x zero e h = h
+kept-push (y ∷ l) x (suc i) e h = kept-push l x i e h
+
+pub alg-of : (b : Bool) (o : Option KeyRef) (n u : List ℕ) (h : Header)
+  → cond b (elim o [ None ↦ None | Some k ↦ Some (header ML_DSA_65 n u k) ]) None ≡ Some h → h.alg ≡ ML_DSA_65
+alg-of true (Some k) n u h e = let eq : header ML_DSA_65 n u k ≡ h = grind_qf only (e) in ap (λ (x : Header). x.alg) (sym eq)
+alg-of true None n u h e = absurd (cc e)
+alg-of false o n u h e = absurd (cc e)
+
+-- The fixture's header always says ML-DSA-65.
+pub fheader-alg : (p : List ℕ) (h : Header) → fheader p ≡ Some h → h.alg ≡ ML_DSA_65
+fheader-alg p h e = alg-of (hdr_ok p) (keyref p) (seg 1 17 p) (url_of p) h e

@@ -1,0 +1,93 @@
+-- TEST ONLY. The fixture's simplified envelope, which stands in for the JOSE profile's flattened
+-- JSON in stage-3 runs before C lands:
+--
+--   body = plen (2 bytes, big-endian) ‖ P ‖ Q ‖ S (the last 3,309 bytes, the ML-DSA-65 signature)
+--   P    = kind (0 jwk, 1 kid, 2 another alg) ‖ nonce (16 bytes) ‖ ulen (1 byte) ‖ url ‖ key
+--
+-- where key is the jwk's 1,952 bytes or the kid's bytes, and Q is the payload's bytes. The
+-- signing input is P ‖ '.' ‖ Q, as I1's `Jws` message.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, take, true, ℕ, ◌&&◌,
+    ◌*◌, ◌+◌, ◌-◌, ◌||◌, ◌∷◌, ◌≡◌
+from native.List use get_or
+from Rattle.rattle_http_shared.specs.Msg use jws
+from Rattle.cat_jose_api.specs.Model use
+    Header, KeyRef, Jwk, Kid, header, ML_DSA_65, ProtectedNonce, Unparseable, NonceText
+
+abbrev pub SIG_LEN : ℕ
+SIG_LEN = 3309
+
+abbrev pub JWK_LEN : ℕ
+JWK_LEN = 1952
+
+-- The bytes from a to b.
+abbrev pub seg : ℕ → ℕ → List ℕ → List ℕ
+seg a b l = take (b - a) (drop a l)
+
+abbrev pub plen : List ℕ → ℕ
+plen body = get_or body 0 0 * 256 + get_or body 1 0
+
+-- (P, Q, S)
+abbrev pub split : List ℕ → Option (List ℕ × List ℕ × List ℕ)
+split body =
+  cond (leb (2 + plen body + SIG_LEN) (length body))
+    (Some (seg 2 (2 + plen body) body, seg (2 + plen body) (length body - SIG_LEN) body,
+           seg (length body - SIG_LEN) (length body) body))
+    None
+
+abbrev pub ulen : List ℕ → ℕ
+ulen p = get_or p 17 0
+
+abbrev pub hdr_ok : List ℕ → Bool
+hdr_ok p = leb (18 + ulen p) (length p)
+
+abbrev pub url_of : List ℕ → List ℕ
+url_of p = seg 18 (18 + ulen p) p
+
+abbrev pub key_bytes : List ℕ → List ℕ
+key_bytes p = seg (18 + ulen p) (length p) p
+
+abbrev pub keyref : List ℕ → Option KeyRef
+keyref p =
+  cond (eqb (get_or p 0 0) 0)
+    (cond (eqb (length (key_bytes p)) JWK_LEN) (Some (Jwk (key_bytes p))) None)
+    (cond (eqb (get_or p 0 0) 1) (Some (Kid (key_bytes p))) None)
+
+abbrev pub fheader : List ℕ → Option Header
+fheader p = cond (hdr_ok p) (elim (keyref p) [ None ↦ None | Some k ↦ Some (header ML_DSA_65 (seg 1 17 p) (url_of p) k) ]) None
+
+-- The trait's ghost members.
+abbrev pub protected_nonce : List ℕ → ProtectedNonce
+protected_nonce body = elim (split body) [
+    None ↦ Unparseable
+  | Some t ↦ cond (leb 17 (length t.0)) (NonceText (seg 1 17 t.0)) Unparseable ]
+
+abbrev pub nonce_value : List ℕ → Option (List ℕ)
+nonce_value t = cond (eqb (length t) 16) (Some t) None
+
+abbrev pub nonce_text : List ℕ → List ℕ
+nonce_text n = n
+
+abbrev pub decode : List ℕ → Option (Header × List ℕ)
+decode body = elim (split body) [
+    None ↦ None
+  | Some t ↦ elim (fheader t.0) [ None ↦ None | Some h ↦ Some (h, t.1) ] ]
+
+abbrev pub signing_input : List ℕ → List ℕ
+signing_input body = elim (split body) [ None ↦ [] | Some t ↦ jws t.0 t.1 ]
+
+abbrev pub sig : List ℕ → List ℕ
+sig body = elim (split body) [ None ↦ [] | Some t ↦ t.2 ]
+
+-- The fixture's payloads: '{' … is an object (and a newAccount); 'o' ‖ name a newOrder;
+-- 'f' ‖ der a finalize.
+abbrev pub starts : List ℕ → ℕ → Bool
+starts p c = cond (leb 1 (length p)) (eqb (get_or p 0 0) c) false
+
+abbrev pub is_object : List ℕ → Bool
+is_object p = starts p 123
+
+abbrev pub tail_if : ℕ → List ℕ → Option (List ℕ)
+tail_if c p = cond (starts p c) (Some (drop 1 p)) None
