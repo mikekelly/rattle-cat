@@ -114,6 +114,9 @@ class Run:
         self.crossed = {}                 # item -> fixture | checked | unattested | not_crossed
         self.external = {}                # (check, target) -> {"outcome", "observed"?}, run by this launcher
         self.integration_problems = []
+        # Astra final #16: the run's start, taken before anything is launched.
+        self.started_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self.merged = None                # the merged evidence bytes, as validated (command provider)
 
     @property
     def passed_external(self):
@@ -182,15 +185,27 @@ def evidence_facts(config):
     return revisions, pins, {"commit": rattle["commit"], "compiler_sha256": rattle["compiler_sha256"]}
 
 
+def read_port(path):
+    """The port in a driver's ready file, or None while it is absent, partly written or wrong."""
+    try:
+        with open(path, "rb") as f:
+            port = json.loads(f.read(4096))["port"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return port if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536 else None
+
+
 def wait_for(path, proc, timeout):
+    """The ready file's port once it is complete (a driver may still be writing it), else None."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if os.path.exists(path):
-            return True
+        port = read_port(path)
+        if port is not None:
+            return port
         if proc.poll() is not None:
-            return os.path.exists(path)
+            return read_port(path)
         time.sleep(0.1)
-    return False
+    return None
 
 
 # S5: what OpenSSL itself observed. Names as OpenSSL 3.5.5 prints them, mapped to code points.
@@ -323,7 +338,10 @@ def free_port():
     """A loopback port free at this moment, for s_client's -bind."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+        port = s.getsockname()[1]
+    if not 0 < port < 65536:
+        raise OSError("no loopback port")
+    return port
 
 
 def openssl_checks(run, run_dir, which, config):
@@ -349,6 +367,8 @@ def openssl_checks(run, run_dir, which, config):
                 code, out = openssl(run_dir, *cmd, timeout=30)
                 ok, observed = parse_s_client(run_dir, out, name, anchor[1], anchor[2])
                 observed["conn_id"] = f"c{local}"
+                observed["tuple"] = {"client_ip": "127.0.0.1", "client_port": local, "server_ip": "127.0.0.1",
+                                     "server_port": port}
                 result = {"outcome": "pass" if code == 0 and ok else "fail", "observed": observed}
             except (OSError, subprocess.TimeoutExpired):
                 pass
@@ -457,7 +477,7 @@ def merge(run, case, token, fragments, facts, executables):
         run.integration_problems.append(f"fragment_ownership {role} {k}")
     ev["http_deliveries"].sort(key=lambda h: h.get("seq", 0) if isinstance(h, dict) else 0)
     ev["run"] = {"run_id": token[:16], "scenario": case, "provider": "command",
-                 "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                 "started_utc": run.started_utc,
                  "revisions": revisions, "pins": pins, "rattle": rattle,
                  "profile": {"id": "rattle-cat-phase1", "revision": 5, "deviations": sorted(cases.DEVIATIONS)},
                  "fixture": fixture, "executables": executables}
@@ -538,20 +558,17 @@ def _launch(run, case, config, drivers, attested, slice_, keep):
         ca = subprocess.Popen(prefix + [drivers["ca"]] + common, env=env, cwd=run_dir,
                               stdout=subprocess.DEVNULL, stderr=logs[-1])
         procs.append(ca)
-        if not wait_for(os.path.join(run_dir, "ca.ready"), ca, 120):
+        p1 = wait_for(os.path.join(run_dir, "ca.ready"), ca, 120)
+        if p1 is None:
             run.error = "ca driver did not become ready"
         else:
-            with open(os.path.join(run_dir, "ca.ready")) as f:
-                ready = json.load(f)
-            p1 = int(ready["port"])
             openssl_checks(run, run_dir, [("cat.test", p1)], config)
             logs.append(open(os.path.join(run_dir, "enroll.log"), "wb"))
             enroll = subprocess.Popen(prefix + [drivers["enroll"]] + common + ["--ca-port", str(p1)], env=env,
                                       cwd=run_dir, stdout=subprocess.DEVNULL, stderr=logs[-1])
             procs.append(enroll)
-            if case == "success" and wait_for(os.path.join(run_dir, "origin.ready"), enroll, timeout):
-                with open(os.path.join(run_dir, "origin.ready")) as f:
-                    p2 = int(json.load(f)["port"])
+            p2 = wait_for(os.path.join(run_dir, "origin.ready"), enroll, timeout) if case == "success" else None
+            if p2 is not None:
                 openssl_checks(run, run_dir, [("example.test", p2)], config)
             open(os.path.join(run_dir, "external.done"), "w").close()
             rc_enroll = enroll.wait(timeout=timeout)
@@ -578,7 +595,8 @@ def _launch(run, case, config, drivers, attested, slice_, keep):
                 e["attested"] = False
         if run.error is None:
             ev = merge(run, case, token, fragments, facts, executables)
-            evaluate(run, json.dumps(ev).encode())
+            run.merged = json.dumps(ev, indent=1, sort_keys=True).encode()
+            evaluate(run, run.merged)
         else:
             for item in cases.ALL_ITEMS:
                 run.crossed.setdefault(item, "not_crossed")
@@ -626,6 +644,41 @@ def report(runs):
     return "\n".join(lines)
 
 
+ARCHIVE = os.path.join(HERE, "archive")
+
+
+def build_log_complete(path):
+    """The trusted build's log, finished: Bazel's own completion line is in it."""
+    try:
+        with open(path, "rb") as f:
+            text = f.read(1 << 24).decode("utf-8", "replace")
+    except OSError:
+        return False
+    return re.search(r"^INFO: Build completed successfully", text, re.M) is not None
+
+
+def archive(runs, config, report_rows, root=None):
+    """Astra final #16: keep, with each gate result, the validated merged evidence of every case,
+    the manifest the launcher checked and the completed build log, under
+    acceptance/archive/<first case's started_utc>/ (ignored by git). Returns the directory."""
+    stamp = runs[0].started_utc.replace(":", "")
+    out = os.path.join(root or ARCHIVE, stamp)
+    os.makedirs(out, exist_ok=True)
+    for r in runs:
+        if r.merged is not None:
+            name = f"{r.case}.evidence.json" if r.evidence is not None else f"{r.case}.evidence.INVALID.json"
+            with open(os.path.join(out, name), "wb") as f:
+                f.write(r.merged)
+    p = manifest.paths(config)
+    for src, name in ((p["manifest"], "cat-build-manifest.json"),
+                      (os.path.join(p["workspace"], config.get("build_log", "bazel-bin/cat-build.log")), "build.log")):
+        if os.path.isfile(src):
+            shutil.copyfile(src, os.path.join(out, name))
+    with open(os.path.join(out, "report.json"), "w") as f:
+        json.dump(report_rows, f, indent=2)
+    return out
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     ap.add_argument("--provider", choices=["fixture", "command"], default="fixture")
@@ -641,14 +694,21 @@ def main(argv):
         with open(COMMAND_CONFIG, "rb") as f:
             config = json.load(f)
         runs = [run_command(c, config, args.keep) for c in selected]
+        log = os.path.join(manifest.paths(config)["workspace"], config.get("build_log", "bazel-bin/cat-build.log"))
+        if not build_log_complete(log):
+            for r in runs:
+                r.integration_problems.append("build_log_missing_or_incomplete")
+    rows = [{"case": r.case, "provider": r.provider, "started_utc": r.started_utc, "trace_ok": r.trace_ok,
+             "integration_ok": r.integration_ok, "crossed": r.crossed,
+             "external": [[c, t, v["outcome"]] for (c, t), v in sorted(r.external.items())],
+             "failures": (r.trace.failures if r.trace else []) + ([r.error] if r.error else []),
+             "integration_problems": r.integration_problems} for r in runs]
+    if args.provider == "command":
+        print(f"archived in {archive(runs, config, rows)}")
     print(report(runs))
     if args.report:
         with open(args.report, "w") as f:
-            json.dump([{"case": r.case, "provider": r.provider, "trace_ok": r.trace_ok,
-                        "integration_ok": r.integration_ok, "crossed": r.crossed,
-                        "external": [[c, t, v["outcome"]] for (c, t), v in sorted(r.external.items())],
-                        "failures": (r.trace.failures if r.trace else []) + ([r.error] if r.error else []),
-                        "integration_problems": r.integration_problems} for r in runs], f, indent=2)
+            json.dump(rows, f, indent=2)
     if any(r.error and r.error.startswith("not built") for r in runs):
         return 3
     if not all(r.trace_ok for r in runs):

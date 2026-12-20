@@ -313,6 +313,7 @@
      "server_role",
      "observer",
      "source",
+     "tuple",
      "sni",
      "version",
      "cipher_suite",
@@ -343,6 +344,34 @@
        "handshake",
        "fixture"
       ]
+     },
+     "tuple": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "client_ip",
+       "client_port",
+       "server_ip",
+       "server_port"
+      ],
+      "properties": {
+       "client_ip": {
+        "const": "127.0.0.1"
+       },
+       "client_port": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535
+       },
+       "server_ip": {
+        "const": "127.0.0.1"
+       },
+       "server_port": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535
+       }
+      }
      },
      "sni": {
       "enum": [
@@ -415,6 +444,7 @@
      "server_role",
      "observer",
      "source",
+     "tuple",
      "decided_by",
      "category",
      "alert",
@@ -442,6 +472,34 @@
        "handshake",
        "fixture"
       ]
+     },
+     "tuple": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "client_ip",
+       "client_port",
+       "server_ip",
+       "server_port"
+      ],
+      "properties": {
+       "client_ip": {
+        "const": "127.0.0.1"
+       },
+       "client_port": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535
+       },
+       "server_ip": {
+        "const": "127.0.0.1"
+       },
+       "server_port": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535
+       }
+      }
      },
      "decided_by": {
       "enum": [
@@ -522,6 +580,8 @@
      "server_role",
      "observer",
      "source",
+     "tuple",
+     "ending",
      "close_notify_sent",
      "close_notify_received",
      "after_handshake"
@@ -547,6 +607,43 @@
       "enum": [
        "handshake",
        "fixture"
+      ]
+     },
+     "tuple": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "client_ip",
+       "client_port",
+       "server_ip",
+       "server_port"
+      ],
+      "properties": {
+       "client_ip": {
+        "const": "127.0.0.1"
+       },
+       "client_port": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535
+       },
+       "server_ip": {
+        "const": "127.0.0.1"
+       },
+       "server_port": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535
+       }
+      }
+     },
+     "ending": {
+      "enum": [
+       "orderly",
+       "truncated",
+       "timeout",
+       "broken_adapter",
+       "injected_loss"
       ]
      },
      "close_notify_sent": {
@@ -1184,6 +1281,10 @@
        "dropped"
       ]
      },
+     "body_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+     },
      "injection": {
       "enum": [
        "before_authenticate",
@@ -1539,7 +1640,9 @@
         "C-AEAD-AESGCM",
         "C-PRF-HMAC-SHA384",
         "C-CR-SHA2",
-        "C-TLS13-HANDSHAKE"
+        "C-TLS13-HANDSHAKE",
+        "R-TLS-HIST",
+        "R-APP"
        ]
       },
       "uniqueItems": true
@@ -1565,7 +1668,7 @@
      },
      "review": {
       "enum": [
-       "astra-w0-r1-r2-theorem-rev3"
+       "astra-final-2026-12-20"
       ]
      }
     }
@@ -1656,6 +1759,34 @@
        "conn_id": {
         "type": "string",
         "pattern": "^c[0-9]{1,5}$"
+       },
+       "tuple": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "client_ip",
+         "client_port",
+         "server_ip",
+         "server_port"
+        ],
+        "properties": {
+         "client_ip": {
+          "const": "127.0.0.1"
+         },
+         "client_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+         },
+         "server_ip": {
+          "const": "127.0.0.1"
+         },
+         "server_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+         }
+        }
        },
        "chain": {
         "type": "array",

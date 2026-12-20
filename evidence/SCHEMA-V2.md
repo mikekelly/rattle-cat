@@ -76,9 +76,13 @@ evidence can satisfy an acceptance case.
    C-EUF-CMA-MLDSA87, C-IND-CCA-MLKEM768, C-AEAD-AESGCM, C-PRF-HMAC-SHA384, C-CR-SHA2 and
    C-TLS13-HANDSHAKE (names proposed here; the ledger has no identifiers for them).
    Implications (I-1–I-9, I-R, I-D, I-L) are claim ids only, never hypotheses (Astra F-R2 S2).
-   *As built, additive (CR-8 condition):* `claims[].review` names what reviewed a claim (closed
-   enum, today exactly `astra-w0-r1-r2-theorem-rev3`); it is required when the status is
-   `reviewed` and forbidden otherwise.
+   *As built, additive (CR-8 condition; CR-9):* `claims[].review` names what reviewed a claim
+   (closed enum, exactly `astra-final-2026-12-20`, which replaced `astra-w0-r1-r2-theorem-rev3`);
+   it is required when the status is `reviewed` and forbidden otherwise. The hypothesis registry
+   adds `R-TLS-HIST` and `R-APP`, the implementation refinements THEOREM.md's ledger names
+   (CR-9). Every claim in command evidence, not only the required ones, must equal its row of
+   `acceptance/claims-matrix.json` (README "Claims emitted in integration evidence", `7fda008`):
+   same ids, status, review and hypothesis set; extra, missing or stronger claims are refused.
    **Scenario-specific requirements:** `success` needs T5 with I-1–I-9 and I-R; `deny` needs
    T5-deny with I-D, I-5 and I-8; `lost_reply` needs T5-lost with I-L, I-4, I-5, I-6 and I-8.
    The theorem's claim is `proved_given`, `reviewed` or `tested_only` (never `proved`: it has
@@ -99,7 +103,23 @@ evidence can satisfy an acceptance case.
    connection are kept and attributed to the check: its client is external OpenSSL, it has no
    client-side record, and the two-sided `close_notify` comparison applies only where both ends
    are Rattle drivers. A connection without a Rattle client that no `s_client` check names is
-   refused, as is a Rattle client record on a named one. The cases compare the
+   refused, as is a Rattle client record on a named one.
+   *As built, CR-9 (Astra final #11, #12):* every connection record carries a required `tuple`
+   (`client_ip`/`server_ip` exactly `127.0.0.1`, `client_port`/`server_port` 1–65535; no port 0;
+   a driver that cannot read its socket's ports writes no record), the same on both observers'
+   records, with `conn_id` = `c` + client port. External connections are correlated by server role
+   plus tuple, as a bijection: every successful `s_client` check names its tuple and has that
+   connection's server handshake and terminal record, and every client-less connection is named by
+   exactly one check. Closure records carry a required `ending`, in PROFILE revision 6's D-T9
+   terms: `orderly` (this side's close_notify was sent), `injected_loss` (D-T9 (a): the server
+   observer of a connection whose response was dropped under `response_delivery`), `timeout` and
+   `broken_adapter` (D-T9 (b)), and `truncated` (the peer ended without close_notify; none
+   received). Every normal exchange closes `orderly` on both sides; the only exception is a
+   response dropped under `response_delivery` (the lost finalize), whose server closure is
+   `injected_loss` and whose client closure is `orderly`. A `truncated`, `timeout` or
+   `broken_adapter` closure anywhere fails the run. `http_responses[].body_sha256` (optional) is the
+   SHA-256 of the body the server produced; the origin's `/health` response must carry the
+   health body's. The dropped finalize's own `injection` must be `response_delivery`. The cases compare the
    chain and anchor fingerprints with the credentials and fingerprint observations.
 6. **Fragment ownership (B5).** Before merging, the launcher checks each record's owner: `ca`
    reports the CA's server-side connection records and responses, the credentials, `acme`
@@ -117,7 +137,12 @@ evidence can satisfy an acceptance case.
    manifest, any mismatch, and a missing `RATTLE_SLICE` all refuse before a child process
    starts. There is no unattested trial mode in phase 1. The drivers are `//app/ca:ca` and
    `//app/enroll:enroll`; the gate runs under slice 16-23.
-9. **Frozen wording.** WORKSTREAMS.md's phase-1 exit gate ("It validates against schema v1")
+9. **Archive (CR-9, Astra final #16).** `run.started_utc` is taken when the run starts, before
+   any check or launch. Each `--provider command` invocation archives, under
+   `acceptance/archive/<started_utc>/` (ignored by git), every case's validated merged evidence,
+   the manifest the launcher checked, the trusted build's log and the report; a build log without
+   Bazel's completion line is `build_log_missing_or_incomplete`, so the gate cannot pass.
+10. **Frozen wording.** WORKSTREAMS.md's phase-1 exit gate ("It validates against schema v1")
    and INTERFACES.md's I5 references to schema v1 read "schema v2".
 
 Lost-reply recovery (B6) is now checked as "the polled order and the downloaded certificate

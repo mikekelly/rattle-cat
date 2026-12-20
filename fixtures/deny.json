@@ -292,153 +292,272 @@
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40001",
+   "ending": "orderly",
    "observer": "client",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40001,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40001",
+   "ending": "orderly",
    "observer": "server",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40001,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40002",
+   "ending": "orderly",
    "observer": "client",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40002,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40002",
+   "ending": "orderly",
    "observer": "server",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40002,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40003",
+   "ending": "orderly",
    "observer": "client",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40003,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40003",
+   "ending": "orderly",
    "observer": "server",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40003,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40004",
+   "ending": "orderly",
    "observer": "client",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40004,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40004",
+   "ending": "orderly",
    "observer": "server",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40004,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40005",
+   "ending": "orderly",
    "observer": "client",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40005,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40005",
+   "ending": "orderly",
    "observer": "server",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40005,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40006",
+   "ending": "orderly",
    "observer": "client",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40006,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40006",
+   "ending": "orderly",
    "observer": "server",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40006,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40007",
+   "ending": "orderly",
    "observer": "client",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40007,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40007",
+   "ending": "orderly",
    "observer": "server",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40007,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40008",
+   "ending": "orderly",
    "observer": "client",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40008,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": true,
    "close_notify_sent": true,
    "conn_id": "c40008",
+   "ending": "orderly",
    "observer": "server",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40008,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   },
   {
    "after_handshake": true,
    "close_notify_received": false,
    "close_notify_sent": true,
    "conn_id": "c41001",
+   "ending": "orderly",
    "observer": "server",
    "server_role": "ca",
-   "source": "fixture"
+   "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 41001,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   }
   }
  ],
  "credentials": [
@@ -512,6 +631,12 @@
     "conn_id": "c41001",
     "cv_scheme": "0x0905",
     "group": "0x11ec",
+    "tuple": {
+     "client_ip": "127.0.0.1",
+     "client_port": 41001,
+     "server_ip": "127.0.0.1",
+     "server_port": 41000
+    },
     "verified_name": "cat.test",
     "version": "0x0304"
    },
@@ -538,6 +663,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40001,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -551,6 +682,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40001,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -569,6 +706,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40002,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -582,6 +725,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40002,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -600,6 +749,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40003,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -613,6 +768,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40003,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -631,6 +792,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40004,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -644,6 +811,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40004,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -662,6 +835,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40005,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -675,6 +854,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40005,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -693,6 +878,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40006,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -706,6 +897,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40006,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -724,6 +921,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40007,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -737,6 +940,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40007,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -755,6 +964,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40008,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -768,6 +983,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 40008,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   },
   {
@@ -781,6 +1002,12 @@
    "server_role": "ca",
    "sni": "cat.test",
    "source": "fixture",
+   "tuple": {
+    "client_ip": "127.0.0.1",
+    "client_port": 41001,
+    "server_ip": "127.0.0.1",
+    "server_port": 41000
+   },
    "version": "0x0304"
   }
  ],

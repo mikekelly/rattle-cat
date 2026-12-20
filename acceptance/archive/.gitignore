@@ -1,0 +1,3 @@
+# Gate archives (run.py --provider command): evidence, manifest and build log per run.
+*
+!.gitignore

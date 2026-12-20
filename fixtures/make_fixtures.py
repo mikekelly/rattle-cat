@@ -68,18 +68,29 @@ def conn_id(n):
     return f"c{40000 + n}"
 
 
+SERVER_PORT = {"ca": 41000, "origin": 42000}
+
+
+def tuple_of(cid, role):
+    """The connection's addresses and ports: the client's port is the connection's name."""
+    return {"client_ip": "127.0.0.1", "client_port": int(cid[1:]), "server_ip": "127.0.0.1",
+            "server_port": SERVER_PORT[role]}
+
+
 def connection(cid, role):
     """Both observers' records of one completed connection closed in order: handshake facts and closure."""
     name = "cat.test" if role == "ca" else "example.test"
     leaf = fp("bootstrap leaf der") if role == "ca" else fp("enrolled leaf der")
     hs, cl = [], []
     for observer in ("client", "server"):
-        h = {"conn_id": cid, "server_role": role, "observer": observer, "source": "fixture", "sni": name, **PROFILE}
+        h = {"conn_id": cid, "server_role": role, "observer": observer, "source": "fixture",
+             "tuple": tuple_of(cid, role), "sni": name, **PROFILE}
         if observer == "client":
             h["peer"] = {"expected": name, "leaf_sha256": leaf, "anchor_spki_sha256": fp("root spki")}
         hs.append(h)
         cl.append({"conn_id": cid, "server_role": role, "observer": observer, "source": "fixture",
-                   "close_notify_sent": True, "close_notify_received": True, "after_handshake": True})
+                   "tuple": tuple_of(cid, role), "ending": "orderly", "close_notify_sent": True,
+                   "close_notify_received": True, "after_handshake": True})
     return hs, cl
 
 
@@ -169,9 +180,14 @@ def exchanges(ev, rows, problems=None, dropped=()):
         delivery = dict(common, outcome="received", status=status)
         if i in problems:
             response["problem"] = delivery["problem"] = problems[i]
+        if role == "origin":
+            response["body_sha256"] = HEALTH_BODY_SHA256        # what the origin produced
         if i in dropped:
             response.update(disposition="dropped", injection="response_delivery")
             delivery = dict(common, outcome="no_response")
+            # The CA closed the connection unwritten (injected loss, D-T9 (a)); the client's closure
+            # is orderly.
+            ev["closures"][-1]["ending"] = "injected_loss"
         ev["http_responses"].append(response)
         ev["http_deliveries"].append(delivery)
 
@@ -206,7 +222,8 @@ EXTERNAL_CONN = {"cat.test": "c41001", "example.test": "c41002"}
 
 def external_connections(ev, targets):
     """The server driver's records of the launcher's own s_client connections (S5): server side
-    only, since the client is OpenSSL; the server sent close_notify and here received none."""
+    only, since the client is OpenSSL; the server sent close_notify (an orderly closure, PROFILE
+    D-T9) and here received none."""
     for t in targets:
         if t not in EXTERNAL_CONN:
             continue
@@ -231,7 +248,8 @@ def external(targets):
         else:
             leaf = "bootstrap leaf der" if t == "cat.test" else "enrolled leaf der"
             observed = dict(negotiated, verified_name=t, anchor_der_sha256=fp("root der"),
-                            anchor_spki_sha256=fp("root spki"), conn_id=EXTERNAL_CONN[t], chain=chain(leaf))
+                            anchor_spki_sha256=fp("root spki"), conn_id=EXTERNAL_CONN[t],
+                            tuple=tuple_of(EXTERNAL_CONN[t], "ca" if t == "cat.test" else "origin"), chain=chain(leaf))
             out.append({"implementation": "openssl-3.5.5", "check": "s_client", "target": t, "outcome": "pass",
                         "observed": observed})
     return out

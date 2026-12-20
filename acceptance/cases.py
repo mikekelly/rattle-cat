@@ -16,6 +16,8 @@ Schema v1 evidence is not evaluated (evidence/SCHEMA-V2.md).
 """
 
 import hashlib
+import json
+import os
 
 # rattle-http docs/THEOREM.md, "Boundaries and scenario coverage".
 BOUNDARIES = {
@@ -70,7 +72,11 @@ REQUIRED_CLAIMS = {
     "lost_reply": {"T5-lost", "I-L", "I-4", "I-5", "I-6", "I-8"},
 }
 # The reviews a `reviewed` claim may name (schema v2 `claims[].review`).
-REVIEWS = {"astra-w0-r1-r2-theorem-rev3"}
+REVIEWS = {"astra-final-2026-12-20"}
+# Every claim command evidence may carry, exactly (acceptance/claims-matrix.json, README
+# "Claims emitted in integration evidence"; Astra final #13).
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "claims-matrix.json"), "rb") as _f:
+    CLAIMS_MATRIX = {c["id"]: c for c in json.loads(_f.read())["claims"]}
 # T5's premises (T5-deny and T5-lost "assume the same").
 THEOREM_PREMISES = {"A-ENT", "A-CLK", "A-RES", "A-KEY", "A-BOOT", "A-RUN", "H-WRAP-VERIFY", "H-WRAP-SIGN",
                     "H-WRAP-KEYGEN", "H-TAKEONCE", "H-MLDSA-VERIFY", "H-MLDSA-SIGN", "H-MLDSA-KEYGEN", "H-MLKEM"}
@@ -189,25 +195,40 @@ def _ref(kind, rid):
 # Connections (W0-D2-1 item 3): handshake facts for successes only; failures and closures apart.
 
 
+def _tuple_key(role, t):
+    """A connection's identity: its server role and its full tuple (Astra final #12)."""
+    return (role, t["client_ip"], t["client_port"], t["server_ip"], t["server_port"])
+
+
 def _external_connections(ev, f):
-    """The connections whose client is the launcher's own `openssl s_client` (S5): each s_client
-    check names its connection by its client port, as the drivers do (conn_id), and its
-    target's server. Only an s_client check may name one, and each at most once."""
+    """The launcher's own `openssl s_client` connections (S5), keyed by server role and tuple: each
+    s_client check records the tuple it bound (-bind) and dialled, and names the connection as the
+    drivers do (conn_id = "c" + client port). Only an s_client check may name a connection, each
+    at most once, and a successful check must name one (fail closed on missing identity)."""
     external = {}
     for x in ev["external_checks"]:
-        cid = (x.get("observed") or {}).get("conn_id")
-        if cid is None:
+        o = x.get("observed") or {}
+        named = "conn_id" in o or "tuple" in o
+        f.require(not named or x["check"] == "s_client", "external_connection_misnamed", x["check"])
+        if x["check"] != "s_client":
             continue
-        f.require(x["check"] == "s_client" and cid not in external, "external_connection_misnamed", cid)
-        if x["check"] == "s_client":
-            external[cid] = "ca" if x["target"] == "cat.test" else "origin"
+        cid, t = o.get("conn_id"), o.get("tuple")
+        if x["outcome"] == "pass":
+            f.require(cid is not None and t is not None, "external_check_without_connection_identity", x["target"])
+        if t is None:
+            continue
+        key = _tuple_key("ca" if x["target"] == "cat.test" else "origin", t)
+        f.require(cid == f"c{t['client_port']}" and key not in external, "external_connection_misnamed", x["target"])
+        external[key] = x
     return external
 
 
 def _connections(ev, f):
     source = "fixture" if ev["run"]["provider"] == "fixture" else "handshake"
     external = _external_connections(ev, f)
-    hs, terminal, roles, observers = {}, {}, {}, {}
+    dropped = {r["conn_id"] for r in ev["http_responses"]
+               if r["disposition"] == "dropped" and r.get("injection") == "response_delivery"}
+    hs, terminal, roles, observers, tuples = {}, {}, {}, {}, {}
     for kind in ("handshakes", "failures", "closures"):
         for c in ev[kind]:
             key = (c["conn_id"], c["observer"])
@@ -215,20 +236,32 @@ def _connections(ev, f):
             f.require(c["source"] == source, "connection_source_not_handshake", c["conn_id"])
             f.require(roles.setdefault(c["conn_id"], c["server_role"]) == c["server_role"],
                       "connection_server_role_disagrees", c["conn_id"])
+            # One connection, one tuple, named by its client port, on every record of both observers.
+            f.require(tuples.setdefault(c["conn_id"], c["tuple"]) == c["tuple"]
+                      and c["conn_id"] == f"c{c['tuple']['client_port']}", "connection_tuple_disagrees", c["conn_id"])
             if kind == "handshakes":
                 f.require(key not in hs, "duplicate_connection_record", c["conn_id"])
                 hs[key] = c
             else:
                 f.require(key not in terminal, "connection_terminal_records_wrong", c["conn_id"])
                 terminal[key] = dict(c, kind=kind)
-    # B5: a connection with no Rattle client is the launcher's own external check, to that check's
-    # target, observed by the server driver only; any other client-less connection is unexplained.
+    # B5, Astra final #12: a bijection between the launcher's s_client connections and the
+    # client-less connections. A connection with no Rattle client must be one an s_client check
+    # names (same server role and tuple), seen by the server only; a successful check must have
+    # its connection's server handshake and terminal record.
+    ext_conns = set()
     for cid, seen in observers.items():
-        if cid in external:
-            f.require(seen == {"server"} and roles[cid] == external[cid],
-                      "external_connection_has_a_rattle_client_or_wrong_server", cid)
+        key = _tuple_key(roles[cid], tuples[cid])
+        if key in external:
+            ext_conns.add(cid)
+            f.require(seen == {"server"}, "external_connection_has_a_rattle_client_or_wrong_server", cid)
         else:
             f.require("client" in seen, "connection_without_a_known_client", cid)
+    found = {_tuple_key(roles[cid], tuples[cid]) for cid in ext_conns
+             if (cid, "server") in hs and (cid, "server") in terminal}
+    for key, x in external.items():
+        if x["outcome"] == "pass":
+            f.require(key in found, "external_check_without_server_records", x["target"])
     for key in set(hs) | set(terminal):
         t = terminal.get(key)
         f.require(t is not None and t["after_handshake"] == (key in hs), "handshake_and_terminal_disagree",
@@ -262,12 +295,23 @@ def _connections(ev, f):
                 f.require(other["decided_by"] == t["decided_by"], "failure_deciding_endpoint_disagrees", cid)
                 if decided_here:
                     f.require(other["alert"] in {t["alert"], "no_alert_sent"}, "failure_alert_disagrees", cid)
-        elif cid not in external:
-            # Both ends are Rattle drivers: what one received, the other sent. An external
-            # OpenSSL client keeps no record, so its side is not compared.
-            f.require(not t["close_notify_received"] or (other is not None and other["kind"] == "closures"
-                                                         and other["close_notify_sent"]),
-                      "close_notify_received_but_not_sent", cid)
+        else:
+            # Astra final #11, PROFILE rev 6 D-T9: the ending agrees with the close_notify flags
+            # (orderly: ours was sent; truncated: the peer ended without one); injected loss only
+            # where the server dropped this connection's response under response_delivery; a
+            # truncated, timed-out or broken-adapter connection fails the run, wherever it is.
+            e = t["ending"]
+            f.require((e != "orderly" or t["close_notify_sent"]) and (e != "truncated" or not t["close_notify_received"]),
+                      "closure_ending_disagrees_with_flags", cid)
+            f.require(e not in ("truncated", "timeout", "broken_adapter"), "connection_ended_abnormally", f"{cid} {e}")
+            f.require(e != "injected_loss" or (obs == "server" and cid in dropped),
+                      "injected_loss_without_a_dropped_response", cid)
+            if cid not in ext_conns:
+                # Both ends are Rattle drivers: what one received, the other sent. An external
+                # OpenSSL client keeps no record, so its side is not compared.
+                f.require(not t["close_notify_received"] or (other is not None and other["kind"] == "closures"
+                                                             and other["close_notify_sent"]),
+                          "close_notify_received_but_not_sent", cid)
     clients = {cid: c for (cid, obs), c in hs.items() if obs == "client"}
     return clients, hs, terminal
 
@@ -323,7 +367,8 @@ def _exchanges(ev, f, clients, hs, terminal):
              "post_as_get": d.get("post_as_get"),
              "status": r["status"] if r is not None else d.get("status"),
              "problem": r.get("problem") if r is not None else d.get("problem"),
-             "delivered": received and r is not None and r["disposition"] == "sent"}
+             "delivered": received and r is not None and r["disposition"] == "sent",
+             "injection": r.get("injection") if r is not None else None}
         exchanges.append(x)
         methods, route, pag, kind = OPERATIONS[x["operation"]]
         f.require(x["method"] in methods and x["route"] == route
@@ -334,8 +379,16 @@ def _exchanges(ev, f, clients, hs, terminal):
         c, s = clients.get(x["conn_id"]), hs.get((x["conn_id"], "server"))
         f.require(x["server_role"] == want and c is not None and c["server_role"] == want and s is not None,
                   "http_exchange_not_on_authenticated_connection", f"seq {x['seq']}")
-        f.require(all((terminal.get((x["conn_id"], o)) or {}).get("kind") == "closures" for o in ("client", "server")),
-                  "exchange_connection_not_closed_in_order", f"seq {x['seq']}")
+        # Astra final #11: every normal exchange closes in order on both sides; the one exception
+        # is a response the CA dropped under response_delivery: its own closure is the injected
+        # loss (D-T9 (a)), and the client's closure is orderly.
+        ends = {o: (terminal.get((x["conn_id"], o)) or {}) for o in ("client", "server")}
+        ends = {o: t.get("ending") if t.get("kind") == "closures" else None for o, t in ends.items()}
+        if x["injection"] == "response_delivery":
+            ok = ends["server"] == "injected_loss" and ends["client"] == "orderly"
+        else:
+            ok = ends["server"] == ends["client"] == "orderly"
+        f.require(ok, "exchange_connection_not_closed_in_order", f"seq {x['seq']}")
     return exchanges
 
 
@@ -462,6 +515,18 @@ def _claims(ev, case, f):
     f.require(need <= set(ids), "required_claim_missing", str(sorted(need - set(ids))))
     f.require(any(c["id"] == THEOREM[case] for c in ev["claims"]), "no_claim_for_theorem", THEOREM[case])
     fixture = ev["run"]["provider"] == "fixture"
+    if not fixture:
+        # Every emitted claim, not only the required ones, equals its matrix row: no extra, missing
+        # or stronger claim, same hypotheses (as a set) and review.
+        emitted = {c["id"]: c for c in ev["claims"]}
+        f.require(set(emitted) <= set(CLAIMS_MATRIX), "claim_not_in_matrix", str(sorted(set(emitted) - set(CLAIMS_MATRIX))))
+        f.require(set(CLAIMS_MATRIX) <= set(emitted), "claim_missing_from_matrix", str(sorted(set(CLAIMS_MATRIX) - set(emitted))))
+        for cid, c in emitted.items():
+            m = CLAIMS_MATRIX.get(cid)
+            if m is not None:
+                f.require(c["status"] == m["status"] and c.get("review") == m.get("review")
+                          and set(c.get("hypotheses", [])) == set(m.get("hypotheses", [])),
+                          "claim_differs_from_matrix", cid)
     for c in ev["claims"]:
         # A reviewed claim names its review, and only a reviewed claim names one (CR-8 condition).
         f.require((c["status"] == "reviewed") == ("review" in c), "claim_review_missing_or_misplaced", c["id"])
@@ -628,6 +693,11 @@ def check_success(ev):
         f.require(health[0]["conn_id"] == h["conn_id"] and c is not None and c["server_role"] == "origin"
                   and (c.get("peer") or {}).get("leaf_sha256") == obs.get("health_client_validated", {}).get("der_sha256"),
                   "health_connection_not_authenticated_by_the_issued_leaf")
+    # Astra final #13: the origin's response is what it produced for the request it dispatched.
+    origin = [r for r in ev["http_responses"] if r["server_role"] == "origin"]
+    f.require(len(origin) == 1 and origin[0].get("body_sha256") == HEALTH_BODY_SHA256
+              and origin[0]["operation"] == "health" and origin[0]["method"] == "GET" and origin[0]["status"] == 200,
+              "origin_response_not_the_health_body")
     # B5: enroll reports both sides of the origin connection (run.py checks who reported them).
     f.require(bool(health) and any(r["conn_id"] == health[0]["conn_id"] and r["server_role"] == "origin"
                                    for r in ev["http_responses"])
@@ -686,6 +756,9 @@ def check_lost_reply(ev):
     f.require(len(fin) == 1 and not fin[0].get("post_as_get", False) and fin[0]["status"] == 200
               and fin[0]["problem"] is None, "lost_finalize_not_a_successful_plain_post")
     f.require(len(fin) == 1 and fin[0]["resource"] == _of(issued, "order"), "lost_finalize_not_of_the_finalized_order")
+    # Astra final #13: the lost finalize's own injection is response_delivery; another entry in
+    # acme.injections cannot stand in for it.
+    f.require(len(fin) == 1 and fin[0]["injection"] == "response_delivery", "lost_finalize_not_dropped_by_response_delivery")
     creating = [x for x in ex if x["operation"] == "new_order" and x["resource"] == _of(issued, "order")]
     f.require(len(creating) == 1 and creating[0]["method"] == "POST" and creating[0]["status"] == 201
               and creating[0]["delivered"] and bool(fin) and creating[0]["seq"] < fin[0]["seq"],

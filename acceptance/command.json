@@ -20,5 +20,6 @@
   "external_checks": true,
   "timeout_s": 600,
   "module_bazel": "rattle-cat/MODULE.bazel",
-  "manifest": "bazel-bin/cat-build-manifest.json"
+  "manifest": "bazel-bin/cat-build-manifest.json",
+  "build_log": "bazel-bin/cat-build.log"
 }

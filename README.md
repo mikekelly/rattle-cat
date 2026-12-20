@@ -129,7 +129,7 @@ the named implementation refinements of THEOREM.md's ledger (CR-9) that the pape
 |---|---|---|---|
 | Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. `required items crossed by checked code: 0/30`, `0/21` and `0/24`. Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
 | Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Harness self-tests | `python3 -I tests/test_harness.py` | 155 tests OK (about 20 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v2 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 156 tests OK (about 20 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v2 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
 | Validate evidence | `python3 -I evidence/validate.py [--v1 \| --v2] FILE.json` | `valid (schema v2)`, or the first problem. Rejected values are never echoed. `--v2` (the launcher's path) refuses v1 evidence and `--v1` refuses v2. | — |
 | The mixed-chain recipe (S5) | `python3 -I acceptance/mixed_chain.py [--keep DIR]` | `mixed chain: pass`: OpenSSL 3.5.5 builds and verifies a chain of the profile's shape, and refuses another root and the wrong name | A-LAUNCH (OpenSSL is trusted test code) |
 | Trusted build of the drivers, then their build manifest | `../rattle-http/tools/slice-lock 16-23 -- sh -c 'bazel build //app/ca:ca //app/enroll:enroll > bazel-bin/cat-build.log 2>&1 && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
@@ -172,8 +172,9 @@ They correlate events rather than test for their existence.
   the decider's alert or none. A `close_notify` received was sent, where both ends are Rattle
   drivers. Every record carries the connection's `tuple` (loopback addresses and ports, never
   port 0), the same on both sides, and `conn_id` is `c` + its client port. A closure's `ending`
-  agrees with its flags (`orderly`: close_notify sent and received; `truncated`, `timeout`: none
-  received; `injected_loss`: only the server's, on a dropped response).
+  agrees with its flags, in PROFILE rev 6's D-T9 terms (`orderly`: this side's close_notify sent;
+  `truncated`: the peer ended without one; `injected_loss`: only the server's, on a dropped
+  response); a `truncated`, `timeout` or `broken_adapter` closure anywhere fails the run.
 - **External connections** (Astra final #12). A bijection, by server role and tuple: every
   successful `s_client` check names its connection (`observed.conn_id` and `observed.tuple`,
   OpenSSL's client port bound by the launcher and the port it dialled) and that connection has
@@ -187,7 +188,7 @@ They correlate events rather than test for their existence.
   operation fixes the method, route, POST-as-GET and resource kind. Every exchange is on its
   own authenticated connection to the right server, closed `orderly` on both sides; the only
   exception is a response dropped under `response_delivery` (the lost finalize): the CA's
-  closure is `injected_loss`, the client's `orderly` or `truncated`.
+  closure is `injected_loss`, the client's `orderly`.
 - **Resources** (B6). Transition ids are of their resource (`a`, `o`, `z`, `h`, `r`); every
   order with a history has a record and vice versa; each order record names its account,
   authz, challenge, and once committed its reservation and certificate (`k`), none shared; every

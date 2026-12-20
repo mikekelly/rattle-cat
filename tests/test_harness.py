@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from unittest import mock
 
@@ -131,6 +132,9 @@ def lose(ev, seq):
             d.pop("status", None)
             d.pop("problem", None)
             r.update(disposition="dropped", injection="response_delivery")
+            for c in ev["closures"]:
+                if c["conn_id"] == d["conn_id"] and c["observer"] == "server":
+                    c["ending"] = "injected_loss"
             inj = {"point": "response_delivery", "operation": r["operation"]}
             if r["server_role"] == "ca" and inj not in ev["acme"]["injections"]:
                 ev["acme"]["injections"].append(inj)
@@ -188,15 +192,7 @@ class Fixtures(unittest.TestCase):
             self.assertEqual(load(case), json.loads(json.dumps(make())), case)
 
     def test_evidence_claiming_another_provider_fails(self):
-        ev = load("deny")
-        ev["run"]["provider"] = "command"
-        for c in ev["claims"]:
-            c["status"] = "tested_only"
-        ev["claims"][0]["hypotheses"] = sorted(cases.THEOREM_PREMISES)
-        for k in ("handshakes", "closures"):
-            for c in ev[k]:
-                c["source"] = "handshake"
-        r = evaluate("deny", ev)
+        r = evaluate("deny", commandize(load("deny")))
         self.assertEqual(r.trace.failures, ["evidence_provider_is_not_the_runs"])
 
 
@@ -299,7 +295,7 @@ class Schema(unittest.TestCase):
             with self.subTest(alert=bad):
                 ev = load("deny")
                 ev["failures"] = [{"conn_id": "c49999", "server_role": "ca", "observer": "client", "source": "fixture",
-                                   "decided_by": "client", "category": "certificate", "alert": bad,
+                                   "tuple": make_fixtures.tuple_of("c49999", "ca"), "decided_by": "client", "category": "certificate", "alert": bad,
                                    "after_handshake": False}]
                 self.invalid(ev, "allowed values")
 
@@ -309,13 +305,15 @@ class Schema(unittest.TestCase):
         self.invalid(ev, "unexpected key")
         ev = load("deny")
         ev["failures"] = [{"conn_id": "c49999", "server_role": "ca", "observer": "client", "source": "fixture",
+                           "tuple": make_fixtures.tuple_of("c49999", "ca"),
                            "decided_by": "client", "category": "certificate", "alert": "unknown_ca",
                            "after_handshake": False, "cipher_suite": "0x1302"}]
         self.invalid(ev, "unexpected key")
 
     def test_hypothesis_registry_and_claim_ids(self):
         ev = load("success")
-        ev["claims"][0]["hypotheses"] = ["H-WRAP-SIGN", "H-TAKEONCE", "A-TRANS-PROGRESS", "C-EUF-CMA-MLDSA87"]
+        ev["claims"][0]["hypotheses"] = ["H-WRAP-SIGN", "H-TAKEONCE", "A-TRANS-PROGRESS", "C-EUF-CMA-MLDSA87",
+                                         "R-TLS-HIST", "R-APP"]
         validate.validate_bytes(json.dumps(ev).encode(), version=2)
         # Implications are claim ids, never hypotheses (Astra F-R2 S2): I-R, I-8 and I-9 included.
         for bad in (["H-WRAP-ANY"], ["A-NONE"], ["I-1"], ["I-R"], ["I-8"], ["I-9"], ["T5"]):
@@ -450,6 +448,7 @@ class CaseChecks(unittest.TestCase):
         ev["closures"] = [c for c in ev["closures"] if c["conn_id"] != cid]
         for obs in ("client", "server"):
             ev["failures"].append({"conn_id": cid, "server_role": "origin", "observer": obs, "source": "fixture",
+                                   "tuple": make_fixtures.tuple_of(cid, "origin"),
                                    "decided_by": "client", "category": "certificate" if obs == "client" else "peer_alert",
                                    "alert": "bad_certificate", "after_handshake": False})
         ev["failures"][0]["validation_error"] = "wrong_name"
@@ -554,10 +553,7 @@ FAKE_DRIVER = textwrap.dedent('''\
     for k in ("handshakes", "failures", "closures"):
         for c in ev[k]:
             c["source"] = "handshake"
-    for c in ev["claims"]:
-        c["status"] = "tested_only"
-        if c["id"].startswith("T5"):
-            c["hypotheses"] = PREMISES
+    ev["claims"] = json.load(open(MATRIX))["claims"]
     used = {h["conn_id"] for h in ev["http_deliveries"]}       # no launcher s_client reaches a stand-in
     for k in ("handshakes", "failures", "closures"):
         ev[k] = [c for c in ev[k] if c["conn_id"] in used]
@@ -590,7 +586,7 @@ FAKE_DRIVER = textwrap.dedent('''\
 def driver_text(role, script=None, token_override="", exit_code=0, extra="pass"):
     return ((script or FAKE_DRIVER).replace("ROLE", repr(role)).replace("FIXTURES", repr(os.path.join(ROOT, "fixtures")))
             .replace("TOKEN_OVERRIDE", repr(token_override)).replace("EXIT", str(exit_code))
-            .replace("PREMISES", repr(PREMISES)).replace("EXTRA", extra))
+            .replace("MATRIX", repr(os.path.join(ROOT, "acceptance", "claims-matrix.json"))).replace("EXTRA", extra))
 
 
 def stand_in_run(case, cfg):
@@ -711,6 +707,81 @@ class Launcher(unittest.TestCase):
         # The origin's server side comes from enroll: dropping it there loses it for good.
         r = stand_in_run("success", self.config(extra={"enroll": "frag['http_responses'] = []"}))
         self.assertIn("origin_server_side_not_reported", " ".join(r.trace.failures))
+
+    def test_a_ready_file_is_read_only_once_complete(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "ca.ready")
+        for text, want in (("", None), ('{"port": ', None), ('{"port": 0}', None), ('{"port": true}', None),
+                           ('{"port": 65536}', None), ('{"port": 41000}', 41000)):
+            with self.subTest(text=text):
+                with open(path, "w") as f:
+                    f.write(text)
+                self.assertEqual(run.read_port(path), want)
+        self.assertIsNone(run.read_port(os.path.join(d, "missing")))
+
+    def test_started_utc_is_taken_before_launch(self):
+        # Astra final #16: not at merge. The stand-in takes over a second before it is ready.
+        r = stand_in_run("deny", self.config())
+        self.assertIsNotNone(r.merged)
+        ev = json.loads(r.merged)
+        self.assertEqual(ev["run"]["started_utc"], r.started_utc)
+        slow = self.config()
+        with open(slow["ca"]["verdict"]) as f:
+            text = f.read().replace("json.dump({\"port\": 1}", "time.sleep(1.5); json.dump({\"port\": 1}", 1)
+        self.assertIn("time.sleep(1.5)", text)
+        with open(slow["ca"]["verdict"], "w") as f:
+            f.write(text)
+        before = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        r = stand_in_run("deny", slow)
+        ev = json.loads(r.merged)
+        self.assertGreaterEqual(ev["run"]["started_utc"], before)
+        self.assertEqual(ev["run"]["started_utc"], r.started_utc)
+        self.assertLess(ev["run"]["started_utc"], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+
+    def test_archive_keeps_evidence_manifest_and_build_log(self):
+        # Astra final #16: with each gate result, the validated merged evidence, the manifest
+        # checked and the completed build log.
+        d = tempfile.mkdtemp()
+        cfg = self.config()
+        cfg.update(workspace=d, manifest="m.json", build_log="build.log")
+        with open(os.path.join(d, "m.json"), "w") as f:
+            f.write('{"format": "x"}\n')
+        with open(os.path.join(d, "build.log"), "w") as f:
+            f.write("INFO: Analyzed 2 targets.\nINFO: Build completed successfully, 9 total actions\n")
+        self.assertTrue(run.build_log_complete(os.path.join(d, "build.log")))
+        for text in ("INFO: Analyzed 2 targets.\n[1 / 9] Compiling\n", ""):
+            with open(os.path.join(d, "partial.log"), "w") as f:
+                f.write(text)
+            self.assertFalse(run.build_log_complete(os.path.join(d, "partial.log")))
+        self.assertFalse(run.build_log_complete(os.path.join(d, "missing.log")))
+        runs = [stand_in_run(c, self.config()) for c in ("success", "deny")]
+        out = run.archive(runs, cfg, [{"case": r.case} for r in runs], root=os.path.join(d, "archive"))
+        self.assertEqual(os.path.basename(out), runs[0].started_utc.replace(":", ""))
+        names = sorted(os.listdir(out))
+        self.assertEqual(names, ["build.log", "cat-build-manifest.json", "deny.evidence.json", "report.json",
+                                 "success.evidence.json"])
+        for r in runs:
+            with open(os.path.join(out, f"{r.case}.evidence.json"), "rb") as f:
+                raw = f.read()
+            self.assertEqual(raw, r.merged)
+            self.assertEqual(validate.validate_bytes(raw, version=2)["run"]["started_utc"], r.started_utc)
+
+    def test_the_gate_needs_the_completed_build_log_and_archives_its_result(self):
+        d = tempfile.mkdtemp()
+        cfg = self.config()
+        cfg.update(workspace=d, build_log="build.log")
+        path = os.path.join(d, "command.json")
+        with open(path, "w") as f:
+            json.dump(cfg, f)
+        with mock.patch.object(run, "COMMAND_CONFIG", path), mock.patch.object(run, "ARCHIVE", os.path.join(d, "a")), \
+                mock.patch("sys.stdout", new_callable=lambda: open(os.devnull, "w")):
+            code = run.main(["run.py", "--provider", "command", "--case", "deny", "--require-integration"])
+        self.assertEqual(code, 1)
+        (stamp,) = os.listdir(os.path.join(d, "a"))
+        with open(os.path.join(d, "a", stamp, "report.json")) as f:
+            rows = json.load(f)
+        self.assertIn("build_log_missing_or_incomplete", rows[0]["integration_problems"])
+        self.assertEqual(rows[0]["started_utc"].replace(":", ""), stamp)
 
     def test_fragments_are_closed_bounded_and_without_duplicates(self):
         """Astra F-R2 S2: each record is checked against its schema-v2 definition and its
@@ -1663,6 +1734,30 @@ class Attribution(unittest.TestCase):
         ev["acme"]["injections"] = [{"point": "response_delivery", "operation": "get_order"}]
         self.assertIn("dropped_response_without_its_injection", self.codes("lost_reply", ev))
 
+    def test_the_lost_finalize_names_its_own_injection(self):
+        # Astra final #13: another entry in acme.injections cannot stand in for the finalize's own.
+        ev = load("lost_reply")
+        _, r = pairs(ev)[7]
+        r["injection"] = "after_signing"
+        ev["acme"]["injections"].append({"point": "after_signing", "operation": "finalize"})
+        found = self.codes("lost_reply", ev)
+        self.assertIn("lost_finalize_not_dropped_by_response_delivery", found)
+        self.assertNotIn("no_response_delivery_injection", found)           # the separate entry is still there
+
+    def test_the_origin_response_is_what_it_produced(self):
+        for change in ({"body_sha256": OTHER}, {"body_sha256": None}, {"status": 404}):
+            with self.subTest(change=change):
+                ev = load("success")
+                r = next(r for r in ev["http_responses"] if r["server_role"] == "origin")
+                for k, v in change.items():
+                    if v is None:
+                        r.pop(k)
+                    else:
+                        r[k] = v
+                if "status" in change:
+                    next(d for d in ev["http_deliveries"] if d["conn_id"] == r["conn_id"])["status"] = 404
+                self.assertIn("origin_response_not_the_health_body", self.codes("success", ev))
+
     def test_each_side_needs_the_other(self):
         ev = load("success")
         ev["http_responses"].pop(2)
@@ -1718,7 +1813,7 @@ class ConnectionRecords(unittest.TestCase):
     @staticmethod
     def failure(cid, observer, decided_by, category, alert, role="ca", **extra):
         return dict({"conn_id": cid, "server_role": role, "observer": observer, "source": "fixture",
-                     "decided_by": decided_by, "category": category, "alert": alert, "after_handshake": False}, **extra)
+                     "tuple": make_fixtures.tuple_of(cid, role), "decided_by": decided_by, "category": category, "alert": alert, "after_handshake": False}, **extra)
 
     def test_a_refused_handshake_beside_the_run_is_accepted(self):
         # e.g. a client that offers no acceptable group: the CA decides, sends the alert, the client
@@ -1789,7 +1884,8 @@ class ConnectionRecords(unittest.TestCase):
     def test_the_launchers_own_connections(self):
         """B5 (orchestrator ruling, 21:50): a connection whose client is the launcher's own
         `openssl s_client` keeps the server driver's records, is attributed to that external
-        check by its conn_id, and is exempt only from the two-sided close_notify comparison."""
+        check by server role and connection tuple (Astra final #12: a bijection), and is exempt
+        only from the two-sided close_notify comparison."""
         def ext_conn(ev, target="cat.test"):
             x = next(x for x in ev["external_checks"] if (x["check"], x["target"]) == ("s_client", target))
             return x, x["observed"]["conn_id"]
@@ -1802,29 +1898,49 @@ class ConnectionRecords(unittest.TestCase):
                                  ("server", True, False))
                 self.assertFalse(any(c["conn_id"] == cid and c["observer"] == "client"
                                      for k in ("handshakes", "closures", "failures") for c in ev[k]))
+                self.assertEqual(rec["ending"], "orderly")
                 self.assertEqual(self.codes(case, ev), [])                  # sent, none received: passes
-                rec["close_notify_received"] = True                           # OpenSSL did send one
+                rec.update(close_notify_received=True)                        # OpenSSL did send one
                 self.assertEqual(self.codes(case, ev), [])
         ev = load("success")
         _, cid = ext_conn(ev, "example.test")
         self.assertTrue(any(c["conn_id"] == cid and c["server_role"] == "origin" for c in ev["handshakes"]))
         # Not matched to a launcher check: the same server-only records are unexplained.
-        for change in ("drop", "other_conn", "verify_chain"):
+        for change, extra in (("drop", "external_check_without_connection_identity"),
+                              ("other_client_port", "external_check_without_server_records"),
+                              ("other_server_port", "external_check_without_server_records"),
+                              ("verify_chain", "external_connection_misnamed")):
             with self.subTest(change=change):
                 ev = load("deny")
                 x, cid = ext_conn(ev)
+                o = x["observed"]
                 if change == "drop":
-                    del x["observed"]["conn_id"]
-                elif change == "other_conn":
-                    x["observed"]["conn_id"] = "c49998"
+                    del o["conn_id"], o["tuple"]
+                elif change == "other_client_port":
+                    o["tuple"]["client_port"], o["conn_id"] = 49998, "c49998"
+                elif change == "other_server_port":
+                    o["tuple"]["server_port"] = 42000          # same client port, another destination
                 else:
-                    del x["observed"]["conn_id"]
-                    ev["external_checks"][0]["observed"] = {"conn_id": cid}     # the version check names it
+                    ev["external_checks"][0]["observed"] = {"conn_id": cid, "tuple": o.pop("tuple")}
+                    del o["conn_id"]                            # the version check names it
                 found = self.codes("deny", ev)
                 self.assertIn("connection_without_a_known_client", found)
+                self.assertIn(extra, found)
+        # The other direction: a successful check whose connection's server records are missing.
+        for kind in ("handshakes", "closures"):
+            with self.subTest(removed=kind):
+                ev = load("deny")
+                _, cid = ext_conn(ev)
+                ev[kind] = [c for c in ev[kind] if c["conn_id"] != cid]
+                self.assertIn("external_check_without_server_records", self.codes("deny", ev))
+        ev = load("deny")
+        _, cid = ext_conn(ev)
+        for k in ("handshakes", "closures"):
+            ev[k] = [c for c in ev[k] if c["conn_id"] != cid]
+        self.assertEqual(self.codes("deny", ev), ["external_check_without_server_records"])
         ev = load("deny")
         x, cid = ext_conn(ev)
-        ev["external_checks"][0]["observed"] = {"conn_id": cid}
+        x["observed"]["conn_id"] = "c41009"                             # a name that is not its client port
         self.assertIn("external_connection_misnamed", self.codes("deny", ev))
         # A Rattle client record on an external connection, or the wrong server for the target.
         ev = load("deny")
@@ -1835,9 +1951,11 @@ class ConnectionRecords(unittest.TestCase):
         self.assertIn("external_connection_has_a_rattle_client_or_wrong_server", self.codes("deny", ev))
         ev = load("success")
         x, cid = ext_conn(ev)
-        x["target"] = "example.test"
+        x["target"] = "example.test"                                     # the right tuple, the wrong server
         x["observed"].update(verified_name="example.test")
-        self.assertIn("external_connection_has_a_rattle_client_or_wrong_server", self.codes("success", ev))
+        found = self.codes("success", ev)
+        self.assertIn("connection_without_a_known_client", found)
+        self.assertIn("external_check_without_server_records", found)
         # Rattle to Rattle, the two-sided rule still holds beside the external connection.
         ev = load("deny")
         _, ext = ext_conn(ev)
@@ -1846,6 +1964,76 @@ class ConnectionRecords(unittest.TestCase):
             if c["conn_id"] == cid and c["observer"] == "server":
                 c["close_notify_sent"] = False
         self.assertIn("close_notify_received_but_not_sent", self.codes("deny", ev))
+
+    def test_closure_endings(self):
+        """Astra final #11, PROFILE rev 6 D-T9: orderly (our close_notify sent), truncated (the
+        peer ended without one), timeout, broken_adapter and injected_loss are told apart; every
+        normal exchange closes orderly on both sides; the only exception is the dropped finalize,
+        whose CA closure is the injected loss; truncated, timeout and broken_adapter fail a run."""
+        ev = load("lost_reply")
+        d, r = pairs(ev)[7]
+        ends = {c["observer"]: c["ending"] for c in ev["closures"] if c["conn_id"] == d["conn_id"]}
+        self.assertEqual((r["injection"], ends), ("response_delivery", {"client": "orderly", "server": "injected_loss"}))
+        for ending, flags, codes in [
+            ("truncated", {}, ["closure_ending_disagrees_with_flags", "connection_ended_abnormally"]),
+            ("truncated", {"close_notify_received": False}, ["connection_ended_abnormally"]),
+            ("timeout", {}, ["connection_ended_abnormally"]),
+            ("broken_adapter", {}, ["connection_ended_abnormally"]),
+            ("orderly", {"close_notify_sent": False}, ["closure_ending_disagrees_with_flags"]),
+            ("injected_loss", {}, ["injected_loss_without_a_dropped_response"]),
+        ]:
+            for observer in ("client", "server"):
+                with self.subTest(ending=ending, flags=flags, observer=observer):
+                    ev = load("success")
+                    cid = pairs(ev)[2][0]["conn_id"]
+                    for c in ev["closures"]:
+                        if c["conn_id"] == cid and c["observer"] == observer:
+                            c.update(ending=ending, **flags)
+                    found = self.codes("success", ev)
+                    for code in codes:
+                        self.assertIn(code, found)
+                    if ending != "orderly":
+                        self.assertIn("exchange_connection_not_closed_in_order", found)
+        # Abnormal endings fail the run beside the exchanges too (an external connection).
+        for ending in ("truncated", "timeout", "broken_adapter"):
+            with self.subTest(external=ending):
+                ev = load("deny")
+                cid = ev["external_checks"][2]["observed"]["conn_id"]
+                next(c for c in ev["closures"] if c["conn_id"] == cid)["ending"] = ending
+                self.assertIn("connection_ended_abnormally", self.codes("deny", ev))
+        # The dropped finalize: the CA's closure must be the injected loss, the client's orderly.
+        for observer, ending in (("server", "orderly"), ("server", "timeout"), ("client", "injected_loss"),
+                                 ("client", "truncated")):
+            with self.subTest(dropped=observer, ending=ending):
+                ev = load("lost_reply")
+                cid = pairs(ev)[7][0]["conn_id"]
+                for c in ev["closures"]:
+                    if c["conn_id"] == cid and c["observer"] == observer:
+                        c.update(ending=ending, close_notify_received=False)
+                self.assertIn("exchange_connection_not_closed_in_order", self.codes("lost_reply", ev))
+
+    def test_tuples(self):
+        ev = load("success")
+        ev["closures"][0]["tuple"] = dict(ev["closures"][0]["tuple"], server_port=41001)
+        self.assertIn("connection_tuple_disagrees", self.codes("success", ev))
+        ev = load("success")
+        for k in ("handshakes", "closures"):
+            for c in ev[k]:
+                if c["conn_id"] == "c40001":
+                    c["tuple"] = dict(c["tuple"], client_port=40002)      # named for another port
+        self.assertIn("connection_tuple_disagrees", self.codes("success", ev))
+        for bad in (0, 65536, True):
+            with self.subTest(port=bad):
+                ev = load("deny")
+                ev["handshakes"][0]["tuple"]["client_port"] = bad
+                r = evaluate("deny", ev)
+                self.assertIsNotNone(r.error)
+        ev = load("deny")
+        ev["handshakes"][0]["tuple"]["client_ip"] = "127.0.0.2"
+        self.assertIsNotNone(evaluate("deny", ev).error)
+        ev = load("deny")
+        del ev["closures"][0]["tuple"]
+        self.assertIn("missing required key 'tuple'", evaluate("deny", ev).error)
 
     def test_close_notify_received_was_sent(self):
         ev = load("deny")
@@ -1884,13 +2072,18 @@ def commandize(ev):
     for k in ("handshakes", "failures", "closures"):
         for c in ev[k]:
             c["source"] = "handshake"
-    for c in ev["claims"]:
-        c["status"] = "proved_given" if c["id"].startswith("T5") else "reviewed"
-        if c["id"].startswith("T5"):
-            c["hypotheses"] = sorted(cases.THEOREM_PREMISES)
-        else:
-            c["review"] = "astra-w0-r1-r2-theorem-rev3"
+    ev["claims"] = matrix_claims()
     return ev
+
+
+def matrix_claims():
+    """The claims command evidence carries: acceptance/claims-matrix.json, exactly."""
+    with open(os.path.join(ROOT, "acceptance", "claims-matrix.json")) as f:
+        return json.load(f)["claims"]
+
+
+def claim(ev, cid):
+    return next(c for c in ev["claims"] if c["id"] == cid)
 
 
 class Claims(unittest.TestCase):
@@ -1910,48 +2103,90 @@ class Claims(unittest.TestCase):
 
     def test_open_is_only_for_fixtures(self):
         for case in cases.CASES:
-            for claim in sorted(cases.REQUIRED_CLAIMS[case]):
-                with self.subTest(case=case, claim=claim):
+            for cid in sorted(cases.REQUIRED_CLAIMS[case]):
+                with self.subTest(case=case, claim=cid):
                     ev = commandize(load(case))
-                    next(c for c in ev["claims"] if c["id"] == claim)["status"] = "open"
+                    claim(ev, cid)["status"] = "open"
                     self.assertIn("open_claim_in_command_evidence", self.codes(case, ev))
+        # Astra final #13: every emitted claim is checked, not only the required ones.
         ev = commandize(load("success"))
-        ev["claims"].append({"id": "H3", "status": "open"})          # an open claim the case does not need
-        self.assertEqual(self.codes("success", ev), [])
+        claim(ev, "H3")["status"] = "open"                           # a claim the case does not need
+        self.assertIn("claim_differs_from_matrix", self.codes("success", ev))
+
+    def test_every_emitted_claim_equals_the_matrix(self):
+        with open(os.path.join(ROOT, "acceptance", "claims-matrix.json")) as f:
+            m = json.load(f)
+        self.assertEqual(len(m["claims"]), 28)
+        self.assertEqual(m["readme_commit"], "7fda008")
+        # The matrix is the README's table, row by row.
+        with open(os.path.join(ROOT, "README.md")) as f:
+            readme = f.read()
+        sec = readme[readme.index("### Claims emitted in integration evidence"):]
+        sec = sec[:sec.index("\n## ")]
+        table = {}
+        for line in sec.splitlines():
+            if not line.startswith("| ") or line.startswith("| Id"):
+                continue
+            ids, status, review, hyps = [c.strip() for c in line.strip("|").split("|")][:4]
+            idl = [f"H{i}" for i in range(1, 13)] if ids == "H1–H12" else [x.strip() for x in ids.split(",")]
+            for i in idl:
+                table[i] = (status, None if review == "—" else review.strip("`"),
+                            set() if hyps == "—" else {h.strip() for h in hyps.split(",")})
+        self.assertEqual(table, {c["id"]: (c["status"], c.get("review"), set(c.get("hypotheses", [])))
+                                 for c in m["claims"]})
+        for case in cases.CASES:
+            self.assertEqual(self.codes(case, commandize(load(case))), [])
+        for edit, code in [
+            (lambda ev: ev["claims"].pop(), "claim_missing_from_matrix"),
+            (lambda ev: ev["claims"].append({"id": "I-10" if False else "RETRY", "status": "proved"}), "duplicate_claim"),
+            (lambda ev: claim(ev, "I-5").update(status="proved"), "claim_differs_from_matrix"),              # stronger
+            (lambda ev: claim(ev, "I-3").update(status="tested_only"), "claim_differs_from_matrix"),         # weaker
+            (lambda ev: claim(ev, "I-9")["hypotheses"].remove("R-TLS-HIST"), "claim_differs_from_matrix"),
+            (lambda ev: claim(ev, "I-2").update(hypotheses=["H-SHA256"]), "claim_differs_from_matrix"),
+            (lambda ev: claim(ev, "T5").pop("review"), "claim_differs_from_matrix"),
+            (lambda ev: claim(ev, "H1").update(status="reviewed", review="astra-final-2026-12-20"),
+             "claim_differs_from_matrix"),
+        ]:
+            with self.subTest(code=code):
+                ev = commandize(load("lost_reply"))
+                edit(ev)
+                self.assertIn(code, self.codes("lost_reply", ev))
+        with mock.patch.dict(cases.CLAIMS_MATRIX, clear=True):
+            self.assertIn("claim_not_in_matrix", self.codes("deny", commandize(load("deny"))))
 
     def test_every_required_claim(self):
         for case in cases.CASES:
-            for claim in sorted(cases.REQUIRED_CLAIMS[case]):
-                with self.subTest(case=case, claim=claim):
+            for cid in sorted(cases.REQUIRED_CLAIMS[case]):
+                with self.subTest(case=case, claim=cid):
                     ev = commandize(load(case))
-                    ev["claims"] = [c for c in ev["claims"] if c["id"] != claim]
+                    ev["claims"] = [c for c in ev["claims"] if c["id"] != cid]
                     self.assertIn("required_claim_missing", self.codes(case, ev))
 
     def test_the_theorem_names_its_premises(self):
         for case in cases.CASES:
             with self.subTest(case=case, defect="proved"):
                 ev = commandize(load(case))
-                ev["claims"][0]["status"] = "proved"
+                claim(ev, cases.THEOREM[case])["status"] = "proved"
                 self.assertIn("theorem_claimed_without_its_premises", self.codes(case, ev))
             for premise in sorted(cases.THEOREM_PREMISES):
                 with self.subTest(case=case, missing=premise):
                     ev = commandize(load(case))
-                    ev["claims"][0]["hypotheses"].remove(premise)
+                    claim(ev, cases.THEOREM[case])["hypotheses"].remove(premise)
                     self.assertIn("theorem_claimed_without_its_premises", self.codes(case, ev))
 
     def test_a_reviewed_claim_names_its_review(self):
         ev = commandize(load("deny"))
-        self.assertEqual(ev["claims"][1]["status"], "reviewed")
-        del ev["claims"][1]["review"]
+        self.assertEqual(claim(ev, "I-8")["status"], "reviewed")
+        del claim(ev, "I-8")["review"]
         self.assertIn("claim_review_missing_or_misplaced", self.codes("deny", ev))
         ev = commandize(load("deny"))
-        ev["claims"][0]["review"] = "astra-w0-r1-r2-theorem-rev3"          # on a proved_given claim
+        claim(ev, "I-3")["review"] = "astra-final-2026-12-20"          # on a proved_given claim
         self.assertIn("claim_review_missing_or_misplaced", self.codes("deny", ev))
         ev = load("deny")
-        ev["claims"][0]["review"] = "astra-w0-r1-r2-theorem-rev3"          # on an open fixture claim
+        ev["claims"][0]["review"] = "astra-final-2026-12-20"          # on an open fixture claim
         self.assertIn("claim_review_missing_or_misplaced", self.codes("deny", ev, provider="fixture"))
         ev = commandize(load("deny"))
-        ev["claims"][1]["review"] = "astra-someone-else"
+        claim(ev, "I-8")["review"] = "astra-w0-r1-r2-theorem-rev3"     # the replaced review id
         r = run.Run("deny", "command")
         run.evaluate(r, json.dumps(ev).encode())
         self.assertIn("allowed values", r.error)
@@ -2194,6 +2429,8 @@ class OpenSSLChecks(unittest.TestCase):
         t.join(10)
         self.assertEqual(result["outcome"], "fail")
         self.assertEqual(result["observed"]["conn_id"], f"c{seen[0]}")
+        self.assertEqual(result["observed"]["tuple"], {"client_ip": "127.0.0.1", "client_port": seen[0],
+                                                       "server_ip": "127.0.0.1", "server_port": lst.getsockname()[1]})
 
     def test_s_client_fails_without_alpn_or_with_another_anchor_or_name(self):
         port = self.server("-groups", "X25519MLKEM768")                     # the server selects no ALPN
@@ -2299,7 +2536,10 @@ class Guards(unittest.TestCase):
             ("deny", lambda ev: ev["acme"]["orders"][0].update(policy="none"), "no_finalized_order"),
             ("deny", lambda ev: both(ev, 8, status=400, problem="badCSR"), "finalize_not_refused_unauthorized"),
             ("deny", lambda ev: lose(ev, 8), "denial_not_delivered"),
-            ("deny", lambda ev: ev["claims"][0].update(review="astra-w0-r1-r2-theorem-rev3"),
+            ("deny", lambda ev: ev["external_checks"][2]["observed"].update(conn_id="c41009"), "external_connection_misnamed"),
+            ("deny", lambda ev: ev["external_checks"][2]["observed"].pop("tuple"),
+             "external_check_without_connection_identity"),
+            ("deny", lambda ev: ev["claims"][0].update(review="astra-final-2026-12-20"),
              "claim_review_missing_or_misplaced"),
             ("deny", lambda ev: both(ev, 8, resource={"kind": "order", "id": "o2"}), "finalize_not_of_the_finalized_order"),
             ("deny", lambda ev: ev["acme"]["issuers"][1].update(acme_sign_actions=1), "intermediate_signed_for_acme_after_deny"),

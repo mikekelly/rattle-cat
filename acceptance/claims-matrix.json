@@ -1,0 +1,272 @@
+{
+ "format": "rattle-cat-claims-matrix-v1",
+ "comment": "Every claim the ca driver emits in command evidence, exactly (rattle-cat README 'Claims emitted in integration evidence' at 7fda008, generated from that table; CR-9). acceptance/cases.py refuses any extra, missing, weaker-labelled or stronger claim: ids, status, review and the hypothesis set must all be equal. An empty hypothesis list is written without the key.",
+ "readme_commit": "7fda008",
+ "claims": [
+  {
+   "id": "T5",
+   "status": "reviewed",
+   "hypotheses": [
+    "R-TLS-HIST",
+    "R-APP",
+    "A-ENT",
+    "A-CLK",
+    "A-RES",
+    "A-KEY",
+    "A-BOOT",
+    "A-RUN",
+    "H-WRAP-VERIFY",
+    "H-WRAP-SIGN",
+    "H-WRAP-KEYGEN",
+    "H-TAKEONCE",
+    "H-MLDSA-VERIFY",
+    "H-MLDSA-SIGN",
+    "H-MLDSA-KEYGEN",
+    "H-MLKEM",
+    "C-EUF-CMA-MLDSA65",
+    "C-EUF-CMA-MLDSA87",
+    "C-IND-CCA-MLKEM768",
+    "C-AEAD-AESGCM",
+    "C-PRF-HMAC-SHA384",
+    "C-CR-SHA2",
+    "C-TLS13-HANDSHAKE"
+   ],
+   "review": "astra-final-2026-12-20"
+  },
+  {
+   "id": "T5-deny",
+   "status": "reviewed",
+   "hypotheses": [
+    "R-TLS-HIST",
+    "R-APP",
+    "A-ENT",
+    "A-CLK",
+    "A-RES",
+    "A-KEY",
+    "A-BOOT",
+    "A-RUN",
+    "H-WRAP-VERIFY",
+    "H-WRAP-SIGN",
+    "H-WRAP-KEYGEN",
+    "H-TAKEONCE",
+    "H-MLDSA-VERIFY",
+    "H-MLDSA-SIGN",
+    "H-MLDSA-KEYGEN",
+    "H-MLKEM",
+    "C-EUF-CMA-MLDSA65",
+    "C-EUF-CMA-MLDSA87",
+    "C-IND-CCA-MLKEM768",
+    "C-AEAD-AESGCM",
+    "C-PRF-HMAC-SHA384",
+    "C-CR-SHA2",
+    "C-TLS13-HANDSHAKE"
+   ],
+   "review": "astra-final-2026-12-20"
+  },
+  {
+   "id": "T5-lost",
+   "status": "reviewed",
+   "hypotheses": [
+    "R-TLS-HIST",
+    "R-APP",
+    "A-ENT",
+    "A-CLK",
+    "A-RES",
+    "A-KEY",
+    "A-BOOT",
+    "A-RUN",
+    "H-WRAP-VERIFY",
+    "H-WRAP-SIGN",
+    "H-WRAP-KEYGEN",
+    "H-TAKEONCE",
+    "H-MLDSA-VERIFY",
+    "H-MLDSA-SIGN",
+    "H-MLDSA-KEYGEN",
+    "H-MLKEM",
+    "C-EUF-CMA-MLDSA65",
+    "C-EUF-CMA-MLDSA87",
+    "C-IND-CCA-MLKEM768",
+    "C-AEAD-AESGCM",
+    "C-PRF-HMAC-SHA384",
+    "C-CR-SHA2",
+    "C-TLS13-HANDSHAKE"
+   ],
+   "review": "astra-final-2026-12-20"
+  },
+  {
+   "id": "I-1",
+   "status": "tested_only",
+   "hypotheses": [
+    "A-BOOT",
+    "H-WRAP-VERIFY",
+    "R-TLS-HIST"
+   ]
+  },
+  {
+   "id": "I-2",
+   "status": "tested_only",
+   "hypotheses": [
+    "R-APP"
+   ]
+  },
+  {
+   "id": "I-3",
+   "status": "proved_given",
+   "hypotheses": [
+    "H-WRAP-VERIFY"
+   ]
+  },
+  {
+   "id": "I-4",
+   "status": "tested_only",
+   "hypotheses": [
+    "A-BOOT",
+    "R-TLS-HIST",
+    "R-APP"
+   ]
+  },
+  {
+   "id": "I-5",
+   "status": "tested_only"
+  },
+  {
+   "id": "I-6",
+   "status": "tested_only",
+   "hypotheses": [
+    "H-WRAP-SIGN"
+   ]
+  },
+  {
+   "id": "I-7",
+   "status": "tested_only",
+   "hypotheses": [
+    "H-WRAP-VERIFY"
+   ]
+  },
+  {
+   "id": "I-8",
+   "status": "reviewed",
+   "hypotheses": [
+    "A-BOOT",
+    "H-WRAP-VERIFY",
+    "H-MLDSA-VERIFY",
+    "C-EUF-CMA-MLDSA65",
+    "C-TLS13-HANDSHAKE",
+    "C-AEAD-AESGCM",
+    "A-KEY",
+    "R-TLS-HIST",
+    "R-APP"
+   ],
+   "review": "astra-final-2026-12-20"
+  },
+  {
+   "id": "I-9",
+   "status": "reviewed",
+   "hypotheses": [
+    "H-WRAP-VERIFY",
+    "H-WRAP-SIGN",
+    "H-MLDSA-VERIFY",
+    "C-EUF-CMA-MLDSA65",
+    "A-KEY",
+    "R-TLS-HIST"
+   ],
+   "review": "astra-final-2026-12-20"
+  },
+  {
+   "id": "I-R",
+   "status": "reviewed",
+   "hypotheses": [
+    "H-WRAP-SIGN",
+    "H-WRAP-VERIFY",
+    "H-MLDSA-VERIFY",
+    "C-EUF-CMA-MLDSA87",
+    "A-KEY"
+   ],
+   "review": "astra-final-2026-12-20"
+  },
+  {
+   "id": "I-D",
+   "status": "reviewed",
+   "hypotheses": [
+    "A-BOOT",
+    "H-WRAP-VERIFY",
+    "H-MLDSA-VERIFY",
+    "C-EUF-CMA-MLDSA65",
+    "C-TLS13-HANDSHAKE",
+    "C-AEAD-AESGCM",
+    "A-KEY",
+    "R-TLS-HIST",
+    "R-APP"
+   ],
+   "review": "astra-final-2026-12-20"
+  },
+  {
+   "id": "I-L",
+   "status": "reviewed",
+   "hypotheses": [
+    "A-BOOT",
+    "H-WRAP-VERIFY",
+    "H-MLDSA-VERIFY",
+    "C-EUF-CMA-MLDSA65",
+    "C-TLS13-HANDSHAKE",
+    "C-AEAD-AESGCM",
+    "A-KEY",
+    "R-TLS-HIST",
+    "R-APP"
+   ],
+   "review": "astra-final-2026-12-20"
+  },
+  {
+   "id": "H1",
+   "status": "proved"
+  },
+  {
+   "id": "H2",
+   "status": "proved"
+  },
+  {
+   "id": "H3",
+   "status": "proved"
+  },
+  {
+   "id": "H4",
+   "status": "proved"
+  },
+  {
+   "id": "H5",
+   "status": "proved"
+  },
+  {
+   "id": "H6",
+   "status": "proved"
+  },
+  {
+   "id": "H7",
+   "status": "proved"
+  },
+  {
+   "id": "H8",
+   "status": "proved"
+  },
+  {
+   "id": "H9",
+   "status": "proved"
+  },
+  {
+   "id": "H10",
+   "status": "proved"
+  },
+  {
+   "id": "H11",
+   "status": "proved"
+  },
+  {
+   "id": "H12",
+   "status": "proved"
+  },
+  {
+   "id": "RETRY",
+   "status": "tested_only"
+  }
+ ]
+}
