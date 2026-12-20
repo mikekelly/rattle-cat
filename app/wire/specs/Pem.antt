@@ -1,0 +1,113 @@
+-- The interim F-local PEM chain decoder (RFC 7468; docs/WIRE.md "Deviations"): the client's
+-- `cat_client::PemChain` instance until C's strict PEM lands (F-M5). Two `CERTIFICATE` blocks,
+-- each `-----BEGIN CERTIFICATE-----\n`, base64 (RFC 4648 §4, padded, canonical) broken by line
+-- feeds, `-----END CERTIFICATE-----\n`, and nothing after the second.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, leb, length, ltb, not, take, true, false, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌||◌, ◌∷◌
+from native.List use get_or
+from Rattle.cat_acme_twin.specs.State use bytes_eqb
+
+-- `-----BEGIN CERTIFICATE-----\n` and `-----END CERTIFICATE-----\n`
+abbrev pub BEGIN_CERT : List ℕ
+BEGIN_CERT = [ 45, 45, 45, 45, 45, 66, 69, 71, 73, 78, 32, 67, 69, 82, 84, 73, 70, 73, 67, 65, 84, 69, 45, 45, 45, 45, 45, 10 ]
+
+abbrev pub END_CERT : List ℕ
+END_CERT = [ 45, 45, 45, 45, 45, 69, 78, 68, 32, 67, 69, 82, 84, 73, 70, 73, 67, 65, 84, 69, 45, 45, 45, 45, 45, 10 ]
+
+-- The bytes before the first `-`.
+abbrev pub dash_len : List ℕ → ℕ
+dash_len [] = 0
+dash_len (c ∷ cs) = cond (eqb c 45) 0 (suc (dash_len cs))
+
+-- Without line feeds.
+abbrev pub unlines : List ℕ → List ℕ
+unlines [] = []
+unlines (c ∷ cs) = cond (eqb c 10) (unlines cs) (c ∷ unlines cs)
+
+abbrev pub b64sv : ℕ → Option ℕ
+b64sv c =
+  cond (leb 65 c && leb c 90) (Some (c - 65))
+    (cond (leb 97 c && leb c 122) (Some (c - 71))
+      (cond (leb 48 c && leb c 57) (Some (c + 4))
+        (cond (eqb c 43) (Some 62) (cond (eqb c 47) (Some 63) None))))
+
+abbrev pub squad : List ℕ → Option (List ℕ)
+squad g = elim (b64sv (get_or g 0 0)) [
+    None ↦ None
+  | Some a ↦ elim (b64sv (get_or g 1 0)) [
+      None ↦ None
+    | Some b ↦ elim (b64sv (get_or g 2 0)) [
+        None ↦ None
+      | Some c ↦ elim (b64sv (get_or g 3 0)) [
+          None ↦ None
+        | Some d ↦ Some [ (a * 262144 + b * 4096 + c * 64 + d) / 65536,
+                          (a * 262144 + b * 4096 + c * 64 + d) / 256 % 256,
+                          (a * 262144 + b * 4096 + c * 64 + d) % 256 ] ] ] ] ]
+
+abbrev pub slast : List ℕ → Option (List ℕ)
+slast g =
+  cond (eqb (length g) 0) (Some [])
+    (cond (eqb (length g) 2)
+      (elim (b64sv (get_or g 0 0)) [
+          None ↦ None
+        | Some a ↦ elim (b64sv (get_or g 1 0)) [
+            None ↦ None
+          | Some b ↦ cond (eqb ((a * 64 + b) % 16) 0) (Some [ (a * 64 + b) / 16 ]) None ] ])
+      (cond (eqb (length g) 3)
+        (elim (b64sv (get_or g 0 0)) [
+            None ↦ None
+          | Some a ↦ elim (b64sv (get_or g 1 0)) [
+              None ↦ None
+            | Some b ↦ elim (b64sv (get_or g 2 0)) [
+                None ↦ None
+              | Some c ↦ cond (eqb ((a * 4096 + b * 64 + c) % 4) 0)
+                  (Some [ (a * 4096 + b * 64 + c) / 4 / 256, (a * 4096 + b * 64 + c) / 4 % 256 ]) None ] ] ])
+        None))
+
+abbrev pub sgo : ℕ → List ℕ → Option (List ℕ)
+sgo zero t = slast t
+sgo (suc n) t =
+  cond (ltb (length t) 4) (slast t)
+    (elim (squad (take 4 t)) [
+        None ↦ None
+      | Some q ↦ elim (sgo n (drop 4 t)) [ None ↦ None | Some r ↦ Some (q ++ r) ] ])
+
+-- The padding: the length a multiple of four, then at most two trailing `=` taken off.
+abbrev pub unpad : List ℕ → Option (List ℕ)
+unpad t =
+  cond (eqb (length t % 4) 0)
+    (cond (leb 2 (length t) && (eqb (get_or t (length t - 1) 0) 61 && eqb (get_or t (length t - 2) 0) 61))
+      (Some (take (length t - 2) t))
+      (cond (leb 1 (length t) && eqb (get_or t (length t - 1) 0) 61)
+        (Some (take (length t - 1) t))
+        (Some t)))
+    None
+
+abbrev pub b64std_decode : List ℕ → Option (List ℕ)
+b64std_decode t = elim (unpad t) [ None ↦ None | Some u ↦ sgo (length u) u ]
+
+-- After `BEGIN_CERT`: the text up to the first `-`, which must be `END_CERT`; the DER and the rest.
+abbrev pub pem_body : List ℕ → Option (List ℕ × List ℕ)
+pem_body r =
+  cond (leb (length END_CERT) (length (drop (dash_len r) r))
+        && bytes_eqb (take (length END_CERT) (drop (dash_len r) r)) END_CERT)
+    (elim (b64std_decode (unlines (take (dash_len r) r))) [
+        None ↦ None
+      | Some d ↦ Some (d, drop (length END_CERT) (drop (dash_len r) r)) ])
+    None
+
+abbrev pub pem_one : List ℕ → Option (List ℕ × List ℕ)
+pem_one b =
+  cond (leb (length BEGIN_CERT) (length b) && bytes_eqb (take (length BEGIN_CERT) b) BEGIN_CERT)
+    (pem_body (drop (length BEGIN_CERT) b)) None
+
+-- Exactly two certificates.
+abbrev pub pem_chain : List ℕ → Option (List (List ℕ))
+pem_chain b = elim (pem_one b) [
+    None ↦ None
+  | Some p ↦ elim (pem_one p.1) [
+      None ↦ None
+    | Some q ↦ cond (eqb (length q.1) 0) (Some [ p.0, q.0 ]) None ] ]

@@ -9,6 +9,7 @@ rattle_library(
         "//acme/model:cat_acme",
         "//acme/twin:cat_acme_twin",
         "//app/auth:cat_auth",
+        "//app/client:cat_client",
         "@rattle//library/std",
     ],
     visibility = ["//visibility:public"],

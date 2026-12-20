@@ -6,7 +6,8 @@ from std.List use append-nil, append_assoc
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
 from Rattle.cat_wire.crate.needs use
     payloads-quote_len-returns-then-r-eq34-goal, payloads-quote_len-loop-i-preserved-goal,
-    payloads-clean-returns-then-not-plain-goal, payloads-clean-loop-i-preserved-goal
+    payloads-clean-returns-then-not-plain-goal, payloads-clean-loop-i-preserved-goal,
+    pem-dash_len-returns-then-r-eq45-goal, pem-dash_len-loop-i-preserved-goal
 
 pub ruleset default_tactic = (auto, with_lists, with_elements, append-nil, append_assoc)
 
@@ -36,3 +37,16 @@ payloads-clean-loop-i-preserved known =
   let d = drop_next known.args.t.now known.loop-i.i known.element-t.is in
   (omega (known.i.is, known.loop-i-test.is, known.len.ensures.value),
    grind (inv.1, d, known.if-not-plain.is, known.plain.ensures.value, known.i.is))
+
+pub pem-dash_len-returns-then-r-eq45 {𝓁} : pem-dash_len-returns-then-r-eq45-goal {𝓁}
+pem-dash_len-returns-then-r-eq45 known =
+  let inv = known.loop-i.invariant in
+  let d = drop_next known.args.r.now known.loop-i.i known.element-r.is in
+  grind (inv.1, d, known.if-r-eq45.is)
+
+pub pem-dash_len-loop-i-preserved {𝓁} : pem-dash_len-loop-i-preserved-goal {𝓁}
+pem-dash_len-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let d = drop_next known.args.r.now known.loop-i.i known.element-r.is in
+  (omega (known.i.is, known.loop-i-test.is, known.len.ensures.value),
+   grind (inv.1, d, known.if-r-eq45.is, known.i.is))

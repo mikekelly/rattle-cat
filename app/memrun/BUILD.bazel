@@ -9,6 +9,7 @@ rattle_binary(
     deps = [
         "//acme/model:cat_acme",
         "//app/auth:cat_auth",
+        "//app/client:cat_client",
         "//app/dispatch:cat_dispatch",
         "//app/jose_api:cat_jose_api",
         "//app/jose_fixture:cat_jose_fixture",

@@ -19,6 +19,7 @@
 //!   `STATUS [PROBLEM] SUMMARY` for a delivered response (`nonce=yes|no` among the summary), or
 //!   `faulted` (dropped by the injected fault), `lost` (the response was produced and not
 //!   delivered), `dropped` (no response nonce).
+//! - `client`: F's ACME client (`cat_client`) drives the whole enrollment (see `run_client`).
 //! - `post PATH TEXT`: a POST with that exact payload (`_` for the empty one).
 //! - `counters O`: `counters O E/A/S/G/C/K` (emitted/actions/successes/signatures/commits/acks of
 //!   operation O, the twin's `counters`), the number of `transition` calls, A's next
@@ -33,6 +34,9 @@ use cat_dispatch::{Ca, Clock, Dispatched, Inject, Validation};
 use cat_jose_api::{Jose, SignKey};
 use cat_jose_fixture::FixtureJose;
 use cat_wire::payloads::JsonPayloads;
+use cat_wire::encode::JsonEncoder;
+use cat_wire::pem::PemDecoder;
+use cat_client::{Action as CAction, Client as AcmeClient, Directory, Halt, Kind, Object, Problem as CProblem, Reply, Status};
 use cat_nonce::FixtureNonces;
 use http1_engine::{Action, Client, Server};
 use http1_types::{Field, Method, Request, Response};
@@ -79,6 +83,8 @@ struct World {
     chain: Vec<Vec<u8>>,
     root_der: Vec<u8>,
     other_root: Vec<u8>,
+    boot_leaf: Vec<u8>,
+    boot_inter: Vec<u8>,
 }
 
 fn copy(b: &[u8]) -> Vec<u8> {
@@ -433,6 +439,124 @@ impl World {
         }
     }
 
+    /// `client`: F's ACME client (`cat_client`, S6) drives the exchange to its end: its own
+    /// account key and K, the bootstrap chain validated for `cat.test` under the run root as the
+    /// pinned peer (memory stands in for the TLS handshake), JSON payloads (`JsonEncoder`), the
+    /// interim PEM decoder (`PemDecoder`). Answers `client` and each request as `KIND:STATUS`
+    /// (`KIND:lost` when no reply came), then `=> installed leaf=FP der-match=yes|no
+    /// recovered=yes|no` or `=> stop HALT`.
+    fn run_client(&mut self, out: &mut Vec<u8>) -> bool {
+        let now = self.clock.t;
+        let anchor = match pki_validate::anchor_from_root(self.root_der.as_slice()) {
+            Some(a) => a,
+            None => return false,
+        };
+        let mut vlog = sig::new_log(&mut self.ids);
+        let mut bchain = Vec::new();
+        bchain.push(copy(self.boot_leaf.as_slice()));
+        bchain.push(copy(self.boot_inter.as_slice()));
+        let peer = match pki_validate::validate_server(&mut vlog, &anchor, bchain.as_slice(), b"cat.test", now) {
+            Ok(p) => p,
+            Err(_) => return false,
+        };
+        let mut clog = sig::new_log(&mut self.ids);
+        let account = match sig::generate_account(&mut clog, &mut self.pe) { Some(k) => k, None => return false };
+        let k = match sig::generate_tls_leaf(&mut clog, &mut self.pe) { Some(k) => k, None => return false };
+        let rnd = match self.pe.draw() { Some(r) => r, None => return false };
+        let mut dir_nonce = copy(BASE);
+        dir_nonce.extend_from_slice(b"/acme/new-nonce");
+        let mut dir_account = copy(BASE);
+        dir_account.extend_from_slice(b"/acme/new-account");
+        let mut dir_order = copy(BASE);
+        dir_order.extend_from_slice(b"/acme/new-order");
+        let dir = Directory { new_nonce: dir_nonce, new_account: dir_account, new_order: dir_order };
+        let mut c = match AcmeClient::new(dir, self.root_der.as_slice(), self.boot_leaf.as_slice(), account, k, &mut clog, rnd) {
+            Ok(c) => c,
+            Err(_) => return false,
+        };
+        let enc = JsonEncoder::new();
+        let pem = PemDecoder::new();
+        out.extend_from_slice(b"client");
+        let mut steps = 0;
+        while steps < 400 {
+            steps += 1;
+            match c.next() {
+                CAction::Send(req) => {
+                    let kind = req.kind();
+                    let path = match url_path(req.url()) {
+                        Some(p) => copy(p),
+                        None => return false,
+                    };
+                    let http = match kind {
+                        Kind::NewNonce => self.get_request(Method::Head, path.as_slice()),
+                        _ => {
+                            let rnd = match self.pe.draw() { Some(r) => r, None => return false };
+                            let mut slog = sig::new_log(&mut self.ids);
+                            let body = match c.sign(&self.jose, &enc, &peer, &mut slog, req, rnd) {
+                                Ok(b) => b,
+                                Err(_) => return false,
+                            };
+                            let mut fs = Vec::new();
+                            fs.push(field(b"Host", AUTH));
+                            fs.push(field(b"User-Agent", b"cat-memrun/1"));
+                            fs.push(field(b"Content-Type", b"application/jose+json"));
+                            let mut len = Vec::new();
+                            cat_wire::text::push_decimal(&mut len, body.len() as u64);
+                            fs.push(field(b"Content-Length", len.as_slice()));
+                            fs.push(field(b"Connection", b"close"));
+                            Request { method: Method::Post, target: path, fields: fs, body }
+                        }
+                    };
+                    out.push(b' ');
+                    out.extend_from_slice(kind_name(kind));
+                    out.push(b':');
+                    self.clock.t += 1;
+                    match self.exchange(&http) {
+                        Ok(r) => {
+                            status_word(out, r.status);
+                            let reply = decode_reply(&r);
+                            let mut rlog = sig::new_log(&mut self.ids);
+                            let t = self.clock.t;
+                            let _ = c.on_reply(&peer, reply, &pem, &mut rlog, t);
+                        }
+                        Err(why) => {
+                            out.extend_from_slice(if why == b"lost" { b"lost" } else { why });
+                            c.on_lost();
+                        }
+                    }
+                }
+                CAction::Install(i) => {
+                    out.extend_from_slice(b" => installed leaf=");
+                    let leaf = copy(i.leaf());
+                    fingerprint(out, leaf.as_slice());
+                    let same = match self.ca.der(0) {
+                        Some(d) => d == leaf.as_slice(),
+                        None => false,
+                    };
+                    out.extend_from_slice(if same { b" der-match=yes" } else { b" der-match=no" });
+                    return true;
+                }
+                CAction::Wait => {
+                    out.extend_from_slice(b" => wait");
+                    return true;
+                }
+                CAction::Stop(h) => {
+                    out.extend_from_slice(b" => stop ");
+                    out.extend_from_slice(match h {
+                        Halt::Done => b"done",
+                        Halt::Denied => b"denied",
+                        Halt::Rejected => b"rejected",
+                        Halt::Failed => b"failed",
+                        Halt::Exhausted => b"exhausted",
+                    });
+                    return true;
+                }
+            }
+        }
+        out.extend_from_slice(b" => runaway");
+        true
+    }
+
     fn summary(&self, out: &mut Vec<u8>, r: &Response, keys: &[&[u8]]) {
         for k in keys {
             if let Some(v) = json_str(r.body.as_slice(), k) {
@@ -472,6 +596,9 @@ impl World {
             let req = self.get_request(m, b"/acme/new-nonce");
             let _ = self.send(req, out);
             return true;
+        }
+        if cmd == b"client" {
+            return self.run_client(out);
         }
         if cmd == b"show" {
             out.extend_from_slice(self.shown.as_slice());
@@ -663,6 +790,98 @@ impl World {
     }
 }
 
+fn url_path<'a>(url: &'a [u8]) -> Option<&'a [u8]> {
+    if url.len() >= BASE.len() && &url[..BASE.len()] == BASE { Some(&url[BASE.len()..]) } else { None }
+}
+
+fn kind_name(k: Kind) -> &'static [u8] {
+    match k {
+        Kind::NewNonce => b"nonce",
+        Kind::NewAccount => b"new-account",
+        Kind::NewOrder => b"new-order",
+        Kind::GetAuthz => b"authz",
+        Kind::Respond => b"respond",
+        Kind::Finalize => b"finalize",
+        Kind::GetOrder => b"order",
+        Kind::GetCert => b"cert",
+    }
+}
+
+fn status_of(t: Option<&[u8]>) -> Option<Status> {
+    match t {
+        Some(b"pending") => Some(Status::Pending),
+        Some(b"ready") => Some(Status::Ready),
+        Some(b"processing") => Some(Status::Processing),
+        Some(b"valid") => Some(Status::Valid),
+        Some(b"invalid") => Some(Status::Invalid),
+        _ => None,
+    }
+}
+
+/// The first string of the JSON array member `key`.
+fn json_first<'a>(body: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let mut pat = Vec::new();
+    pat.push(b'"');
+    pat.extend_from_slice(key);
+    pat.extend_from_slice(b"\":[\"");
+    let n = pat.len();
+    let mut i = 0;
+    while i + n <= body.len() {
+        if &body[i..i + n] == pat.as_slice() {
+            let start = i + n;
+            let mut j = start;
+            while j < body.len() && body[j] != b'"' {
+                j += 1;
+            }
+            return Some(&body[start..j]);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The client's view of a response (the wire decoding of a reply, Tested): status, problem type,
+/// the `Replay-Nonce`'s 16 bytes, `Location`, and the object the body holds.
+fn decode_reply(r: &Response) -> Reply {
+    let body = r.body.as_slice();
+    let problem = match json_str(body, b"type") {
+        Some(b"urn:ietf:params:acme:error:badNonce") => CProblem::BadNonce,
+        Some(b"urn:ietf:params:acme:error:unauthorized") => CProblem::Unauthorized,
+        Some(t) if t.starts_with(b"urn:ietf:params:acme:error:") => CProblem::OtherProblem,
+        _ => CProblem::NoProblem,
+    };
+    let nonce = match header(r, b"Replay-Nonce") {
+        Some(v) => cat_wire::text::b64url_decode(v),
+        None => None,
+    };
+    let location = header(r, b"Location").map(copy);
+    let pem = match header(r, b"Content-Type") {
+        Some(ct) => ct == b"application/pem-certificate-chain",
+        None => false,
+    };
+    let object = if pem {
+        Object::ChainBody(copy(body))
+    } else if count(body, b"\"identifiers\":") > 0 && count(body, b"\"finalize\":") > 0 {
+        match (status_of(json_str(body, b"status")), json_first(body, b"authorizations"), json_str(body, b"finalize")) {
+            (Some(st), Some(a), Some(f)) => Object::OrderObject(st, copy(a), copy(f), json_str(body, b"certificate").map(copy)),
+            _ => Object::Nothing,
+        }
+    } else if count(body, b"\"challenges\":") > 0 {
+        match status_of(json_str(body, b"status")) {
+            Some(st) => Object::AuthzObject(st, json_str(body, b"url").map(copy)),
+            None => Object::Nothing,
+        }
+    } else if body.starts_with(b"{\"type\":\"http-01\"") {
+        match status_of(json_str(body, b"status")) {
+            Some(st) => Object::ChallengeObject(st),
+            None => Object::Nothing,
+        }
+    } else {
+        Object::Nothing
+    };
+    Reply { status: r.status, problem, nonce, location, object }
+}
+
 fn split(line: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -752,6 +971,8 @@ fn start(words: &[&[u8]], out: &mut Vec<u8>) -> Option<World> {
         chain: Vec::new(),
         root_der: boot.root_der,
         other_root: other_boot.root_der,
+        boot_leaf: boot.leaf_der,
+        boot_inter: boot.inter_der,
     })
 }
 

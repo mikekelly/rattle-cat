@@ -1,7 +1,9 @@
 """Stage 3 in memory (docs/PLAN-F.md F-M3): F's dispatcher and a scripted ACME client through E's
 HTTP/1.1 engines, with F's bootstrap and signer, A's transition and B's CSR, preparation and
 validation, all in one process (app/memrun). JWS through the test-only `cat_jose_fixture` until
-C lands (F-M5); JSON payloads through `cat_wire`'s proved reader.
+C lands (F-M5); JSON payloads through `cat_wire`'s proved reader. The `client_*` scenarios are
+driven by F's ACME client (`cat_client`); the others are hand scripts (negatives, injection points,
+pagination).
 
     python3 -I tests/memrun.py [bazel-bin/app/memrun/memrun]
 
@@ -187,6 +189,38 @@ SCENARIOS["pages_256"] = ("approve valid none", START + orders(256) + [
     ("orders 0 240", "200 nonce=yes count=16 next=no"),
     ("orders 0 256", "400 malformed nonce=yes detail=malformed request"),
     ("new-order example.test", "500 serverInternal nonce=yes detail=internal error"),
+])
+
+
+# Stage 3 with F's ACME client (cat_client, S6) driving the exchange (memrun `client`): the
+# success, deny and lost_reply traces end to end, and the client's guards.
+CLIENT_OK = "client nonce:200 new-account:201 new-order:201 authz:200 respond:200 authz:200"
+SCENARIOS["client_success"] = ("approve valid none", [
+    ("client", CLIENT_OK + " finalize:200 cert:200 => installed leaf=@fp der-match=yes"),
+    ("counters 0", "counters 0 1/1/1/1/1/1 transitions=11 next_serial=3 issued=4 stored=1"),
+    ("der 0", "der 0 @fp"),
+])
+SCENARIOS["client_deny"] = ("deny valid none", [
+    ("client", CLIENT_OK + " finalize:403 => stop denied"),  # T5-deny: final, nothing installed
+    ("counters 0", "counters 0 0/0/0/0/0/0 transitions=8 next_serial=2 issued=3 stored=0"),
+    ("der 0", "der 0 none"),
+])
+SCENARIOS["client_lost_reply"] = ("approve valid response_delivery", [
+    # T5-lost: exactly the recovery sequence after the lost finalize reply, never another
+    # finalize; the installed leaf is the committed DER; 1/1/1/1/1 unchanged by recovery.
+    ("client", CLIENT_OK + " finalize:lost nonce:200 order:200 cert:200 => installed leaf=@fp der-match=yes"),
+    ("counters 0", "counters 0 1/1/1/1/1/1 transitions=12 next_serial=3 issued=4 stored=1"),
+    ("der 0", "der 0 @fp"),
+])
+SCENARIOS["client_invalid"] = ("approve invalid none", [
+    ("client", "client nonce:200 new-account:201 new-order:201 authz:200 respond:200 => stop rejected"),
+    ("counters 0", "counters 0 0/0/0/0/0/0 transitions=5 next_serial=2 issued=3 stored=0"),
+])
+SCENARIOS["client_uncertain"] = ("approve valid after_signing", [
+    # H4: the order stays processing; the client polls it (the first poll, then MAX_POLLS = 64
+    # more) and installs nothing.
+    ("client", CLIENT_OK + " finalize:500" + " order:200" * 65 + " => stop exhausted"),
+    ("counters 0", "counters 0 1/1/1/0/0/1 transitions=75 next_serial=3 issued=4 stored=0"),
 ])
 
 

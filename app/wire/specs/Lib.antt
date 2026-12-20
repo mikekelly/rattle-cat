@@ -1,5 +1,7 @@
 -- The vocabulary of cat_wire's contracts: the payload decoders' specs (Payloads.antt).
 
 pub mod Payloads
+pub mod Pem
 
 pub from Rattle.cat_wire.specs.Payloads use *
+pub from Rattle.cat_wire.specs.Pem use *
