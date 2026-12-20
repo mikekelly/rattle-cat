@@ -28,8 +28,11 @@ The frozen design is in rattle-http's `docs/`. The theorem these cases test is
 
 **Reproduce.** `../rattle-http/tools/slice-lock 8-15 -- bash -c 'bazel build //acme/twin:cat_acme_twin
 //acme/laws:cat_acme_laws //acme/model:cat_acme //cli:acmecli 9>&-'` (exit 0), then
-`python3 -I tests/acme_traces.py` and `python3 -I tests/mutations.py --check`. Compiler
-`f33002fb…47e0` (Rattle `3237c14`). The driver `bazel-bin/cli/acmecli` links the laws crate, so the
+`python3 -I tests/acme_traces.py` and `python3 -I tests/mutations.py --check`. Compiler SHA-256
+`f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0` (Rattle
+`3237c1496bb7566637d2bacf51c67d8c984d4e56`). **Last lead-reproduced result** at rattle-cat `6eda2cb`:
+build exit 0, `acmecli` SHA-256 `0d6977f614568851916a328e8bd1c43bfb862de75553867517f156298f093e25`,
+30 traces and 414 checks, 65 harness tests, 21 plant patches matching once, no proof escapes. The driver `bazel-bin/cli/acmecli` links the laws crate, so the
 laws are in its verdict's closure. The traces use fixture keys and an explicit fixture clock; no
 entropy is involved.
 
@@ -39,19 +42,19 @@ entropy is involved.
 | Known-answer traces of the twin (success, deny, lost reply, overlapping finalize, uncertain, expiry, every injection point applicable to A, refusals, overflow) | **Proved** (kernel evaluation) | `acme/twin/specs/Kats.antt`, `OpKats.antt`, `acme/laws/specs/Traces.antt` |
 | H1: per op and per order, `commits ≤ signatures ≤ sign_successes ≤ sign_actions ≤ sign_effects_emitted ≤ 1`, `acks ≤ sign_actions`; two ops never share an order | **Proved**, with `sign_actions` counted from the signer's `Invoked` records, as INTERFACES I4 now defines it (A-CR1, approved in CR-1, rattle-http `6b82fbb`); `acks` are I4's `executed_acks` | `Laws.antt` `H1`, `H1-order`, `op-unique` |
 | H2: unique `(issuer, serial)` across bootstrap and ACME; every emitted `Sign t` comes from the accepted configured approval of `t.op`, with the reservation built from its stored request, the allocated serial and that step's window, `emitted` 0 → 1 and exactly that token appended; tokens once | **Proved** | `H2-unique`, `H2-sign-fresh`, `H2-reservation`, `H2-emission`, `H2-tokens` |
-| H3: stale, duplicate and reordered inputs are no-ops, both directions | **Proved** | `Steps.antt` |
+| H3: stale, duplicate and reordered timed inputs leave the state **after expiry** unchanged (signer inputs: unchanged), both directions; disabled signer inputs and unbound records are no-ops | **Proved** | `Steps.antt`, `Rev3.disabled-run`/`-drop`, `Rev3.unbound-*` |
 | H4: `Uncertain` never re-signs; exactly one matching ok record; resolved only by that `FoundSignature`; `NotSigned` never accepted after execution | **Proved** | `H4-*`, `resolve-step` |
 | H5: a `valid` order (and a successful finalize reply) implies one commit of `Cert(reservation.tbs, sig)` with its exact ok record | **Proved** | `H5`, `H5-exact`, `H5-reply` |
 | H6: committed facts immutable, counters monotone, `valid` stays `valid` | **Proved** | `H6`, `H6-monotone` |
-| H7: a `Sign` implies the accepted finalize (owner, `ready`, payload DER, names, key, authorizations) and the later accepted `Approve`, in the input sequence | **Proved** | `H7`, `H7-history` |
+| H7: an actual `Sign` effect comes from the accepted configured approval, and the input sequence holds the accepted finalize that created its op (owner, `ready`, payload DER, names, key, authorizations) | **Proved** | `H7-from-sign`, `H7-history`, `H7` |
 | H8: under `DenyAll` no step ever emits a `Sign` effect and no op's counter moves; invalid-by-denial ⇔ an accepted `Deny` | **Proved** | `H8-no-sign`, `H8-no-sign-effect`, `H8-denial*`, `H8-deny-history` |
-| H9: ownership before any status; replies only to owners | **Proved** | `Steps.antt`, `Accept.antt` |
-| H10: finalize on a non-ready owned order, and `badCSR`, change nothing | **Proved** | `H10-*` |
+| H9: ownership before any status; every reply, error replies included, goes only to the owner; every deferred finalize reply (200, 403, 500) belongs to the op's original requester | **Proved** | `Steps.H9-*`, `Accept.H9-*`, `H9-deferred-all` |
+| H10: finalize by the owner on a non-ready order, and `badCSR`, leave the state **after expiry** unchanged, with no effect | **Proved** | `H10-not-ready`, `H10-bad-csr` |
 | H11: staged key sets | **Proved** | `H11`, `H11-append-only` |
-| H12: `cat.test` reserved; ACME issues only for the allowed name | **Proved** (for every configuration) | `H12`, `Accept.H12-refused` |
+| H12: for every configuration, nothing names `cfg.reserved` and orders name exactly `[cfg.allowed]`; for the closed phase-1 configuration, the literal `example.test` and never `cat.test` | **Proved** (parameterized: `H12`, `Accept.H12-refused`; production: `H12-production`) | `Laws.antt`, `Accept.antt` |
 | RETRY (A's side of `badNonce` retry) | **Proved** for timed A inputs | `Retry.antt` |
 | `badNonce` retry composition (refusal isolation, single-use nonces, the same logical request) | **Open** (F's `authenticate` and `NonceStore`, Waves 3–4) | PLAN.md §A.5 |
-| The Rattle `transition` equals the twin's `step` on every representable timed A input; the signer stand-in equals `step` on `SignerIn`; `SignAuthorization` is linear | **Proved** | `acme/model/src/acme.rt`, `op.rt`, `lib.rt` |
+| The Rattle `transition` equals the twin's `step` on every representable timed A input; the stand-in signer (`acme/model/src/standin.rt`, never linked into `ca`) equals `step` on `SignerIn` for its exact token; `SignAuthorization` is linear | **Proved** | `acme/model/src/acme.rt`, `op.rt`, `lib.rt` |
 | The driver runs the acceptance traces through the proved transition and reproduces the twin's known answers | **Tested only** | `tests/acme_traces.py` on `bazel-bin/cli/acmecli` |
 | Planted bugs: 12 in the twin (incl. a real denial `Sign` effect, effect-only, and the actual reserved name), m1–m9 in the implementation | **Tested only** (each refused by a proof goal; none caught by neither; plant 9 is refused by the laws only, not by the twin's known answers) | `tests/mutations.py`, `docs/PROOFS.md` §A.2–A.3 |
 | Signer simulation, issuer binding, verified-input provenance, configured policy, production configuration (PLAN.md §A.10) | **Open** (F; B for B-CR1/B-CR5 sign-off) | PLAN.md §A.10 |
@@ -59,7 +62,7 @@ entropy is involved.
 
 **Crypto boundaries.** A's model has none of its own: `VerifiedCsr`, `JwsVerified` and the signer's
 production record are A-local abstractions. Their O1/O2/O3 discharge (I1's wrappers, H-WRAP-VERIFY,
-H-WRAP-SIGN, H-MLDSA-*) is claimed where F binds them (Waves 3–4), never here.
+H-WRAP-SIGN, H-WRAP-KEYGEN, H-TAKEONCE, H-MLDSA-*) is claimed where F binds them (Waves 3–4), never here.
 
 **What is not claimed.** Nothing about bytes on the wire, JWS, nonces, CSR or certificate encoding,
 or signing; no process-level theorem (F's drivers do not exist yet); no uniqueness across restarts;
