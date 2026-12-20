@@ -35,6 +35,10 @@ use rattle_http_shared::sig::{self, CryptoLog, LogIds};
 
 ghost { from Rattle.cat_acme_twin.specs.State use bytes_eqb };
 ghost { use Rattle.rfc9112.specs.Message as msg };
+ghost { use Rattle.cat_acme.specs.Fixture as fixture };
+ghost { use Rattle.rattle_http_shared.specs.Sig as sg };
+ghost { use Rattle.rattle_http_shared.types as ht };
+ghost { from native.List use get_elem? };
 
 /// The clock: sampled once per timed transition (PLAN-F revision 2, B7).
 pub trait Clock {
@@ -95,8 +99,10 @@ pub enum Dispatched {
 
 /// A's state, the production configuration and the signer, with the **serial invariant**
 /// (F-R2 B5): B's intermediate serial counter is A's `next_serial.intermediate`, and the
-/// configuration's serial limit is phase 1's 2^63. A `Core` is rebuilt (and the invariant proved)
-/// after every transition and every signer execution.
+/// configuration's serial limit is phase 1's 2^63; and the **production configuration** (PLAN.md
+/// §A.10, F-R2 B7): the configuration is the twin's `phase1 policy example.test cat.test
+/// not_after` with the bootstrap intermediate's `notAfter` (the issuer binding). A `Core` is
+/// rebuilt (and the invariants proved) after every transition and every signer execution.
 #[derive(Drop)]
 pub struct Core {
     acme: State,
@@ -104,6 +110,7 @@ pub struct Core {
     cfg: Config,
     ghost serials: { signer.4.1 ≡ acme.next_serial.intermediate.value },
     ghost limit: { cfg.serial_limit ≡ 9223372036854775808 },
+    ghost production: { cfg ≡ specs.st.phase1 cfg.policy fixture.example_test fixture.cat_test signer.3.4 },
 }
 
 /// The CA. `core` is `None` only while a dispatch holds it (never between dispatches).
@@ -238,6 +245,43 @@ fn decide(p: Policy) -> Decision
     }
 }
 
+/// (d) The configured policy is the only source of a `PolicyResult` (I-D): this is the one place
+/// that builds one, from the core's immutable production configuration.
+#[total]
+fn policy_input(cfg: &Config, op: OpId) -> Input
+    ensures { result ≡ specs.acme.OpIn (specs.op.PolicyResult op (specs.st.decide cfg.now.policy)) }
+{
+    Input::OpIn(OpInput::PolicyResult(op, decide(cfg.policy)))
+}
+
+/// (c) Verified-input provenance (PLAN.md §A.10 "Verified inputs", F-R2 B7): the finalize request
+/// that reaches A carries exactly B's verified CSR, whose ok `(Verify, CsrSelf, key, …)` entry is
+/// in this dispatch's log, and whose DER is the authenticated payload's.
+fn finalize_input(log: &CryptoLog, who: APrincipal, o: usize, der: Vec<u8>, v: &VerifiedCsr) -> Input
+    requires verified {
+        (m : List ℕ) × (sig : List ℕ)
+        × (get_elem? log.now.entries v.now.3 ≡ Some (sg.entry ht.Verify ht.CsrSelf v.now.1 m sig true))
+    }
+    requires payload { v.now.0 ≡ der }
+    ensures {
+        result ≡ specs.acme.Request (record { principal = who; operation = specs.acme.Finalize (record { ix = o }) der })
+            (Some (Ok (record { der = v.now.0; public = v.now.1; names = [ v.now.2 ] })))
+    }
+{
+    let mut names = Vec::new();
+    names.push(copy(v.name()));
+    let c = Csr { der: copy(v.der()), public: copy(v.public()), names };
+    Input::Request(AcmeRequest { principal: who, operation: Operation::Finalize(OrderId { ix: o }, der) }, Some(Ok(c)))
+}
+
+/// A request with no CSR.
+#[total]
+fn plain(who: APrincipal, operation: Operation) -> Input
+    ensures { result ≡ specs.acme.Request (record { principal = who; operation = operation }) None }
+{
+    Input::Request(AcmeRequest { principal: who, operation }, None)
+}
+
 /// B's CSR refusal as A's `CsrError` (B-CR4: `LogFull` is A's `CsrLogFull`).
 #[total]
 fn csr_error(r: CsrRefusal) -> CsrError {
@@ -317,6 +361,14 @@ impl Ca {
 /// when A allocated one (P1, P1b), so the core's serial invariant holds again.
 fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C)
     -> (Core, Vec<Effect>, Outcome, u64, Option<SerialAlloc>)
+    // (h) One clock sample per timed transition: `result.3` is the one value that this call drew
+    // from the clock, and A's step ran at exactly that time (or, at the counter's end, no step).
+    ensures stepped {
+        transitions.new ≡ transitions.old + 1
+        → (result.0.acme, result.1, result.2) ≡ specs.acme.step core.cfg core.acme input result.3
+    }
+    ensures saturated { (transitions.new ≡ transitions.old + 1 → ⊥) → (transitions.new ≡ transitions.old) × (result.0 ≡ core) }
+    ensures config { result.0.cfg ≡ core.cfg }
 {
     let now = clock.now();
     if *transitions == u64::MAX {
@@ -418,7 +470,8 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
         Decision::Deny => true,
         Decision::Approve(_) => false,
     };
-    let (core, fx, out, now, alloc) = step(core, &mut ca.transitions, Input::OpIn(OpInput::PolicyResult(op, d)), clock);
+    let pin = policy_input(&core.cfg, op);
+    let (core, fx, out, now, alloc) = step(core, &mut ca.transitions, pin, clock);
     let (core, _, auth) = sorted(core, fx);
     let auth = match auth {
         None => {
@@ -759,28 +812,27 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         Principal::NewAccountKey(pk) => APrincipal::NewAccountKey(copy(&pk.to_bytes())),
     };
     let mut vcsr: Option<VerifiedCsr> = None;
-    let mut csr: Option<Result<Csr, CsrError>> = None;
     let mut no_token = false;
-    let operation = match (target, payload) {
-        (Target::NewAccount, _) => Operation::NewAccount,
+    let input = match (target, payload) {
+        (Target::NewAccount, _) => plain(who, Operation::NewAccount),
         (Target::NewOrder, Payload::NewOrder(name)) => match token(src) {
             Some(tok) => {
                 let mut names = Vec::new();
                 names.push(name);
-                Operation::NewOrder(names, tok)
+                plain(who, Operation::NewOrder(names, tok))
             }
             None => {
                 no_token = true;
-                Operation::OtherOperation
+                plain(who, Operation::OtherOperation)
             }
         },
-        (Target::Account(a), _) => Operation::GetAccount(AccountId { ix: a }),
-        (Target::Orders(a), _) => Operation::GetOrders(AccountId { ix: a }),
-        (Target::Order(o), _) => Operation::GetOrder(OrderId { ix: o }),
-        (Target::Authz(z), _) => Operation::GetAuthz(AuthzId { ix: z }),
-        (Target::Challenge(c), Payload::Respond) => Operation::RespondChallenge(ChallengeId { ix: c }),
-        (Target::Challenge(c), _) => Operation::GetChallenge(ChallengeId { ix: c }),
-        (Target::Cert(k), _) => Operation::GetCert(CertId { ix: k }),
+        (Target::Account(a), _) => plain(who, Operation::GetAccount(AccountId { ix: a })),
+        (Target::Orders(a), _) => plain(who, Operation::GetOrders(AccountId { ix: a })),
+        (Target::Order(o), _) => plain(who, Operation::GetOrder(OrderId { ix: o })),
+        (Target::Authz(z), _) => plain(who, Operation::GetAuthz(AuthzId { ix: z })),
+        (Target::Challenge(c), Payload::Respond) => plain(who, Operation::RespondChallenge(ChallengeId { ix: c })),
+        (Target::Challenge(c), _) => plain(who, Operation::GetChallenge(ChallengeId { ix: c })),
+        (Target::Cert(k), _) => plain(who, Operation::GetCert(CertId { ix: k })),
         (Target::Finalize(o), Payload::Finalize(der)) => {
             // B's verify_csr against the order's one name, with A's known keys prohibited, in
             // this dispatch's log.
@@ -790,28 +842,32 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
                 }
                 None => None,
             };
-            if let Some(name) = name {
-                let prohibited = cat_acme::view::known_keys(&core.acme);
-                match pki_csr::verify_csr(&mut log, der.as_slice(), name.as_slice(), prohibited.as_slice()) {
-                    Ok(v) => {
-                        let mut names = Vec::new();
-                        names.push(copy(v.name()));
-                        csr = Some(Ok(Csr { der: copy(v.der()), public: copy(v.public()), names }));
-                        vcsr = Some(v);
+            match name {
+                None => Input::Request(AcmeRequest { principal: who, operation: Operation::Finalize(OrderId { ix: o }, der) }, None),
+                Some(name) => {
+                    let prohibited = cat_acme::view::known_keys(&core.acme);
+                    match pki_csr::verify_csr(&mut log, der.as_slice(), name.as_slice(), prohibited.as_slice()) {
+                        Ok(v) => {
+                            let i = finalize_input(&log, who, o, der, &v);
+                            vcsr = Some(v);
+                            i
+                        }
+                        Err(r) => Input::Request(
+                            AcmeRequest { principal: who, operation: Operation::Finalize(OrderId { ix: o }, der) },
+                            Some(Err(csr_error(r))),
+                        ),
                     }
-                    Err(r) => csr = Some(Err(csr_error(r))),
                 }
             }
-            Operation::Finalize(OrderId { ix: o }, der)
         }
-        (_, _) => Operation::OtherOperation,
+        (_, _) => plain(who, Operation::OtherOperation),
     };
     if no_token {
         ca.core = Some(core);
         return respond(&mut ca.nonces, ca.base.as_slice(), src, render::internal(), date, Path::Early);
     }
     let ops = cat_acme::view::op_count(&core.acme);
-    let (core, pending, out) = step_plain(core, &mut ca.transitions, Input::Request(AcmeRequest { principal: who, operation }, csr), clock);
+    let (core, pending, out) = step_plain(core, &mut ca.transitions, input, clock);
     // Keep the verified CSR by move beside A's operation (B7).
     if cat_acme::view::op_count(&core.acme) > ops {
         while ca.csrs.len() < ops {

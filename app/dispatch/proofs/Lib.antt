@@ -5,7 +5,15 @@ from Rattle.core.specs.Lemmas.Auto use auto, with_lists
 from std.List use append-nil, append_assoc
 from Rattle.cat_dispatch.specs.Lemmas use nonce_count-append
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_end
+from Rattle.rattle_http_shared.specs.Msg use csr_self
+from Rattle.cat_acme.contracts use State-read-Hidden
+from Rattle.rattle_http_shared.contracts use keys-Public65-read-Hidden, keys-AccountKey-read-Hidden, sig-CryptoLog-read-Hidden, sig-LogIds-read-Hidden
+from Rattle.cat_nonce.contracts use NonceStore-read-Hidden
+from Rattle.pki_csr.contracts use VerifiedCsr-read-Hidden
+from Rattle.cat_signer.contracts use Signer-read-Hidden
 from Rattle.cat_dispatch.crate.needs use
+    dispatch-finalize_input-i-requires-clause-verified-goal,
     impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-account-loop-i-preserved-goal,
     impl-KeyLookup-for-Keys-known_key-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-known_key-loop-i-preserved-goal
 
@@ -41,3 +49,15 @@ impl-KeyLookup-for-Keys-known_key-loop-i-preserved known =
   (grind (known.i.is, known.loop-i-test.is, known.len.ensures.value, known.fields_of-self.is),
    grind (inv.1, d, known.deref.ensures.value, known.fields_of-self.is, known.fields_of-value.is, known.if-bytes_eq.is,
           known.bytes_eq.ensures.value, known.to_bytes-have.ensures.value, known.to_bytes-want.ensures.value, known.i.is))
+
+-- (c) The CSR's ok Verify entry is the one that B's `verify_csr` appended to this dispatch's log,
+-- at the index that the `VerifiedCsr` records (B's `ok` clause: the entry is appended at the
+-- log's old length).
+pub dispatch-finalize_input-i-requires-clause-verified {𝓁}
+  : ⦃h1 : State-read-Hidden {𝓁}⦄ → ⦃h2 : keys-Public65-read-Hidden {𝓁}⦄ → ⦃h3 : keys-AccountKey-read-Hidden {𝓁}⦄
+  → ⦃h4 : sig-CryptoLog-read-Hidden {𝓁}⦄ → ⦃h5 : sig-LogIds-read-Hidden {𝓁}⦄ → ⦃h6 : NonceStore-read-Hidden {𝓁}⦄
+  → ⦃h7 : VerifiedCsr-read-Hidden {𝓁}⦄ → ⦃h8 : Signer-read-Hidden {𝓁}⦄
+  → dispatch-finalize_input-i-requires-clause-verified-goal {𝓁}
+dispatch-finalize_input-i-requires-clause-verified generics known =
+  let ok = known.verify_csr.ensures.ok known.in-Ok-verify_csr.field-0 known.in-Ok-verify_csr.is in
+  (csr_self ok.0.0, ok.0.1, grind (ok.7, ok.8, at_end))
