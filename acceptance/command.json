@@ -1,10 +1,12 @@
 {
-  "comment": "The launcher's configuration (acceptance/run.py --provider command). F fills in the verdict paths when the drivers exist. Each driver is started directly from its Bazel verdict output (in Rattle that output is the compiled executable). Driver protocol: rattle-cat README, 'Driver protocol'. Run it only through rattle-http/tools/slice-lock, which sets RATTLE_SLICE.",
+  "comment": "The launcher's configuration (acceptance/run.py --provider command). F fills in the verdict paths when the drivers exist. Each driver is started directly from its Bazel verdict output (in Rattle that output is the compiled executable). Driver protocol: rattle-cat README, 'Driver protocol'. The trusted build writes the build manifest with acceptance/manifest.py right after building the targets; the launcher refuses any driver whose manifest does not match exactly (README, 'Build manifest'). Run it only through rattle-http/tools/slice-lock, which sets RATTLE_SLICE.",
   "ca": {
-    "verdict": "bazel-bin/app/ca.verdict"
+    "verdict": "bazel-bin/app/ca.verdict",
+    "target": "//app:ca"
   },
   "enroll": {
-    "verdict": "bazel-bin/app/enroll.verdict"
+    "verdict": "bazel-bin/app/enroll.verdict",
+    "target": "//app:enroll"
   },
   "repos": [
     "rattle-cat",
@@ -17,5 +19,6 @@
   ],
   "external_checks": true,
   "timeout_s": 600,
-  "module_bazel": "rattle-cat/MODULE.bazel"
+  "module_bazel": "rattle-cat/MODULE.bazel",
+  "manifest": "bazel-bin/cat-build-manifest.json"
 }

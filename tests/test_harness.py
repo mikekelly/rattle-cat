@@ -11,17 +11,21 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "acceptance"))
 sys.path.insert(0, os.path.join(ROOT, "evidence"))
 
 import cases  # noqa: E402
+import manifest  # noqa: E402
 import run  # noqa: E402
 import validate  # noqa: E402
 
@@ -375,6 +379,363 @@ class Launcher(unittest.TestCase):
         cfg["ca"]["verdict"] = "/nonexistent/ca.verdict"
         r = run.run_command("success", cfg, keep=False)
         self.assertTrue(r.error.startswith("not built"))
+
+
+def git(path, *args):
+    subprocess.run(["git", "-C", path, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+
+def write(path, text, mode="w"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, mode) as f:
+        f.write(text)
+
+
+def commit_all(path):
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", "x")
+
+
+STAND_IN_MODULE = """\
+module(name = "rattle_cat")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)
+
+bazel_dep(name = "rattle_sib")
+local_path_override(
+    module_name = "rattle_sib",
+    path = "../rattle-sib",
+)
+
+git_override(
+    module_name = "rattle_mldsa",
+    commit = "f36032f396461e2c6e6f765230f46ea36685694d",
+)
+"""
+
+STAND_IN_APP_BUILD = """\
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# A comment that says proved = False, axioms = ["x"] or cc_deps = [] does not count.
+rattle_binary(
+    name = "ca",
+    deps = [
+        "//app/lib",
+        "@rattle_sib//lib:sib",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_binary(
+    name = "enroll",
+    deps = ["//app/lib:lib", "@rattle//library/std"],
+)
+"""
+
+STAND_IN_LIB_BUILD = """\
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "{name}",
+    deps = ["@rattle//library/std"],
+)
+"""
+
+
+class BuildManifest(unittest.TestCase):
+    """B4. A stand-in workspace whose layout is the real one: sibling repos under a code root,
+    `bazel-bin` a link into an output tree, a Rattle checkout with its compiler. Its drivers are
+    stand-ins, so even a fully attested run must never integrate."""
+
+    def setUp(self):
+        os.environ["RATTLE_SLICE"] = "8-15"
+        self.tmp = tempfile.mkdtemp(prefix="cat-manifest-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        code = self.code = os.path.join(self.tmp, "code")
+        self.ws = os.path.join(code, "rattle-cat")
+        self.sib = os.path.join(code, "rattle-sib")
+        self.rattle = os.path.join(code, "rattle")
+        self.out = os.path.join(self.tmp, "output-base", "execroot", "_main", "bazel-out", "k8-fastbuild", "bin")
+        write(os.path.join(self.ws, "MODULE.bazel"), STAND_IN_MODULE)
+        write(os.path.join(self.ws, "app", "BUILD.bazel"), STAND_IN_APP_BUILD)
+        write(os.path.join(self.ws, "app", "lib", "BUILD.bazel"), STAND_IN_LIB_BUILD.format(name="lib"))
+        write(os.path.join(self.ws, ".gitignore"), "/bazel-*\n")
+        write(os.path.join(self.sib, "lib", "BUILD.bazel"), STAND_IN_LIB_BUILD.format(name="sib"))
+        write(os.path.join(self.rattle, "rattle", "build", "rattle"), "a stand-in compiler\n")
+        write(os.path.join(self.rattle, ".gitignore"), "/rattle/build/\n")
+        write(os.path.join(self.rattle, "README"), "stand-in toolchain checkout\n")
+        for repo in (self.ws, self.sib, self.rattle):
+            git(repo, "init", "-q")
+            commit_all(repo)
+        os.makedirs(self.out)
+        os.symlink(self.out, os.path.join(self.ws, "bazel-bin"))
+        for role in ("ca", "enroll"):
+            self.build(role, FAKE_DRIVER)
+        # The stand-in compiler stands for the pinned one; test_the_pin_is_rattles checks the real pin.
+        compiler = manifest.sha256_file(os.path.join(self.rattle, "rattle", "build", "rattle"))
+        patch = mock.patch.object(manifest, "REQUIRED_COMPILER_SHA256", compiler)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def tearDown(self):
+        os.environ.pop("RATTLE_SLICE", None)
+
+    def build(self, role, script):
+        """What Bazel leaves for a proved binary: NAME.verdict, and NAME, its published copy."""
+        text = (script.replace("ROLE", repr(role)).replace("FIXTURES", repr(os.path.join(ROOT, "fixtures")))
+                .replace("TOKEN_OVERRIDE", repr("")).replace("EXIT", "0"))
+        for path in (os.path.join(self.out, "app", role + ".verdict"), os.path.join(self.out, "app", role)):
+            if os.path.exists(path):
+                os.chmod(path, stat.S_IRWXU)
+            write(path, text)
+            os.chmod(path, stat.S_IRUSR | stat.S_IXUSR)
+
+    def config(self):
+        return {"workspace": self.ws, "code_root": self.code, "repos": ["rattle-cat", "rattle-sib"],
+                "module_bazel": "rattle-cat/MODULE.bazel", "external_checks": False, "timeout_s": 60,
+                "ca": {"verdict": "bazel-bin/app/ca.verdict", "target": "//app:ca"},
+                "enroll": {"verdict": "bazel-bin/app/enroll.verdict", "target": "//app:enroll"}}
+
+    def problems(self, cfg=None):
+        found, by_role = manifest.check(cfg or self.config())
+        return found + [p for r in manifest.ROLES for p in by_role[r]]
+
+    def assert_never_checked(self, cfg, case="deny", roles=("ca", "enroll")):
+        r = run.run_command(case, cfg, keep=False)
+        self.assertFalse(r.integration_ok)
+        for item, kind in r.crossed.items():
+            if item.split(":", 1)[0] in roles:
+                self.assertNotEqual(kind, "checked", item)
+        return r
+
+    def test_missing_manifest(self):
+        self.assertIn("manifest_missing", self.problems())
+        r = self.assert_never_checked(self.config())
+        self.assertIn("manifest_missing", r.integration_problems)
+
+    def test_consistent_manifest_attests_while_stand_ins_still_never_integrate(self):
+        manifest.write(self.config())
+        self.assertEqual(self.problems(), [])
+        with open(os.path.join(self.out, "cat-build-manifest.json")) as f:
+            recorded = json.load(f)
+        self.assertEqual(recorded["format"], "rattle-cat-build-manifest-v1")
+        self.assertEqual([p["package"] for p in recorded["proof"]["packages"]],
+                         ["rattle-cat//app", "rattle-cat//app/lib", "rattle-sib//lib"])
+        self.assertEqual(recorded["proof"]["violations"], [])
+        self.assertEqual(recorded["proof"]["unscanned_modules"], [])
+        for case in cases.CASES:
+            r = run.run_command(case, self.config(), keep=False)
+            self.assertTrue(r.trace_ok, (case, r.error, r.trace and r.trace.failures))
+            self.assertIn("checked", set(r.crossed.values()))
+            self.assertFalse(any(p.startswith("manifest_") or "_manifest_" in p or "not_a_bazel_output" in p
+                                 for p in r.integration_problems), r.integration_problems)
+            self.assertFalse(r.integration_ok)
+            self.assertTrue(any("external_check_missing" in p for p in r.integration_problems))
+
+    def test_executable_digest_mismatch(self):
+        manifest.write(self.config())
+        self.build("ca", FAKE_DRIVER + "# rebuilt after the manifest\n")
+        found = self.problems()
+        self.assertIn("ca_manifest_digest_mismatch", found)
+        self.assertNotIn("enroll_manifest_digest_mismatch", found)
+        r = self.assert_never_checked(self.config(), roles=("ca",))
+        self.assertIn("checked", {k for i, k in r.crossed.items() if i.startswith("enroll:")})
+
+    def test_published_copy_differing_from_the_verdict(self):
+        path = os.path.join(self.out, "app", "ca")
+        os.chmod(path, stat.S_IRWXU)
+        write(path, "#!/bin/sh\nexit 0\n")
+        manifest.write(self.config())
+        self.assertIn("ca_published_executable_differs_from_verdict", self.problems())
+
+    def test_dirty_pin(self):
+        manifest.write(self.config())
+        write(os.path.join(self.sib, "lib", "edit.rs"), "// an uncommitted edit\n")
+        found = self.problems()
+        self.assertIn("manifest_mismatch revisions", found)
+        self.assertIn("manifest_dirty_or_unknown_revisions", found)
+        manifest.write(self.config())
+        self.assertEqual([p for p in self.problems() if p.startswith("manifest_mismatch")], [])
+        self.assertIn("manifest_dirty_or_unknown_revisions", self.problems())
+        self.assert_never_checked(self.config())
+
+    def test_new_commit_after_the_build(self):
+        manifest.write(self.config())
+        write(os.path.join(self.sib, "lib", "edit.rs"), "// committed after the build\n")
+        commit_all(self.sib)
+        self.assertIn("manifest_mismatch revisions", self.problems())
+
+    def test_all_zero_compiler_digest(self):
+        os.remove(os.path.join(self.rattle, "rattle", "build", "rattle"))
+        facts, _ = manifest.write(self.config())
+        self.assertEqual(facts["rattle"]["compiler_sha256"], "0" * 64)
+        self.assertIn("manifest_compiler_digest_zero", self.problems())
+        self.assert_never_checked(self.config())
+
+    def test_wrong_compiler_digest(self):
+        manifest.write(self.config())
+        write(os.path.join(self.rattle, "rattle", "build", "rattle"), "another compiler\n")
+        found = self.problems()
+        self.assertIn("manifest_mismatch rattle", found)
+        self.assertIn("manifest_compiler_digest_not_pinned", found)
+        manifest.write(self.config())
+        self.assertIn("manifest_compiler_digest_not_pinned", self.problems())
+        self.assert_never_checked(self.config())
+
+    def test_modified_toolchain_checkout(self):
+        manifest.write(self.config())
+        write(os.path.join(self.rattle, "README"), "edited\n")
+        self.assertIn("manifest_rattle_checkout_dirty_or_unknown", self.problems())
+
+    def test_proof_configuration_violation_in_a_dependency(self):
+        build = os.path.join(self.sib, "lib", "BUILD.bazel")
+        write(build, STAND_IN_LIB_BUILD.format(name="sib").replace("    deps", "    proved = False,\n    deps"))
+        commit_all(self.sib)
+        manifest.write(self.config())
+        found = self.problems()
+        self.assertIn("manifest_proof_violation proved_false rattle-sib//lib", found)
+        self.assertFalse(any(p.startswith("manifest_mismatch") for p in found))
+        self.assert_never_checked(self.config())
+
+    def test_every_proof_configuration_violation_is_found(self):
+        build = os.path.join(self.ws, "app", "lib", "BUILD.bazel")
+        plain = STAND_IN_LIB_BUILD.format(name="lib")
+        for kind, edit in [
+            ("proved_false", plain.replace("    deps", "    proved = PROVED,\n    deps")),
+            ("unproved", plain.replace("    deps", '    unproved = ["lib::slow"],\n    deps')),
+            ("unproved", plain.replace("    deps", '    unproved_tests = ["tests::t"],\n    deps')),
+            ("axioms", plain.replace("    deps", '    axioms = ["Prim.Axiom.lem"],\n    deps')),
+            ("foreign_code", plain.replace("    deps", "    cc_deps = [],\n    deps")),
+            ("load_outside_rattle_rules", 'load("//tools:defs.bzl", "rattle_library")\n' + plain),
+            ("unresolved_deps", plain.replace('deps = ["@rattle//library/std"]', "deps = DEPS")),
+            ("unresolved_deps", plain.replace('deps = ["@rattle//library/std"]',
+                                              'deps = ["@rattle//library/std"] + MORE')),
+            ("target_not_found", plain.replace('name = "lib"', 'name = "other"')),
+        ]:
+            with self.subTest(kind=kind, edit=edit):
+                write(build, edit)
+                found = manifest.collect(self.config())["proof"]["violations"]
+                self.assertTrue(any(v.startswith(kind + " ") for v in found), found)
+        write(build, plain)
+        self.assertEqual(manifest.collect(self.config())["proof"]["violations"], [])
+        os.remove(build)
+        self.assertIn("package_missing rattle-cat//app/lib", manifest.collect(self.config())["proof"]["violations"])
+
+    def test_driver_must_be_a_rattle_binary(self):
+        build = os.path.join(self.ws, "app", "BUILD.bazel")
+        write(build, STAND_IN_APP_BUILD.replace('rattle_binary(\n    name = "enroll"', 'sh_binary(\n    name = "enroll"'))
+        self.assertIn("driver_not_rattle_binary rattle-cat//app:enroll",
+                      manifest.collect(self.config())["proof"]["violations"])
+
+    def test_listed_axioms_beside_the_verdict(self):
+        write(os.path.join(self.out, "app", "ca.verdict.axioms"), "Prim.Axiom.lem\n")
+        manifest.write(self.config())
+        self.assertIn("ca_verdict_lists_axioms", self.problems())
+
+    def test_override_mismatch(self):
+        manifest.write(self.config())
+        module = os.path.join(self.ws, "MODULE.bazel")
+        write(module, STAND_IN_MODULE.replace("f36032f396461e2c6e6f765230f46ea36685694d", "1" * 40))
+        commit_all(self.ws)
+        found = self.problems()
+        self.assertIn("manifest_mismatch module", found)
+        self.assert_never_checked(self.config())
+
+    def test_lock_file_after_the_build(self):
+        manifest.write(self.config())
+        write(os.path.join(self.ws, "MODULE.bazel.lock"), "{}\n")
+        self.assertIn("manifest_mismatch module", self.problems())
+
+    def test_local_override_outside_the_pinned_repos(self):
+        other = os.path.join(self.code, "rattle-other")
+        write(os.path.join(other, "lib", "BUILD.bazel"), STAND_IN_LIB_BUILD.format(name="sib"))
+        write(os.path.join(self.ws, "MODULE.bazel"), STAND_IN_MODULE.replace("../rattle-sib", "../rattle-other"))
+        commit_all(self.ws)
+        manifest.write(self.config())
+        self.assertIn("manifest_override_not_revision_pinned rattle_sib", self.problems())
+
+    def test_copy_outside_the_build(self):
+        manifest.write(self.config())
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        shutil.copy(os.path.join(self.out, "app", "ca.verdict"), os.path.join(elsewhere, "ca.verdict"))
+        cfg = self.config()
+        cfg["ca"]["verdict"] = os.path.join(elsewhere, "ca.verdict")
+        found = self.problems(cfg)
+        self.assertIn("ca_executable_not_a_bazel_output", found)
+        self.assertIn("ca_manifest_mismatch", found)
+        self.assert_never_checked(cfg, roles=("ca",))
+
+    def test_link_from_the_build_to_a_copy_outside_it_even_with_a_fresh_manifest(self):
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        verdict = os.path.join(self.out, "app", "enroll.verdict")
+        shutil.copy(verdict, os.path.join(elsewhere, "enroll.verdict"))
+        os.chmod(verdict, stat.S_IRWXU)
+        os.remove(verdict)
+        os.symlink(os.path.join(elsewhere, "enroll.verdict"), verdict)
+        manifest.write(self.config())
+        self.assertIn("enroll_executable_not_a_bazel_output", self.problems())
+        self.assert_never_checked(self.config(), roles=("enroll",))
+
+    def test_a_bazel_looking_path_outside_the_output_tree_is_not_attested(self):
+        # The pathname heuristic that this replaces would have accepted this path.
+        fake = os.path.join(self.tmp, "x", "bazel-out", "k8-fastbuild", "bin", "app")
+        os.makedirs(fake)
+        shutil.copy(os.path.join(self.out, "app", "ca.verdict"), os.path.join(fake, "ca.verdict"))
+        cfg = self.config()
+        cfg["ca"]["verdict"] = os.path.join(fake, "ca.verdict")
+        manifest.write(cfg)
+        self.assertIn("ca_executable_not_a_bazel_output", self.problems(cfg))
+
+    def test_executable_is_its_targets_verdict(self):
+        cfg = self.config()
+        cfg["ca"]["target"] = "//app:enroll"
+        manifest.write(cfg)
+        self.assertIn("ca_executable_is_not_its_targets_verdict", self.problems(cfg))
+
+    def test_forged_or_unreadable_manifests(self):
+        path = os.path.join(self.out, "cat-build-manifest.json")
+        facts, _ = manifest.write(self.config())
+        for name, forged in [("unknown_section", dict(facts, extra=1)),
+                             ("drivers", dict(facts, drivers=facts["drivers"][:1])),
+                             ("proof", dict(facts, proof=dict(facts["proof"], violations=["x"])))]:
+            with self.subTest(name=name):
+                write(path, json.dumps(forged))
+                self.assertIn(f"manifest_mismatch {name}", self.problems())
+        for raw in ("not json", json.dumps(dict(facts, format="v0")), "[]"):
+            write(path, raw)
+            self.assertIn("manifest_unreadable", self.problems())
+
+    def test_generator_command(self):
+        cmd = [sys.executable, "-I", os.path.join(ROOT, "acceptance", "manifest.py"), "--config"]
+        cfg_path = os.path.join(self.tmp, "command.json")
+        write(cfg_path, json.dumps(self.config()))
+        env = {k: v for k, v in os.environ.items() if k != "RATTLE_SLICE"}
+        self.assertEqual(subprocess.run(cmd + [cfg_path], env=env, capture_output=True).returncode, 2)
+        # In a fresh process the real pin applies, so the stand-in compiler is refused.
+        r = subprocess.run(cmd + [cfg_path], env=dict(env, RATTLE_SLICE="8-15"), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("manifest_compiler_digest_not_pinned", r.stdout)
+        self.assertTrue(os.path.exists(os.path.join(self.out, "cat-build-manifest.json")))
+        os.chmod(os.path.join(self.out, "app", "ca.verdict"), stat.S_IRWXU)
+        os.remove(os.path.join(self.out, "app", "ca.verdict"))
+        r = subprocess.run(cmd + [cfg_path], env=dict(env, RATTLE_SLICE="8-15"), capture_output=True)
+        self.assertEqual(r.returncode, 3)
+
+
+class Pin(unittest.TestCase):
+    def test_the_pin_is_rattles(self):
+        pinned = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
+        self.assertEqual(manifest.REQUIRED_COMPILER_SHA256, pinned)
+        self.assertEqual(run.REQUIRED_COMPILER_SHA256, pinned)
+        with open(os.path.join(ROOT, "acceptance", "command.json")) as f:
+            self.assertIn("rattle-sha2-sha256", json.load(f)["repos"])
 
 
 if __name__ == "__main__":

@@ -20,7 +20,9 @@ Providers:
            * merges their observation files into schema-v1 evidence;
            * fills `run.revisions`, `run.pins`, `run.rattle` and `run.executables` itself.
            An item counts as crossed by checked code only when the process that owns it reported
-           it, and that process was launched here from an executable inside a Bazel output tree.
+           it, and that process was launched here from an executable that the build manifest
+           attests: before launching, the launcher recomputes every fact the manifest binds
+           (acceptance/manifest.py) and requires exact equality.
            Everything this launcher does is trusted test code (THEOREM.md, A-LAUNCH).
 
 Exit status: 0 when every requested case's trace passes (and, with --require-integration,
@@ -30,7 +32,6 @@ and it touches no trust store.
 """
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -43,26 +44,21 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-CODE = os.path.dirname(ROOT)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "evidence"))
 
 import cases  # noqa: E402
+import manifest  # noqa: E402
 import validate  # noqa: E402
 
 FIXTURES = os.path.join(ROOT, "fixtures")
 COMMAND_CONFIG = os.path.join(HERE, "command.json")
-REQUIRED_COMPILER_SHA256 = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
+REQUIRED_COMPILER_SHA256 = manifest.REQUIRED_COMPILER_SHA256
 FRAGMENT_KEYS = {"role", "token", "items", "fixture", "connections", "credentials", "fingerprint_observations",
                  "enrollment", "acme", "http", "health", "claims", "outcome"}
 
 
-def sha256_file(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+sha256_file = manifest.sha256_file
 
 
 class Run:
@@ -121,40 +117,20 @@ def run_fixture(case):
 # Command provider: the launcher
 
 
-def build_manifest(config):
-    """Facts the launcher establishes itself rather than accepting from a driver."""
-    revisions = []
-    for repo in config.get("repos", []):
-        path = os.path.join(CODE, repo)
-        try:
-            commit = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
-                                    check=True).stdout.strip()
-            dirty = subprocess.run(["git", "-C", path, "status", "--porcelain"], capture_output=True, text=True,
-                                   check=True).stdout.strip()
-            revisions.append({"repo": repo, "commit": commit, "clean": dirty == ""})
-        except (OSError, subprocess.CalledProcessError):
-            revisions.append({"repo": repo, "commit": "0" * 40, "clean": False})
+def evidence_facts(config):
+    """The run.revisions, run.pins and run.rattle that the launcher writes into the evidence itself
+    rather than accepting from a driver. The build manifest binds more (acceptance/manifest.py)."""
+    revisions = manifest.revisions(config)
     pins = []
     try:
-        with open(os.path.join(CODE, config.get("module_bazel", "rattle-cat/MODULE.bazel"))) as f:
+        with open(manifest.paths(config)["module_bazel"]) as f:
             text = f.read()
         for m in re.finditer(r'git_override\(\s*module_name\s*=\s*"([a-z0-9_]+)",\s*commit\s*=\s*"([0-9a-f]{40})"', text):
             pins.append({"module": m.group(1), "commit": m.group(2)})
     except OSError:
         pass
-    rattle_dir = os.path.join(CODE, "rattle")
-    try:
-        rattle_commit = subprocess.run(["git", "-C", rattle_dir, "rev-parse", "HEAD"], capture_output=True,
-                                       text=True, check=True).stdout.strip()
-        compiler = sha256_file(os.path.join(rattle_dir, "rattle", "build", "rattle"))
-    except (OSError, subprocess.CalledProcessError):
-        rattle_commit, compiler = "0" * 40, "0" * 64
-    return revisions, pins, {"commit": rattle_commit, "compiler_sha256": compiler}
-
-
-def in_bazel_output(path):
-    real = os.path.realpath(path)
-    return "/bazel-out/" in real or "/_bazel_" in real or "/execroot/" in real
+    rattle = manifest.rattle(config)
+    return revisions, pins, {"commit": rattle["commit"], "compiler_sha256": rattle["compiler_sha256"]}
 
 
 def wait_for(path, proc, timeout):
@@ -208,8 +184,8 @@ def verify_chain(run, run_dir):
         run.external.add(("verify_chain", "enrolled_chain"))
 
 
-def merge(run, case, token, fragments, manifest, executables):
-    revisions, pins, rattle = manifest
+def merge(run, case, token, fragments, facts, executables):
+    revisions, pins, rattle = facts
     attested = {e["role"] for e in executables if e["attested"]}
     executables = [{"role": e["role"], "sha256": e["sha256"]} for e in executables]
     ev = {"schema_version": 1, "connections": [], "credentials": [], "fingerprint_observations": [],
@@ -266,18 +242,23 @@ def run_command(case, config, keep):
     run = Run(case, "command")
     drivers = {}
     for role in ("ca", "enroll"):
-        path = os.path.join(ROOT, config[role]["verdict"])
+        path = manifest.verdict_path(config, role)
         if not os.path.isfile(path):
             run.error = f"not built: {config[role]['verdict']}"
             for item in cases.ALL_ITEMS:
                 run.crossed[item] = "not_crossed"
             return run
         drivers[role] = path
-    manifest = build_manifest(config)
-    executables = [{"role": r, "sha256": sha256_file(p), "attested": in_bazel_output(p)} for r, p in drivers.items()]
-    for e in executables:
-        if not e["attested"]:
-            run.integration_problems.append(f"{e['role']}_executable_not_a_bazel_output")
+    facts = evidence_facts(config)
+    # B4: a driver is attested only when the build manifest matches what this launcher recomputes,
+    # exactly, before anything is launched. This replaces the former pathname heuristic.
+    manifest_problems, role_problems = manifest.check(config)
+    run.integration_problems.extend(manifest_problems)
+    executables = []
+    for r, p in drivers.items():
+        run.integration_problems.extend(role_problems[r])
+        executables.append({"role": r, "sha256": sha256_file(p),
+                            "attested": not manifest_problems and not role_problems[r]})
     token = secrets.token_hex(16)
     run_dir = tempfile.mkdtemp(prefix=f"cat-{case}-")
     slice_ = os.environ.get("RATTLE_SLICE")
@@ -325,8 +306,12 @@ def run_command(case, config, keep):
                 fragments[role] = json.loads(raw)
             except (OSError, ValueError):
                 run.integration_problems.append(f"no_{role}_observations")
+        for e in executables:
+            if sha256_file(drivers[e["role"]]) != e["sha256"]:
+                run.integration_problems.append(f"{e['role']}_executable_changed_during_run")
+                e["attested"] = False
         if run.error is None:
-            ev = merge(run, case, token, fragments, manifest, executables)
+            ev = merge(run, case, token, fragments, facts, executables)
             evaluate(run, json.dumps(ev).encode())
         else:
             for item in cases.ALL_ITEMS:

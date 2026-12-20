@@ -24,8 +24,9 @@ The frozen design is in rattle-http's `docs/`. The theorem these cases test is
 |---|---|---|---|
 | Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. `required items crossed by checked code: 0/30`, `0/21` and `0/24`. Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
 | Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Harness self-tests | `python3 -I tests/test_harness.py` | 36 tests OK. They include Astra's seven W0-R1 counterexamples and its W0-R2 examples, and stand-in drivers run under the launcher that must never integrate. | The harness is test code, outside every theorem |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 59 tests OK. They include Astra's seven W0-R1 counterexamples and its W0-R2 examples, stand-in drivers run under the launcher that must never integrate, and the build-manifest (B4) mismatches. | The harness is test code, outside every theorem |
 | Validate evidence | `python3 -I evidence/validate.py FILE.json` | `valid (schema v1)`, or the first problem. Rejected values are never echoed. | — |
+| Trusted build of the drivers, then their build manifest (once the drivers exist) | `../rattle-http/tools/slice-lock 8-15 -- sh -c 'bazel build //app:ca //app:enroll && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
 | **Phase-1 gate** (once F lands the drivers and the W0-3 obligations) | `../rattle-http/tools/slice-lock 8-15 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, and every external check passed. Today: `not built`, exit 3. | THEOREM.md's ledger: H-WRAP-*, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
 
 Regenerate the fixtures with `python3 -I fixtures/make_fixtures.py`. The harness needs only
@@ -78,16 +79,70 @@ says about itself.
     verification, hostname check, the PQ group, ML-DSA signature algorithms, the suite and ALPN;
     and `openssl verify` of the enrolled chain.
 - **What counts as checked.** An item counts only if the process that owns it reported it, and
-  that process's executable lies inside a Bazel output tree. Otherwise the item is
-  `unattested` or `not_crossed`.
-- **The pathname check is a placeholder.** It is replaced by a build manifest, an F obligation
-  from W0-3 in rattle-http `docs/WORKSTREAMS.md`.
+  that process's executable is attested by the build manifest (below), checked before launch.
+  Otherwise the item is `unattested` or `not_crossed`.
+- **The pathname heuristic is gone.** Until B4 an executable counted when its real path merely
+  looked like a Bazel output (`/bazel-out/` and the like), so a copy under such a path attested.
+  Now the executable must lie inside this workspace's own output tree (the real path of
+  `bazel-bin`) and match the manifest. The problem string `*_executable_not_a_bazel_output` is
+  kept for that containment check.
 - **Provenance and slices.** The compiler digest must equal the pinned Rattle compiler's. The
   launcher must run under `slice-lock`, whose `RATTLE_SLICE` it inherits.
 - **What stays trusted.** The launcher, the Bazel output, Python and OpenSSL are trusted test
   code (THEOREM.md A-LAUNCH).
 
 THEOREM.md lists each scenario's required items and external checks.
+
+## Build manifest (B4)
+
+The trusted build step writes it with `acceptance/manifest.py`, right after `bazel build` of the
+verdict targets and under `slice-lock` (the command is in "Commands"; the generator refuses to
+run without `RATTLE_SLICE`). It goes next to the outputs, at `bazel-bin/cat-build-manifest.json`
+(`manifest` in `command.json`), so a `bazel clean` removes it with them. It is JSON with sorted
+keys and no timestamps, so two builds of the same inputs write the same bytes.
+
+| Section | What it binds |
+|---|---|
+| `format` | `rattle-cat-build-manifest-v1` |
+| `output_root` | The real path of `bazel-bin`: this workspace's output tree |
+| `drivers` | Per role (`ca`, `enroll`): the `target` label, the `verdict` path relative to the output root, its `sha256`, the `published_sha256` of the copy Bazel publishes beside it (`NAME` for `NAME.verdict`), and `axioms_listed` (whether `NAME.verdict.axioms` exists) |
+| `revisions` | Per repo in `command.json`'s `repos` (the `rattle-sha2-sha256` worktree included): `commit` and `clean` (`git status --porcelain`, untracked files count) |
+| `rattle` | The toolchain checkout's `commit`, `clean` (tracked files only: it holds untracked logs and downloads) and `compiler_sha256` of `rattle/rattle/build/rattle` (all zeros when unreadable) |
+| `module` | `module_bazel_sha256`, `lock_sha256` of `MODULE.bazel.lock` (or null) and every `*_override` call in the root `MODULE.bazel` with its string arguments; a `local_path_override` also has the `repo` it resolves to |
+| `proof` | The `targets` built, the `packages` scanned with each BUILD file's SHA-256, the `unscanned_modules` and the `violations` |
+
+**The proof-configuration scan** is the build's attestation that no verdict was weakened. From
+each driver target it follows `deps` and `test_deps` through the workspace and every module with
+a `local_path_override`. It skips `@rattle` (Rattle's trusted base, bound by commit and compiler
+digest) and lists any other module as unscanned. Each scanned BUILD file, with its comments
+removed, must have none of the following anywhere, even in another target of the package:
+`proved = ` anything but `True`; a non-empty `unproved` or `unproved_tests`; non-empty `axioms`;
+`cc_deps` or `rust_deps` (foreign code makes a verdict conditional); a `load` of anything but
+`@rattle//bazel:rules.bzl`. A driver must be a `rattle_binary`. Deps that are not a plain list
+of string labels, a missing package and a missing target are violations too: the scan fails
+closed rather than guess.
+
+**The launcher's check.** Before it launches anything, `run.py --provider command` recomputes
+every section itself (`manifest.collect`) and compares. A driver is attested only when every
+check below passes. Any failure leaves its items `unattested`, so the run cannot integrate.
+
+| Problem string | Meaning |
+|---|---|
+| `manifest_missing`, `manifest_unreadable` | No manifest, or not JSON in this format |
+| `manifest_mismatch SECTION` | A section differs from what the launcher recomputes (`output_root`, `revisions`, `rattle`, `module`, `proof`, `drivers`, `unknown_section`) |
+| `ROLE_manifest_digest_mismatch`, `ROLE_manifest_mismatch` | That driver's executable (or its published copy) has other bytes than the manifest says, or another entry differs |
+| `ROLE_executable_not_a_bazel_output` | Its real path is outside the output tree, for instance a copy elsewhere or a link to one |
+| `ROLE_executable_is_not_its_targets_verdict` | Its path is not `PKG/NAME.verdict` for its `target` |
+| `ROLE_published_executable_differs_from_verdict`, `ROLE_verdict_lists_axioms`, `ROLE_executable_unreadable` | As named |
+| `manifest_dirty_or_unknown_revisions` | A repo is dirty or not a git checkout |
+| `manifest_compiler_digest_zero`, `manifest_compiler_digest_not_pinned` | The compiler is unreadable, or not `f33002fb…47e0` |
+| `manifest_rattle_checkout_dirty_or_unknown` | The toolchain checkout has modified tracked files |
+| `manifest_module_bazel_missing`, `manifest_override_not_revision_pinned MODULE`, `manifest_toolchain_override_not_the_pinned_rattle` | A local override points outside the repos whose revisions are bound, or Rattle is not `../rattle/rattle` |
+| `manifest_proof_violation KIND PACKAGE` | The scan found `proved_false`, `unproved`, `axioms`, `foreign_code`, `load_outside_rattle_rules`, `unresolved_deps`, `package_missing`, `target_not_found` or `driver_not_rattle_binary` |
+| `ROLE_executable_changed_during_run` | Its bytes changed between the check and the end of the run |
+
+The earlier checks stay as they were: `dirty_or_unknown_revisions`, `no_pins_found` and
+`compiler_digest_not_the_pinned_rattle_compiler` over the evidence the launcher fills in.
 
 ## Driver protocol (for F)
 
