@@ -275,11 +275,13 @@ fn main() -> u8 {
                 if x.transitions > 0 {
                     seen.transitioned = true;
                 }
-                if x.signer_runs > 0 {
-                    seen.signer = true;
-                }
+                // CR-10: the signer is credited only from a successful execution. An ok production
+                // record arises exactly from a `Produced` result (the twin's `run_record`), so
+                // `leaves` counts those; `signer_runs` (`Invoked`) also counts failed and unsigned
+                // executions and credits nothing.
                 if x.leaves > 0 {
                     seen.leaf = true;
+                    seen.signer = true;
                 }
                 match resp {
                     Some(r) => {

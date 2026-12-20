@@ -28,11 +28,18 @@ from Rattle.cat_dispatch.crate.needs use
     impl-Ca-bootstrap-invariant_of-core-goal, step_at-invariant_of-result-3-goal,
     execute-invariant_of-result-in-Produced-goal, execute-invariant_of-result-in-Failed-2-goal, execute-invariant_of-result-in-Unsigned-2-goal, cert_der-returns-goal,
     dispatch-finalize_input-i-requires-clause-verified-goal,
+    dispatch-returns-clause-authenticated-goal, dispatch-returns-clause-csr_verified-goal,
     impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-account-loop-i-preserved-goal,
     impl-KeyLookup-for-Keys-known_key-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-known_key-loop-i-preserved-goal
 
 from Rattle.cat_dispatch.crate.needs use trail-diff-loop-i-preserved-goal, obs-op_at-returns-goal, obs-orders_of-loop-i-preserved-goal
 from native.List use get_elem?-eq-none
+from native.List use get_elem?
+from Rattle.cat_dispatch.specs.Lemmas use kept-grown, result-cases, lt-cases
+from Rattle.pki_csr.specs use check
+from Rattle.rattle_http_shared.types use LOG_LIMIT
+from Rattle.rattle_http_shared.specs.Sig use Entry as SigEntry
+from RattleGenerated.Prelude use ℕ, Some
 from Rattle.cat_dispatch.specs.Trail use dl, emit, dl-step-in, dl-step-out
 from Rattle.cat_dispatch.specs.Obs use count_issued-le, count_boot-le, count_invoked-le, count_ok-le, obs_from-step
 from RattleGenerated.Prelude use drop, ◌++◌, ◌+◌, ◌<◌, ◌≤◌, length
@@ -84,7 +91,8 @@ dispatch-finalize_input-i-requires-clause-verified generics known =
 
 -- (f) The bootstrap state has no record and no store: the DER store starts empty.
 pub impl-Ca-bootstrap-invariant_of-core {𝓁}
-  : ⦃h1 : State-read-Hidden {𝓁}⦄ → ⦃h2 : keys-TlsLeafKey-read-Hidden {𝓁}⦄ → ⦃h3 : sig-LogIds-read-Hidden {𝓁}⦄
+  : ⦃h1 : State-read-Hidden {𝓁}⦄ → ⦃h2 : keys-TlsLeafKey-read-Hidden {𝓁}⦄ → ⦃h0 : sig-CryptoLog-read-Hidden {𝓁}⦄
+  → ⦃h3 : sig-LogIds-read-Hidden {𝓁}⦄
   → ⦃h4 : NonceStore-read-Hidden {𝓁}⦄ → ⦃h5 : VerifiedCsr-read-Hidden {𝓁}⦄ → ⦃h6 : issue-IssuerIds-read-Hidden {𝓁}⦄
   → ⦃h7 : IssuedCertificate-read-Hidden {𝓁}⦄ → ⦃h8 : Signer-read-Hidden {𝓁}⦄
   → impl-Ca-bootstrap-invariant_of-core-goal {𝓁}
@@ -242,3 +250,70 @@ obs-orders_of-loop-i-preserved known =
   let st = obs_from-step known.args.s.now known.args.errs.now known.orders-xs.result.now known.loop-i.i known.element-xs.value known.element-xs.is in
   (omega (known.i.is, known.loop-i-test.is, known.len.ensures.value),
    grind (inv.1, st, known.push.ensures.value, known.observe.ensures.value, known.i.is, append_assoc))
+
+-- (h) CR-10: the log that `ca.log` keeps is this dispatch's own, drawn fresh from `ids` (nothing
+-- draws before it), and it holds C's ok Jws verify entry for this request at the index that
+-- `authenticate`'s `ok` names; B's `verify_csr` keeps every entry (each of its three cases leaves
+-- the entries as they were or appends to them).
+pub dispatch-returns-clause-authenticated {𝓁}
+  : ⦃h1 : State-read-Hidden {𝓁}⦄ → ⦃h2 : keys-Public65-read-Hidden {𝓁}⦄ → ⦃h3 : keys-AccountKey-read-Hidden {𝓁}⦄
+  → ⦃h4 : sig-CryptoLog-read-Hidden {𝓁}⦄ → ⦃h5 : sig-LogIds-read-Hidden {𝓁}⦄ → ⦃h6 : NonceStore-read-Hidden {𝓁}⦄
+  → ⦃h7 : VerifiedCsr-read-Hidden {𝓁}⦄ → ⦃h8 : IssuedCertificate-read-Hidden {𝓁}⦄ → ⦃h9 : Signer-read-Hidden {𝓁}⦄
+  → dispatch-returns-clause-authenticated-goal {𝓁}
+dispatch-returns-clause-authenticated generics known = λ c.
+  let ok = known.authenticate.ensures.ok known.in-Ok.field-0 known.in-Ok.is in
+  let kp : (known.after-match.log.id ≡ known.borrow-authenticate-2.new.id)
+         × ((i : ℕ) (e : SigEntry) → get_elem? known.borrow-authenticate-2.new.entries i ≡ Some e → get_elem? known.after-match.log.entries i ≡ Some e) =
+    elim known.after-match.branch [
+        inl way ↦ (grind (way.log-is), λ i e h. grind (h, way.log-is))
+      | inr (inl way) ↦ (grind (way.log-is), λ i e h. grind (h, way.log-is))
+      | inr (inr (inl way)) ↦ (grind (way.log-is), λ i e h. grind (h, way.log-is))
+      | inr (inr (inr (inl way))) ↦ (grind (way.log-is), λ i e h. grind (h, way.log-is))
+      | inr (inr (inr (inr (inl way)))) ↦ (grind (way.log-is), λ i e h. grind (h, way.log-is))
+      | inr (inr (inr (inr (inr (inl way))))) ↦ (grind (way.log-is), λ i e h. grind (h, way.log-is))
+      | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ (grind (way.log-is), λ i e h. grind (h, way.log-is))
+      | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ (grind (way.log-is), λ i e h. grind (h, way.log-is))
+      | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ (grind (way.log-is), λ i e h. grind (h, way.log-is))
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦ elim way.match-name.branch [
+            inl w ↦ (grind (w.log-is, way.log-is), λ i e h. grind (h, w.log-is, way.log-is))
+          | inr w ↦
+              let v = w.verify_csr.ensures in
+              (grind (v.id, w.log-is, way.log-is),
+               λ i e h. elim (result-cases (check w.as_slice-in-Some-4.result.now w.as_slice-in-Some-5.result.now w.as_slice-in-Some-6.result.now)) [
+                   inl x ↦ grind (h, (v.refused x.0 x.1).1, w.log-is, way.log-is)
+                 | inr x ↦ elim (lt-cases (length known.borrow-authenticate-2.new.entries) LOG_LIMIT) [
+                       inl lt ↦ grind (kept-grown _ _ i e (_, (v.room x.0 x.1 lt).0) h, w.log-is, way.log-is)
+                     | inr ge ↦ grind (h, (v.full x.0 x.1 ge).1, w.log-is, way.log-is) ] ]) ]
+      | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way))))))))) ↦ (grind (way.log-is), λ i e h. grind (h, way.log-is)) ] in
+  (known.after-match.log, grind (known.end-ca),
+   grind (kp.0, known.authenticate.ensures.log_id, known.new_log-log.ensures.value),
+   (known.in-Ok.field-0.jws.entry, ok.9.0, kp.1 _ _ ok.9.3))
+
+-- (h) CR-10: CSR credit only from B's `verify_csr` returning `Ok`, whose `ok` clause appends the
+-- ok CsrSelf verify entry to this dispatch's log, the one that `ca.log` keeps.
+pub dispatch-returns-clause-csr_verified {𝓁}
+  : ⦃h1 : State-read-Hidden {𝓁}⦄ → ⦃h2 : keys-Public65-read-Hidden {𝓁}⦄ → ⦃h3 : keys-AccountKey-read-Hidden {𝓁}⦄
+  → ⦃h4 : sig-CryptoLog-read-Hidden {𝓁}⦄ → ⦃h5 : sig-LogIds-read-Hidden {𝓁}⦄ → ⦃h6 : NonceStore-read-Hidden {𝓁}⦄
+  → ⦃h7 : VerifiedCsr-read-Hidden {𝓁}⦄ → ⦃h8 : IssuedCertificate-read-Hidden {𝓁}⦄ → ⦃h9 : Signer-read-Hidden {𝓁}⦄
+  → dispatch-returns-clause-csr_verified-goal {𝓁}
+dispatch-returns-clause-csr_verified generics known = λ c.
+  elim known.after-match.branch [
+      inl way ↦ absurd (grind (c, known.end-ca, way.csr_ok-is))
+    | inr (inl way) ↦ absurd (grind (c, known.end-ca, way.csr_ok-is))
+    | inr (inr (inl way)) ↦ absurd (grind (c, known.end-ca, way.csr_ok-is))
+    | inr (inr (inr (inl way))) ↦ absurd (grind (c, known.end-ca, way.csr_ok-is))
+    | inr (inr (inr (inr (inl way)))) ↦ absurd (grind (c, known.end-ca, way.csr_ok-is))
+    | inr (inr (inr (inr (inr (inl way))))) ↦ absurd (grind (c, known.end-ca, way.csr_ok-is))
+    | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ absurd (grind (c, known.end-ca, way.csr_ok-is))
+    | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ absurd (grind (c, known.end-ca, way.csr_ok-is))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ absurd (grind (c, known.end-ca, way.csr_ok-is))
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦ elim way.match-name.branch [
+            inl w ↦ absurd (grind (c, known.end-ca, w.csr_ok-is, way.csr_ok-is))
+          | inr w ↦ elim w.match-verify_csr.branch [
+                inl v ↦
+                  let o = w.verify_csr.ensures.ok v.in-Ok-verify_csr.field-0 v.in-Ok-verify_csr.is in
+                  (known.after-match.log, grind (known.end-ca),
+                   (length known.borrow-authenticate-2.new.entries, v.in-Ok-verify_csr.field-0.1, csr_self o.0.0, o.0.1,
+                    grind (o.8, at_end, w.log-is, way.log-is)))
+              | inr v ↦ absurd (grind (c, known.end-ca, v.csr_ok-is, w.csr_ok-is, way.csr_ok-is)) ] ]
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way))))))))) ↦ absurd (grind (c, known.end-ca, way.csr_ok-is)) ]

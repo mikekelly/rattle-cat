@@ -47,6 +47,7 @@ ghost { use Rattle.cat_signer.specs as signer_specs };
 ghost { use Rattle.pki_spec.specs.X509 as x509 };
 ghost { use Rattle.rattle_http_shared.specs.Sig as sg };
 ghost { use Rattle.rattle_http_shared.types as ht };
+ghost { use Rattle.cat_jose_api.specs.Model as jm };
 ghost { from native.List use get_elem? };
 ghost { from RattleGenerated.Prelude use take };
 
@@ -109,11 +110,17 @@ pub enum Path {
 
 /// What one dispatch crossed successfully (CR-9 #3; INTERFACES.md I5's success path): the
 /// operation-specific observations the driver credits, reset at the start of every dispatch.
-/// `authenticated`: `authenticate` returned `Ok` (by its contract, C's `verify_jws` returned `Ok`
-/// with an ok `Jws` entry appended to this dispatch's log); `csr_verified`: B's `verify_csr`
-/// returned `Ok`; `transitions`: A `transition` calls made; `signer_runs`: signer executions
-/// (`Invoked` appended to A's history); `leaves`: ok production records appended (`issue_leaf`
-/// produced a certificate).
+/// Each credit is a proved positive implication, not a stored flag (CR-10; `dispatch`'s clauses):
+/// `authenticated`: `authenticate` returned `Ok`, and this dispatch's own fresh log (kept in
+/// `Ca::log`) holds C's ok `Jws` verify entry over the request's signing input and signature
+/// (`authenticated`); `csr_verified`: B's `verify_csr` returned `Ok`, and the same log holds B's ok
+/// `CsrSelf` verify entry (`csr_verified`); `transitions`: A `transition` calls made (`counted`);
+/// `signer_runs`: signer executions (`Invoked` appended to A's history, `runs`), which also covers
+/// failed and unsigned executions, so the driver credits no item from it; `leaves`: ok production
+/// records appended (`runs`). A's signer row appends exactly one record per execution,
+/// `run_record`, whose `ok` is true exactly for a `Produced` result (acme/twin specs/Op.antt
+/// `run_record`, `signer_step`): `leaves > 0` means the signer produced a signature and
+/// `issue_leaf` a certificate, so the driver credits `ca:signer` and `ca:issue_leaf` from it.
 #[derive(Drop, Clone, Copy)]
 pub struct Crossed {
     pub authenticated: bool,
@@ -200,6 +207,7 @@ pub struct Ca {
     transitions: u64,
     csrs: Vec<Option<VerifiedCsr>>,
     crossed: Crossed,
+    log: Option<CryptoLog>,
     validation: Validation,
     inject: Inject,
     base: Vec<u8>,
@@ -403,6 +411,7 @@ impl Ca {
             transitions: 0,
             csrs: Vec::new(),
             crossed: nothing(),
+            log: None,
             validation,
             inject,
             base: copy(base),
@@ -461,7 +470,8 @@ impl Ca {
     /// What the last dispatch crossed successfully (CR-9 #3): the driver credits its
     /// `authenticate`, `verify_jws`, `verify_csr`, `transition`, `signer` and `issue_leaf` items
     /// from this alone, after each `dispatch` call (`dispatch`'s clauses `quiet`, `ordered`,
-    /// `counted`, `runs`).
+    /// `counted`, `runs`, `authenticated`, `csr_verified`; `signer` from `leaves`, never from
+    /// `signer_runs`).
     pub fn crossed(&self) -> Crossed
         ensures { result ≡ self.now.crossed }
     {
@@ -1121,8 +1131,25 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
           | Some c2 ↦ (ca.new.crossed.3 ≡ specs.count_invoked c2.pair.acme.history - specs.count_invoked c.pair.acme.history)
                      × (ca.new.crossed.4 ≡ specs.count_ok c2.pair.acme.records - specs.count_ok c.pair.acme.records) ] ]
     }
+    // (h) Positive implications (CR-10): each credit is backed by an entry of this dispatch's own
+    // log, kept in `ca.log`: fresh (`sig::new_log`'s id, the first drawn here) and holding C's ok
+    // Jws verify entry over this request's signing input and signature (`authenticate`'s `ok`,
+    // kept by B's `verify_csr`), and, for CSR credit, B's ok CsrSelf verify entry (`verify_csr`'s
+    // `ok`).
+    ensures authenticated {
+        ca.new.crossed.0 ≡ true
+        → (l : _) × (ca.new.log ≡ Some l) × (l.id ≡ ids.old.next)
+          × ((i : ℕ) × (pk : List ℕ)
+             × (get_elem? l.entries i ≡ Some (jm.verify_ok pk (J-Jose.signing_input req.now.body) (J-Jose.sig req.now.body))))
+    }
+    ensures csr_verified {
+        ca.new.crossed.1 ≡ true
+        → (l : _) × (ca.new.log ≡ Some l)
+          × ((i : ℕ) × (k m s : List ℕ) × (get_elem? l.entries i ≡ Some (sg.entry ht.Verify ht.CsrSelf k m s true)))
+    }
 {
     ca.crossed = nothing();
+    ca.log = None;
     let t0 = ca.transitions;
     let (r0, l0) = match &ca.core {
         Some(c) => (obs::invoked_in(&c.pair.acme), obs::ok_in(&c.pair.acme)),
@@ -1174,7 +1201,10 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
     let mut csr_ok = false;
     let core = match ca.core.take() {
         Some(c) => c,
-        None => return respond(&mut ca.nonces, ca.base.as_slice(), src, render::internal(), date, Path::Early),
+        None => {
+            ca.log = Some(log);
+            return respond(&mut ca.nonces, ca.base.as_slice(), src, render::internal(), date, Path::Early);
+        }
     };
     let (_jws, principal, _target, _url, payload) = a.into_parts();
     let who = match principal {
@@ -1235,6 +1265,7 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
     };
     if no_token {
         ca.core = Some(core);
+        ca.log = Some(log);
         return respond(&mut ca.nonces, ca.base.as_slice(), src, render::internal(), date, Path::Early);
     }
     let ops = cat_acme::view::op_count(&core.pair.acme);
@@ -1293,6 +1324,7 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         signer_runs: since(obs::invoked_in(&core.pair.acme), r0),
         leaves: since(obs::ok_in(&core.pair.acme), l0),
     };
+    ca.log = Some(log);
     ca.core = Some(core);
     let lost = match (ca.inject, target, out) {
         (Inject::ResponseDelivery, Target::Finalize(_), Outcome::Reply(HttpReply::Ok200(_))) => true,

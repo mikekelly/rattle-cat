@@ -1,6 +1,7 @@
 -- Lemmas about cat_dispatch's specs.
 
 from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Result, Ok, Err
 from RattleGenerated.Prelude use List, [], cond, true, false, ℕ, ◌++◌, ◌+◌, ◌≡◌, ◌∷◌, ◌<◌, ◌⊎◌, inl, inr
 from Rattle.cat_acme_twin.specs.State use Config, EntryId, State, Stored, SignRecord, IssuerId, Root, Intermediate, Tbs, bytes_eqb, names_eqb, issuer_eqb, tbs_eqb
 from native.Bool use eqb-eq-true_iff
@@ -285,3 +286,22 @@ step-no-sign cfg s (OpIn (SignExecuted o)) now h = grind
 step-no-sign cfg s (OpIn (SignNotExecuted o)) now h = grind
 step-no-sign cfg s (OpIn (SignCompleted o c)) now h = grind
 step-no-sign cfg s (OpIn (Reconcile o f)) now h = grind
+
+-- CR-10 (`dispatch`'s `authenticated` and `csr_verified`): an entry of a list is still there once
+-- the list has grown at its end; the two cases of a result; the two cases of an order.
+pub kept-grown : {A : Type 0} (l m : List A) (i : ℕ) (e : A) → ((r : List A) × (m ≡ l ++ r))
+  → get_elem? l i ≡ Some e → get_elem? m i ≡ Some e
+kept-grown [] m zero e g h = absurd (cc h)
+kept-grown [] m (suc i) e g h = absurd (cc h)
+kept-grown (y ∷ l) m zero e g h = grind (g.1, h)
+kept-grown (y ∷ l) m (suc i) e g h = grind (g.1, kept-grown l (l ++ g.0) i e (g.0, refl) h)
+
+pub result-cases : {A B : Type 0} (x : Result A B) → ((b : B) × (x ≡ Err b)) ⊎ ((a : A) × (x ≡ Ok a))
+result-cases (Err b) = inl (b, refl)
+result-cases (Ok a) = inr (a, refl)
+
+pub lt-cases : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+lt-cases zero zero = inr omega
+lt-cases zero (suc b) = inl omega
+lt-cases (suc a) zero = inr omega
+lt-cases (suc a) (suc b) = elim (lt-cases a b) [ inl h ↦ inl (omega (h)) | inr h ↦ inr (omega (h)) ]

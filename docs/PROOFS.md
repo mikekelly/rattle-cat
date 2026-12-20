@@ -207,8 +207,8 @@ Until one of those exists, f14 stays open.
 `PolicyResult o d` has `d ≡ decide core.pair.cfg.policy`; `step` is the only caller of
 `transition`, so every path through `dispatch` and `resolve` must prove it, and only
 `policy_input`'s result can. `step` also `ensures deny`: under `DenyAll` no step emits a `Sign`
-(lemma `step-no-sign`: only P1 on an approving `PolicyResult` emits one; the core's `production`
-invariant pins the policy for the run).
+(lemma `step-no-sign`: only P1 on an approving `PolicyResult` emits one; that the policy stays the
+launch's across the run is an unproved premise, THEOREM I-D/T5-deny).
 
 **Scope (narrowed after the final review, CR-9 item 6).** What is proved is exactly: the
 `requires` on `step`/`step_plain` (every stepped `PolicyResult` equals `decide` of the `Pair`'s
@@ -246,3 +246,36 @@ CR-9 finding 5 (I4: `Invoked(op)` no later than the signing call). `cat_signer` 
 |---|---|---|---|---|
 | f18 | `Invoked` appended AFTER the signing call: `invoke_once` (B's `issue_by_intermediate`) runs first, the history push follows | `Signer::execute` | `invoke_once-called-requires-clause-invoked` (the history's last entry is `Invoked(op)` at the call) | I4: the signer records `Invoked(op)` no later than its one signing call |
 | f19 | `Invoked` never appended: the signer calls without recording the invocation | `Signer::execute` | `invoke_once-requires-clause-invoked`; then `returns-clause-sim`, `returns-clause-produced`, `returns-clause-failed`, `returns-clause-unsigned` | I4, and the simulation of A's `SignerRun`: the signer's history gains exactly A's `Invoked(op)` |
+
+#### F.1, fifth round: credit from proved success, not stored flags (CR-10)
+
+The re-review's C3: `Ca::crossed` only projected stored flags, and `ordered` related them to each
+other, not to the operations. `Ca` now keeps the dispatch's own log (`log: Option<CryptoLog>`,
+`None` from the start of every dispatch until the log is stored on each path past `authenticate`),
+and `dispatch` proves the positive implications against its entries (`app/dispatch/proofs/Lib.antt`,
+lemmas `kept-grown`, `result-cases`, `lt-cases` in `specs/Lemmas.antt`):
+
+- `authenticated`: `crossed.authenticated ≡ true → (l : _) × (ca.new.log ≡ Some l) × (l.id ≡ ids.old.next) × ((i : ℕ) × (pk : List ℕ) × (get_elem? l.entries i ≡ Some (jm.verify_ok pk (J-Jose.signing_input req.now.body) (J-Jose.sig req.now.body))))`.
+  The log is the fresh one from `sig::new_log` (nothing draws an id before it); the entry is
+  `authenticate`'s `ok` term, and B's `verify_csr` keeps it in each of its cases (refused and full:
+  entries unchanged; room: appended).
+- `csr_verified`: `crossed.csr_verified ≡ true → (l : _) × (ca.new.log ≡ Some l) × ((i : ℕ) × (k m s : List ℕ) × (get_elem? l.entries i ≡ Some (sg.entry ht.Verify ht.CsrSelf k m s true)))`,
+  from `verify_csr`'s `ok` (`k` is the `VerifiedCsr`'s key, `m`, `s` the CRI and signature it read).
+  Not proved here: that the CSR is the authenticated payload's DER (clause (c)'s `finalize_input`
+  states that for A's input, not for this credit).
+- Signer credit: the driver (`app/ca`) credits `ca:signer` with `ca:issue_leaf` from
+  `crossed.leaves > 0` only. `runs` proves `leaves` is the growth of `count_ok` over A's records, and
+  A's signer row appends exactly one `run_record` per execution, whose `ok` is true exactly for
+  `Produced` (acme/twin `specs/Op.antt` `run_record`, `signer_step`). This link is by the twin's
+  definition and is cited, not restated as a `dispatch` clause. `signer_runs` (`Invoked`, which also
+  covers failed and unsigned executions) credits nothing.
+
+Plants, each built alone (`slice-lock 16-23`) and reverted, both refused by proof:
+
+| Bug | First refused goal | Intended property |
+|---|---|---|
+| CSR credit stored true on every authenticated path (`csr_verified: true`) | `dispatch-returns-clause-csr_verified` (a non-finalize arm) | CSR credit only with B's ok CsrSelf entry |
+| A fresh, empty log stored instead of the dispatch's (`ca.log = Some(sig::new_log(ids))`) | `dispatch-returns-clause-authenticated`, `…-csr_verified` | the credited entries are in this dispatch's own log |
+
+`//app/dispatch:cat_dispatch` and `//app/memrun:memrun` build; `tests/memrun.py`: `PASS (c): 23
+scenarios, 523 checks`.
