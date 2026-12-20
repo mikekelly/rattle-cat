@@ -512,6 +512,8 @@ impl Client {
             ⊎ ((self.old.phase ≡ types.Downloaded) × (self.new.phase ≡ types.Installed))
             ⊎ (self.new.phase ≡ types.Stopped)
         }
+        // All of the above, and the rest of the invariant, as `specs/Trace.antt`'s step.
+        ensures step { specs.NextStep self.old result self.new }
     {
         if self.inflight {
             return Action::Wait;
@@ -607,6 +609,7 @@ impl Client {
     #[total]
     pub fn on_lost(&mut self)
         ensures { self.new ≡ specs.lose self.old }
+        ensures step { specs.LostStep self.old self.new }
     {
         if !self.inflight {
             return;
@@ -677,6 +680,8 @@ impl Client {
         // POST-as-GET on a pinned connection, whose body decodes to exactly two certificates that
         // B's `validate_server` accepted under the run anchor for example.test (both entries in
         // `log`), with leaf key K.
+        // All of the above but (3), as `specs/Trace.antt`'s step.
+        ensures step { specs.ReplyStep self.old r.object result self.new }
         ensures downloaded {
             (d : specs.Dl) → self.new.downloaded ≡ Some d → self.old.downloaded ≡ None
             → (self.old.phase ≡ types.Downloading) × (self.new.phase ≡ types.Downloaded) × (result ≡ true)

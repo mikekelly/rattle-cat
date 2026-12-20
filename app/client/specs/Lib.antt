@@ -2,5 +2,7 @@
 
 pub mod Model
 pub mod Lemmas
+pub mod Trace
 
 pub from Rattle.cat_client.specs.Model use *
+pub from Rattle.cat_client.specs.Trace use *
