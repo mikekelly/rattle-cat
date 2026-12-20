@@ -247,13 +247,12 @@ impl Request {
     }
 }
 
-/// The wire layer's encoding of a payload (rattle-cat PLAN.md §R, WIRE.md; worker S3's
-/// instance): the JSON octets that the JWS's `payload` carries.
+/// The wire layer's encoding of a payload (rattle-cat docs/WIRE.md "Requests"; the instance is
+/// S3's, C's bounded JSON at F-M5): the JSON octets that the JWS's `payload` carries. No clause of
+/// this crate rests on it (the server checks the payload), so it has no contract and a `.rs`
+/// impl will do.
 pub trait PayloadEncoder {
-    ghost encoding: { specs.Pay → List ℕ };
-
-    fn encode(&self, p: &Payload) -> Vec<u8>
-        ensures { result ≡ encoding p.now };
+    fn encode(&self, p: &Payload) -> Vec<u8>;
 }
 
 /// The strict PEM decoder of a certificate response's body (C's, at F-M5; an instance of this
