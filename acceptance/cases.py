@@ -84,10 +84,16 @@ REQUIRED_CAUSES = {
     ("reservation", "signing", "committed"): {"commit"},
 }
 # Each case's issued-order transitions, in order, as (resource, from, to, cause) (A-R3 S5). The
-# only other transitions a run may have are SETUP_TRANSITIONS, once each, before the challenge is
-# acknowledged.
+# issued order is the one finalized. Besides its sequence, a run has SETUP_TRANSITIONS once each:
+# the account before any order, and the issued order's authz and challenge before the challenge is
+# acknowledged. It may also have orphan orders (A-R4 S6; docs/ACME.md "newOrder is not
+# idempotent"): a lost newOrder reply makes the client create another order, which is never
+# finalized and expires. An orphan order, authz or challenge has only ORPHAN_SHAPES, anywhere
+# after the account, and the run has as many orphan authzs and challenges as orphan orders.
 SETUP_TRANSITIONS = [("account", "none", "valid", "new_account"), ("authz", "none", "pending", "new_order"),
                      ("challenge", "none", "pending", "new_order")]
+ORPHAN_SHAPES = ([("none", "pending", "new_order")],
+                 [("none", "pending", "new_order"), ("pending", "invalid", "expiry")])
 _TO_FINALIZE = [
     ("order", "none", "pending", "new_order"),
     ("challenge", "pending", "processing", "challenge_ack"),
@@ -185,16 +191,7 @@ def _common(ev, case, f):
         f.require(causes is None or t["cause"] in causes, "transition_cause_wrong",
                   f"{t['resource']} {t['id']} {t['from']}->{t['to']} {t['cause']}")
         state[key] = t["to"]
-    # The ordered sequence: exactly the case's issued-order steps, and the setup steps once each
-    # before the challenge is acknowledged.
-    steps = [(t["resource"], t["from"], t["to"], t["cause"])
-             for t in sorted(ev["acme"]["transitions"], key=lambda t: t["seq"])]
-    main = [s for s in steps if s not in SETUP_TRANSITIONS]
-    f.require(main == TRANSITION_SEQUENCES[case], "issued_order_transition_sequence_wrong")
-    setup_at = [i for i, s in enumerate(steps) if s in SETUP_TRANSITIONS]
-    ack = next((i for i, s in enumerate(steps) if s[3] == "challenge_ack"), len(steps))
-    f.require(sorted(steps[i] for i in setup_at) == sorted(SETUP_TRANSITIONS) and all(i < ack for i in setup_at),
-              "setup_transitions_wrong")
+    _sequence(ev, case, f)
     for o in ev["acme"]["orders"]:
         f.require(state.get(("order", o["id"])) == o["final_status"], "order_status_disagrees_with_transitions", o["id"])
         c = _counters(o)
@@ -244,6 +241,33 @@ def _common(ev, case, f):
                       and e["public_key_alg"] == "ML-DSA-65" and e["signature_alg"] == "ML-DSA-87"
                       and e.get("issuer_role") == "intermediate", "enrolled_leaf_credential_wrong")
     return clients
+
+
+def _sequence(ev, case, f):
+    """The issued order's ordered sequence, the setup steps, and orphan orders (A-R3 S5, A-R4 S6)."""
+    ts = sorted(ev["acme"]["transitions"], key=lambda t: t["seq"])
+    shape = {}
+    for t in ts:
+        shape.setdefault((t["resource"], t["id"]), []).append((t["from"], t["to"], t["cause"]))
+    finalized = {t["id"] for t in ts if t["resource"] == "order" and t["cause"] == "finalize"}
+    f.require(len(finalized) <= 1, "more_than_one_finalized_order", str(len(finalized)))
+    orphan = {key for key, s in shape.items()
+              if key[0] in ("order", "authz", "challenge") and key[1] not in finalized and s in ORPHAN_SHAPES}
+    if finalized:
+        for (resource, rid) in shape:
+            f.require(resource != "order" or rid in finalized or (resource, rid) in orphan,
+                      "orphan_order_not_created_or_expired_only", rid)
+    counts = [sum(1 for k in orphan if k[0] == r) for r in ("order", "authz", "challenge")]
+    steps = [((t["resource"], t["from"], t["to"], t["cause"]), (t["resource"], t["id"]) in orphan) for t in ts]
+    main = [s for s, o in steps if not o and s not in SETUP_TRANSITIONS]
+    f.require(main == TRANSITION_SEQUENCES[case], "issued_order_transition_sequence_wrong")
+    setup_at = [i for i, (s, o) in enumerate(steps) if not o and s in SETUP_TRANSITIONS]
+    ack = next((i for i, (s, o) in enumerate(steps) if s[3] == "challenge_ack"), len(steps))
+    f.require(sorted(steps[i][0] for i in setup_at) == sorted(SETUP_TRANSITIONS) and all(i < ack for i in setup_at)
+              and len(set(counts)) == 1, "setup_transitions_wrong")
+    account = next((i for i, (s, o) in enumerate(steps) if s == SETUP_TRANSITIONS[0]), len(steps))
+    f.require(all(i > account for i, (s, o) in enumerate(steps) if s == ("order", "none", "pending", "new_order")),
+              "account_not_created_before_order")
 
 
 def _has_transition(ev, resource, frm, to, cause=None):

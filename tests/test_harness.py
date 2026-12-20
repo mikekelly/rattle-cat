@@ -989,6 +989,118 @@ class TransitionSequences(unittest.TestCase):
         self.assertIn("transition_cause_wrong", self.failures("lost_reply", ev))
 
 
+class OrphanOrders(unittest.TestCase):
+    """A-R4 S6: a lost newOrder reply leaves an orphan order that is never finalized and expires
+    (docs/ACME.md, "newOrder is not idempotent"). Orphans are accepted in success and deny; the
+    issued order's sequence is still exact; lost_reply keeps its single-order rule."""
+
+    def failures(self, case, ev):
+        r = evaluate(case, ev)
+        self.assertIsNone(r.error, r.error)
+        return [x.split(":", 1)[0] for x in r.trace.failures]
+
+    @staticmethod
+    def find(ev, resource, frm, to):
+        return next(i for i, t in enumerate(ev["acme"]["transitions"])
+                    if (t["resource"], t["from"], t["to"]) == (resource, frm, to))
+
+    @staticmethod
+    def with_orphan(case, expire=True, extra_steps=(), at=1):
+        """The case's fixture plus an orphan: its undelivered newOrder (on its own connection),
+        its creation right after the account (before the issued order), and its expiry last."""
+        ev = load(case)
+        http = ev["http"]
+        k = next(i for i, h in enumerate(http) if h["route"] == "/acme/new-order")
+        http.insert(k, dict(http[k], conn_id="c49999", delivered=False))
+        for i, h in enumerate(http, 1):
+            h["seq"] = i
+        ev["connections"] += [dict(c, conn_id="c49999") for c in ev["connections"] if c["conn_id"] == http[k + 1]["conn_id"]]
+        ts = ev["acme"]["transitions"]
+        created = [{"resource": r, "id": i, "from": "none", "to": "pending", "cause": "new_order"}
+                   for r, i in (("order", "o2"), ("authz", "z2"), ("challenge", "h2"))]
+        ts[at:at] = created + [dict(resource=r, id=i, **{"from": a, "to": b, "cause": c}) for r, i, a, b, c in extra_steps]
+        final = "pending"
+        if expire:
+            ts += [{"resource": r, "id": i, "from": "pending", "to": "invalid", "cause": "expiry"}
+                   for r, i in (("order", "o2"), ("authz", "z2"), ("challenge", "h2"))]
+            final = "invalid"
+        for r, i, a, b, c in extra_steps:
+            if r == "order":
+                final = b
+        for i, t in enumerate(ts, 1):
+            t["seq"] = i
+        ev["acme"]["orders"].append({"id": "o2", "identifiers": ["example.test"], "policy": "none",
+                                     "final_status": final, "sign_effects_emitted": 0, "sign_actions": 0,
+                                     "sign_successes": 0, "signatures": 0, "commits": 0})
+        return ev
+
+    def test_an_orphan_created_and_expired_is_accepted_in_success_and_deny(self):
+        for case in ("success", "deny"):
+            for expire in (True, False):
+                with self.subTest(case=case, expire=expire):
+                    self.assertEqual(self.failures(case, self.with_orphan(case, expire=expire)), [])
+
+    def test_an_orphan_created_after_the_issued_order_is_accepted(self):
+        ev = self.with_orphan("success", at=6)
+        self.assertEqual(self.failures("success", ev), [])
+
+    def test_lost_reply_keeps_one_order(self):
+        # Schema v1 names no resource on an HTTP record, so with a second order a recovery poll of
+        # the orphan would be indistinguishable from a poll of the issued order (A-R4 S6).
+        found = self.failures("lost_reply", self.with_orphan("lost_reply"))
+        self.assertIn("lost_reply_not_exactly_one_order", found)
+        self.assertNotIn("issued_order_transition_sequence_wrong", found)
+
+    def test_an_orphan_that_is_finalized_is_refused(self):
+        steps = (("authz", "z2", "pending", "valid", "authz_valid"), ("order", "o2", "pending", "ready", "authz_valid"),
+                 ("order", "o2", "ready", "processing", "finalize"))
+        for case in ("success", "deny"):
+            with self.subTest(case=case):
+                found = self.failures(case, self.with_orphan(case, expire=False, extra_steps=steps))
+                self.assertIn("more_than_one_finalized_order", found)
+
+    def test_an_orphan_that_progresses_is_refused(self):
+        for steps in [(("authz", "z2", "pending", "valid", "authz_valid"),
+                       ("order", "o2", "pending", "ready", "authz_valid")),
+                      (("order", "o2", "pending", "invalid", "authz_invalid"),)]:
+            with self.subTest(steps=steps):
+                found = self.failures("success", self.with_orphan("success", expire=False, extra_steps=steps))
+                self.assertIn("orphan_order_not_created_or_expired_only", found)
+
+    def test_orphan_resources_must_match_orphan_orders(self):
+        ev = self.with_orphan("success")
+        ev["acme"]["transitions"] = [t for t in ev["acme"]["transitions"] if t["id"] != "h2"]
+        self.assertIn("setup_transitions_wrong", self.failures("success", ev))
+
+    def test_the_issued_orders_sequence_is_still_exact_beside_an_orphan(self):
+        for case in ("success", "deny"):
+            with self.subTest(case=case, defect="reordered"):
+                ev = self.with_orphan(case)
+                ts = ev["acme"]["transitions"]
+                i, j = self.find(ev, "challenge", "processing", "valid"), self.find(ev, "authz", "pending", "valid")
+                ts[i]["seq"], ts[j]["seq"] = ts[j]["seq"], ts[i]["seq"]
+                ts.sort(key=lambda t: t["seq"])
+                self.assertIn("issued_order_transition_sequence_wrong", self.failures(case, ev))
+            with self.subTest(case=case, defect="missing"):
+                ev = self.with_orphan(case)
+                ev["acme"]["transitions"].pop(self.find(ev, "authz", "pending", "valid"))
+                self.assertIn("issued_order_transition_sequence_wrong", self.failures(case, ev))
+        ev = self.with_orphan("success")
+        ev["acme"]["transitions"].pop(self.find(ev, "reservation", "signing", "committed"))
+        self.assertIn("issued_order_transition_sequence_wrong", self.failures("success", ev))
+
+    def test_account_created_after_an_order_is_refused(self):
+        for case in cases.CASES:
+            with self.subTest(case=case):
+                ev = load(case)
+                ts = ev["acme"]["transitions"]
+                ts[0]["seq"], ts[1]["seq"] = ts[1]["seq"], ts[0]["seq"]
+                ts.sort(key=lambda t: t["seq"])
+                self.assertIn("account_not_created_before_order", self.failures(case, ev))
+        ev = self.with_orphan("success", at=0)          # the orphan before the account
+        self.assertIn("account_not_created_before_order", self.failures("success", ev))
+
+
 class Pin(unittest.TestCase):
     def test_the_pin_is_rattles(self):
         pinned = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
