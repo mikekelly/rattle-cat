@@ -26,7 +26,7 @@ from Rattle.cat_acme_twin.specs.Op use
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ByAccount, ChallengeResult, Counters, Event, Finalize, GetAccount, GetAuthz,
     GetCert, GetChallenge, GetOrder, Input, Invalid, NewAccount, NewAccountKey, NewOrder, OpIn,
-    Operation, Request, RespondChallenge, SignerIn, Valid, bootstrap, bootstrap_state, counters,
+    GetOrders, Operation, Request, RespondChallenge, SignerIn, Valid, bootstrap, bootstrap_state, counters,
     counts, run, step, chain, Leaf, IssuerDer
 
 -- ---- Fixtures
@@ -699,6 +699,10 @@ prep_too_early = refl
 pub prep_too_early_stage : stage_after approve_cfg (early ++ [ at (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 30 ]) ≡ Some PrepFailed
 prep_too_early_stage = refl
 
+-- ABSTRACT-ONLY fixture (Astra A-R3 B4): `late_cfg`'s intermediate notAfter 9000000000 is not a
+-- phase-1 issuer (PROFILE.md: a phase-1 issuer expires by 2524607999, the end of UTCTime); it
+-- exercises the 2050 refusal of `prep_ok` in the abstract model only. The representable boundary
+-- is `boundary_*` below.
 abbrev late : List Event
 late = [
   at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 2524607000,
@@ -738,3 +742,67 @@ same_order_no_second_sign = refl
 
 pub deny_no_effects : effects deny_cfg to_policy (OpIn (PolicyResult op0 Deny)) 1003 ≡ []
 deny_no_effects = refl
+
+-- ---- B4: a phase-1-representable issuer (notAfter 2524607999, the last UTCTime second): the
+-- leaf window ends exactly at the issuer's notAfter
+
+abbrev boundary_cfg : Config
+boundary_cfg = phase1 ApproveAll example_test cat_test 2524607999
+
+abbrev boundary : List Event
+boundary = [
+  at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 2524599000,
+  at (req (by a0 (NewOrder [ example_test ] tok))) 2524599000,
+  at (req (by a0 (RespondChallenge c0))) 2524599001,
+  at (ChallengeResult c0 1 Valid) 2524599002,
+  at (finalize_with good_csr) 2524600000 ]
+
+pub boundary_sign : effects boundary_cfg boundary (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 2524600000
+  ≡ [ Sign (record { op = op0; tbs = record {
+        issuer = Intermediate; serial = record { value = 2 }; public = [ 9 ]; names = [ example_test ];
+        not_before = 2524599940; not_after = 2524607999 } }) ]
+boundary_sign = refl
+
+-- ---- B3 witnesses: R4, a wrong attempt while processing, and loss of the other POSTs
+
+pub get_orders_owner : outcome approve_cfg to_ready (req (by a0 (GetOrders a0))) 1003
+  ≡ Reply (Ok200 (Rattle.cat_acme_twin.specs.State.OrderListR a0))
+get_orders_owner = refl
+
+pub get_orders_other : outcome approve_cfg (to_ready ++ [ at (req (record { principal = NewAccountKey [ 6 ]; operation = NewAccount })) 1003 ])
+  (req (by a1 (GetOrders a0))) 1003 ≡ Reply (Fail 403 unauthorized)
+get_orders_other = refl
+
+-- the challenge is processing at attempt 1; a result for attempt 2 is stale (Mismatch), and the
+-- challenge stays processing
+abbrev answered : List Event
+answered = [
+  at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
+  at (req (by a0 (NewOrder [ example_test ] tok))) 1000,
+  at (req (by a0 (RespondChallenge c0))) 1001 ]
+
+pub challenge_wrong_attempt : outcome approve_cfg answered (ChallengeResult c0 2 Valid) 1002 ≡ Stale Mismatch
+challenge_wrong_attempt = refl
+
+pub challenge_wrong_attempt_state :
+  chal_status approve_cfg (answered ++ [ at (ChallengeResult c0 2 Valid) 1002 ]) ≡ Some ChallengeProcessing
+challenge_wrong_attempt_state = refl
+
+-- response_delivery for newAccount: the lost reply's retry finds the same account (200)
+pub lost_new_account_retry : outcome approve_cfg [ at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000 ]
+  (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1001 ≡ Reply (Ok200 (AccountR a0))
+lost_new_account_retry = refl
+
+-- response_delivery for newOrder: not idempotent; the retry creates a second order (1)
+pub lost_new_order_retry : outcome approve_cfg [
+    at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
+    at (req (by a0 (NewOrder [ example_test ] tok))) 1000 ]
+  (req (by a0 (NewOrder [ example_test ] tok))) 1001 ≡ Reply (Created201 (OrderR (record { ix = 1 })))
+lost_new_order_retry = refl
+
+-- response_delivery for the challenge acknowledgement: the retry answers 200 and changes nothing
+pub lost_challenge_ack_retry : outcome approve_cfg answered (req (by a0 (RespondChallenge c0))) 1001 ≡ Reply (Ok200 (ChallengeR c0))
+lost_challenge_ack_retry = refl
+
+pub lost_challenge_ack_no_effect : effects approve_cfg answered (req (by a0 (RespondChallenge c0))) 1001 ≡ []
+lost_challenge_ack_no_effect = refl
