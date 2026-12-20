@@ -14,11 +14,11 @@
 --             15 expiry, 16 reconcile, 17 policy_lost, 18 sign_not_executed
 --   input kind (what decides an ambiguous cause): 0 other, 1 a challenge result Invalid,
 --             2 Reconcile, 3 PolicyResult Deny, 4 PolicyLost, 5 SignCompleted Failed,
---             6 SignNotExecuted
+--             6 SignNotExecuted, 7 expiry (Row X, which every timed transition applies first)
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], cond, eqb, false, length, take, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, take, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌
 from std.List use map
 from Rattle.cat_acme_twin.specs.State use
     State, Account, Order, Authz, Challenge, Op, OrderStatus, OrderPending, OrderReady, OrderProcessing,
@@ -29,7 +29,7 @@ from Rattle.cat_acme_twin.specs.State use
 from Rattle.cat_acme_twin.specs.Op use
     OpInput, PolicyResult, PolicyLost, SignExecuted, SignNotExecuted, SignCompleted, Reconcile,
     Completion, Signed, SignFailed, SignUncertain
-from Rattle.cat_acme_twin.specs.Acme use Input, Request, ChallengeResult, OpIn, SignerIn, Validity, Valid, Invalid
+from Rattle.cat_acme_twin.specs.Acme use Input, Request, ChallengeResult, OpIn, SignerIn, Validity, Valid, Invalid, expire
 
 from native.List use get_elem?
 from RattleGenerated.Prelude use ◌+◌, ◌≤◌, ◌<◌, ◌-◌, drop
@@ -113,13 +113,13 @@ icause r f k =
   (cond (eqb f 3) (cond (eqb k 3) 9 (cond (eqb k 4) 17 (cond (eqb k 6) 18 (cond (eqb k 2) 16 12)))) (cond (eqb k 1) 6 15)))
 
 abbrev pub cause : ℕ → ℕ → ℕ → ℕ → ℕ
-cause r f t k =
+cause r f t k = cond (eqb k 7) 15 (
   cond (eqb f 0) (cond (eqb r 0) 0 (cond (eqb r 4) 10 1))
   (cond (eqb r 4) (rcause f t k)
   (cond (eqb t 3) (cond (eqb r 3) 2 7)
   (cond (eqb t 2) 5
   (cond (eqb t 4) (cond (eqb r 3) 3 (cond (eqb r 2) 5 (cond (eqb k 2) 16 14)))
-  (cond (eqb t 5) (icause r f k) 15)))))
+  (cond (eqb t 5) (icause r f k) 15))))))
 
 abbrev pub emit : ℕ → ℕ → ℕ → ℕ → ℕ → List Tr
 emit r k i f t = cond (eqb f t) [] [ tr r i f t (cause r f t k) ]
@@ -147,16 +147,26 @@ chal_ph xs = map (λ c. cphase c.status) xs
 abbrev pub res_ph : List Op → List ℕ
 res_ph xs = map (λ p. rphase p.stage) xs
 
--- What one call of `transition` did: accounts, challenges, authorizations, reservations, then
--- orders (so a challenge's validation reads challenge, authz, order, and a commit reservation,
--- then order).
-abbrev pub transitions_of : State → Input → State → List Tr
-transitions_of s i s2 =
-  dl 0 (kind_of i) (acct_ph s.accounts) (acct_ph s2.accounts) 0
-  ++ (dl 3 (kind_of i) (chal_ph s.challenges) (chal_ph s2.challenges) 0
-  ++ (dl 2 (kind_of i) (authz_ph s.authzs) (authz_ph s2.authzs) 0
-  ++ (dl 4 (kind_of i) (res_ph s.ops) (res_ph s2.ops) 0
-  ++ dl 1 (kind_of i) (ord_ph s.orders) (ord_ph s2.orders) 0)))
+-- A state's phases: accounts, challenges, authorizations, reservations, orders.
+abbrev pub Ph : Type 0
+Ph = List ℕ × List ℕ × List ℕ × List ℕ × List ℕ
+
+abbrev pub phases_of : State → Ph
+phases_of s = (acct_ph s.accounts, chal_ph s.challenges, authz_ph s.authzs, res_ph s.ops, ord_ph s.orders)
+
+-- The phase deltas between two states' phases, in kind order: accounts, challenges,
+-- authorizations, reservations, then orders (so a challenge's validation reads challenge, authz,
+-- order, and a commit reservation, then order); k decides the causes.
+abbrev pub segp : ℕ → Ph → Ph → List Tr
+segp k a b =
+  dl 0 k a.0 b.0 0 ++ (dl 3 k a.1 b.1 0 ++ (dl 2 k a.2 b.2 0 ++ (dl 4 k a.3 b.3 0 ++ dl 1 k a.4 b.4 0)))
+
+-- What one call `transition(s, i)` at `now` did, as per-call phase deltas: first those of A's
+-- expiry at `now` (Row X, applied first: cause `expiry`, whatever the input), then those of the
+-- input's row on the expired state (causes from the affected resource and the input).
+abbrev pub transitions_of : State → Input → ℕ → State → List Tr
+transitions_of s i now s2 =
+  segp 7 (phases_of s) (phases_of (expire now s)) ++ segp (kind_of i) (phases_of (expire now s)) (phases_of s2)
 
 -- The per-run record holds at most this many entries (schema v2 `acme.transitions` maxItems).
 abbrev pub TRAIL_MAX : ℕ
@@ -193,3 +203,10 @@ dl-step-out r k old new i t le ht =
   let b : drop i new ≡ t ∷ drop (i + 1) new = drop_next new i ht in
   let c : suc i ≡ i + 1 = omega in
   rw (a, a2, b, c) refl
+
+-- The record after one call: the call's entries appended if they all fit, else the record kept
+-- and the overflow flag set (the run then fails closed: PROFILE.md "Size limits").
+abbrev pub Recorded : List Tr → Bool → List Tr → List Tr → Bool → Type 0
+Recorded t o xs t2 o2 =
+  ((leb (length t + length xs) TRAIL_MAX ≡ true) → (t2 ≡ t ++ xs) × (o2 ≡ o))
+  × ((leb (length t + length xs) TRAIL_MAX ≡ false) → (t2 ≡ t) × (o2 ≡ true))

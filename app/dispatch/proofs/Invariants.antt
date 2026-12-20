@@ -4,7 +4,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.cat_dispatch.crate.given use
     impl-KeyLookup-for-Keys-account-given, impl-KeyLookup-for-Keys-known_key-given,
     trail-acct_ph-given, trail-ord_ph-given, trail-authz_ph-given, trail-chal_ph-given, trail-res_ph-given,
-    trail-diff-given, trail-append_bounded-given,
+    trail-diff-given, trail-concat-given, trail-record-given,
     obs-names_of-given, obs-orders_of-given, obs-count_issued-given, obs-count_boot-given, obs-count_invoked-given, obs-count_ok-given
 from Rattle.cat_dispatch.specs.Obs use obs_from, count_issued, count_boot, count_invoked, count_ok
 from Rattle.cat_dispatch.specs.Trail use acct_ph, ord_ph, authz_ph, chal_ph, res_ph, dl, TRAIL_MAX
@@ -49,11 +49,11 @@ trail-diff = record {
   loop-i-measure = λ now. length now.new - now.i;
 }
 
-abbrev pub trail-append_bounded {𝓁} : trail-append_bounded-given {𝓁, _}
-trail-append_bounded = record {
-  loop-x = λ now. now.trail.old ++ take (TRAIL_MAX - length now.trail.old) now.x-iterator
-    ≡ now.args.trail.old ++ take (TRAIL_MAX - length now.args.trail.old) now.xs;
-}
+abbrev pub trail-concat {𝓁} : trail-concat-given {𝓁, _}
+trail-concat = record { loop-x = λ now. now.out ++ now.x-iterator ≡ now.args.a ++ now.b; }
+
+abbrev pub trail-record {𝓁} : trail-record-given {𝓁, _}
+trail-record = record { loop-x = λ now. now.trail.old ++ now.x-iterator ≡ now.args.trail.old ++ now.xs; }
 
 abbrev pub obs-names_of {𝓁} : obs-names_of-given {𝓁, _}
 obs-names_of = record { loop-n = λ now. now.out ++ now.n-iterator ≡ now.xs.now; }

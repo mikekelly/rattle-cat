@@ -348,3 +348,20 @@ pub fn records(s: &State) -> &[crate::SignRecord]
 {
     s.records.as_slice()
 }
+
+/// The orders, authorizations and challenges of `expire now s` (Row X, which every timed
+/// transition applies first), computed without changing s (F's evidence: which status changes of
+/// a transition were expiry's).
+#[total]
+pub fn expired(s: &State, now: u64) -> (Vec<Order>, Vec<crate::Authz>, Vec<crate::Challenge>)
+    ensures {
+        result ≡ ((specs.acme.expire now s.now).orders, (specs.acme.expire now s.now).authzs,
+                  (specs.acme.expire now s.now).challenges)
+    }
+{
+    (
+        crate::acme::expire_orders(now, &s.authzs, &s.orders),
+        crate::acme::expire_authzs(now, &s.authzs),
+        crate::acme::expire_challenges(now, &s.authzs, &s.challenges),
+    )
+}

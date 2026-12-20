@@ -282,7 +282,7 @@ fn any_due(now: u64, zs: &[Authz], ids: &[AuthzId]) -> bool
 }
 
 #[total]
-fn expire_orders(now: u64, zs: &[Authz], orders: &[Order]) -> Vec<Order>
+pub(crate) fn expire_orders(now: u64, zs: &[Authz], orders: &[Order]) -> Vec<Order>
     ensures { result ≡ specs.acme.expire_orders now zs.now orders.now }
 {
     let mut out = Vec::new();
@@ -297,7 +297,7 @@ fn expire_orders(now: u64, zs: &[Authz], orders: &[Order]) -> Vec<Order>
 }
 
 #[total]
-fn expire_authzs(now: u64, zs: &[Authz]) -> Vec<Authz>
+pub(crate) fn expire_authzs(now: u64, zs: &[Authz]) -> Vec<Authz>
     ensures { result ≡ specs.acme.expire_authzs now zs.now }
 {
     let mut out = Vec::new();
@@ -312,7 +312,7 @@ fn expire_authzs(now: u64, zs: &[Authz]) -> Vec<Authz>
 }
 
 #[total]
-fn expire_challenges(now: u64, zs: &[Authz], cs: &[Challenge]) -> Vec<Challenge>
+pub(crate) fn expire_challenges(now: u64, zs: &[Authz], cs: &[Challenge]) -> Vec<Challenge>
     ensures { result ≡ specs.acme.expire_challenges now zs.now cs.now }
 {
     let mut out = Vec::new();

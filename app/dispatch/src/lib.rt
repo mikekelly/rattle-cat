@@ -20,7 +20,7 @@ mod trail;
 mod obs;
 pub use obs::{IssuerObservation, OrderObservation};
 pub use trail::{cause_name, id_prefix, phase_name, resource_name, Transition, TRAIL_MAX};
-use trail::{append_bounded, kind_of, phases, transitions_of as trail_of};
+use trail::{kind_of, post, pre, Pre};
 use cat_acme::acme::{transition, AcmeRequest, Input, Operation, Principal as APrincipal, Validity};
 use cat_acme::{
     AccountId, AuthzId, CertId, ChallengeId, Completion, Config, Csr, CsrError, Decision, Effect,
@@ -186,6 +186,7 @@ pub struct Core {
     issued: Vec<Option<IssuedCertificate>>,
     certs: Vec<usize>,
     trail: Vec<Transition>,
+    overflow: bool,
     ghost der: { specs.DerInv pair.acme pair.signer.3 issued certs },
 }
 
@@ -393,7 +394,7 @@ impl Ca {
         let (state, leaf_key, root_der, inter_der, leaf_der, _log) = boot.into_parts();
         let cfg = cat_acme::production::production_config(policy, signer.int_info().not_after());
         let pair = Pair { acme: state, signer, cfg };
-        let core = Core { pair, issued: Vec::new(), certs: Vec::new(), trail: Vec::new() };
+        let core = Core { pair, issued: Vec::new(), certs: Vec::new(), trail: Vec::new(), overflow: false };
         let ca = Ca {
             nonces: NonceStore::new(),
             core: Some(core),
@@ -416,11 +417,14 @@ impl Ca {
         }
     }
 
-    /// The evidence record of A's transitions (schema v2 `acme.transitions`, I5): one entry per
-    /// status change, appended at each `transition` call as `specs.transitions_of` of that call's
-    /// own state before, input and state after (`step`'s `trail` clause), in call order, at most
-    /// `TRAIL_MAX`. The emitter numbers them (`seq` = index + 1) and names their codes
-    /// (`resource_name`, `id_prefix`, `phase_name`, `cause_name`).
+    /// The evidence record of A's transitions (schema v2 `acme.transitions`, I5), as per-call
+    /// phase deltas: at each `transition` call, `specs.transitions_of` of that call's own state
+    /// before, input, time and state after (`step`'s `trail` clause): first the deltas of A's
+    /// expiry at that time (cause `expiry`), then those of the input's row (causes from the
+    /// affected resource and the input). In call order; if a call's entries would take it past
+    /// `TRAIL_MAX`, none is added and `trail_overflowed` is set: the run must then fail closed. The
+    /// emitter numbers them (`seq` = index + 1) and names their codes (`resource_name`,
+    /// `id_prefix`, `phase_name`, `cause_name`).
     pub fn acme_transitions(&self) -> &[Transition]
         ensures { elim self.now.core [ None ↦ result.now ≡ [] | Some c ↦ result.now ≡ c.trail ] }
     {
@@ -460,6 +464,18 @@ impl Ca {
         ensures { result ≡ self.now.crossed }
     {
         self.crossed
+    }
+
+    /// Whether the evidence record overflowed (`TRAIL_MAX`): it is then incomplete, and the
+    /// evidence emitter must fail the run (`aborted`, PROFILE.md "Size limits") instead of
+    /// writing it. The flag never clears (`step`'s `trail` clause, `specs.Recorded`).
+    pub fn trail_overflowed(&self) -> bool
+        ensures { elim self.now.core [ None ↦ result ≡ false | Some c ↦ result ≡ c.overflow ] }
+    {
+        match &self.core {
+            Some(c) => c.overflow,
+            None => false,
+        }
     }
 
     /// The number of `transition` calls so far.
@@ -517,16 +533,61 @@ fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C
     // state before, its input and its state after, appended as far as the record has room.
     ensures trail {
         transitions.new ≡ transitions.old + 1
-        → result.0.trail ≡ core.trail ++ take (specs.TRAIL_MAX - length core.trail)
-            (specs.transitions_of core.pair.acme input result.0.pair.acme)
+        → specs.Recorded core.trail core.overflow (specs.transitions_of core.pair.acme input result.3 result.0.pair.acme)
+            result.0.trail result.0.overflow
     }
 {
     let now = clock.now();
+    let kind = kind_of(&input);
+    let ph = pre(&core.pair.acme, now);
+    let t0 = *transitions;
+    let (core, effects, out, at, alloc) = step_at(core, transitions, input, now);
+    let core = if *transitions == t0 { core } else { recorded(core, kind, ph) };
+    (core, effects, out, at, alloc)
+}
+
+/// The core with one call's entries recorded (`trail::post`): only the record and its overflow
+/// flag change.
+fn recorded(core: Core, k: u8, ph: Pre) -> Core
+    ensures { (result.pair ≡ core.pair) × (result.issued ≡ core.issued) × (result.certs ≡ core.certs) }
+    ensures trail {
+        specs.Recorded core.trail core.overflow
+          (specs.segp 7 ph.0 ph.1 ++ specs.segp k ph.1 (specs.phases_of core.pair.acme)) result.trail result.overflow
+    }
+{
+    let Core { pair, issued, certs, trail, overflow } = core;
+    let mut trail = trail;
+    let mut overflow = overflow;
+    post(&mut trail, &mut overflow, k, ph, &pair.acme);
+    Core { pair, issued, certs, trail, overflow }
+}
+
+fn step_at(core: Core, transitions: &mut u64, input: Input, now: u64)
+    -> (Core, Vec<Effect>, Outcome, u64, Option<SerialAlloc>)
+    // (d) at every step: a `PolicyResult` stepped into A is the configured policy's decision.
+    requires policy {
+        (o : specs.st.OpId) (d : specs.st.Decision) → input ≡ specs.acme.OpIn (specs.op.PolicyResult o d)
+        → d ≡ specs.st.decide core.pair.cfg.policy
+    }
+    // H8 at the dispatcher: under DenyAll no step emits a `Sign` effect (A's P1 is the only row
+    // that emits one, and it needs an approving PolicyResult, which `policy` excludes).
+    ensures deny { core.pair.cfg.policy ≡ specs.st.DenyAll → specs.no_sign result.1 ≡ true }
+    // (h) One clock sample per timed transition: `result.3` is the one value that this call drew
+    // from the clock, and A's step ran at exactly that time (or, at the counter's end, no step).
+    ensures stepped {
+        transitions.new ≡ transitions.old + 1
+        → (result.0.pair.acme, result.1, result.2) ≡ specs.acme.step core.pair.cfg core.pair.acme input result.3
+    }
+    ensures saturated { (transitions.new ≡ transitions.old + 1 → ⊥) → (transitions.new ≡ transitions.old) × (result.0 ≡ core) }
+    ensures config { result.0.pair.cfg ≡ core.pair.cfg }
+    ensures at { result.3 ≡ now }
+    ensures kept { (result.0.trail ≡ core.trail) × (result.0.overflow ≡ core.overflow) }
+{
     if *transitions == u64::MAX {
         return (core, Vec::new(), Outcome::Reply(HttpReply::Fail(500, Problem::ServerInternal)), now, None);
     }
     *transitions += 1;
-    let Core { pair, issued, certs, trail } = core;
+    let Core { pair, issued, certs, trail, overflow } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let mut signer = signer;
@@ -535,13 +596,7 @@ fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C
     let named = commit_entry(&input);
     let before = cat_acme::view::next_intermediate(&acme);
     let held = cat_acme::view::store_count(&acme);
-    // The evidence record (I5): this call's own state before, input kind and state after.
-    let kind = kind_of(&input);
-    let ph_before = phases(&acme);
     let (effects, out) = transition(&mut acme, &cfg, input, now);
-    let ph_after = phases(&acme);
-    let mut trail = trail;
-    append_bounded(&mut trail, trail_of(kind, &ph_before, &ph_after));
     let after = cat_acme::view::next_intermediate(&acme);
     let alloc = if after == before { None } else { signer.take_serial() };
     // (f) A commit (P6, P9) names the record it committed from.
@@ -551,7 +606,7 @@ fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C
             None => {}
         }
     }
-    (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, effects, out, now, alloc)
+    (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }, effects, out, now, alloc)
 }
 
 /// The effects of a step: at most one of each kind (A's rows emit at most one effect).
@@ -591,18 +646,18 @@ fn sort(s: &mut State, signer: &mut Signer, mut effects: Vec<Effect>, pending: P
 
 /// A step's effects on the core: the pending work and any authorization.
 fn sorted(core: Core, effects: Vec<Effect>) -> (Core, Pending, Option<SignAuthorization>) {
-    let Core { pair, issued, certs, trail } = core;
+    let Core { pair, issued, certs, trail, overflow } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let mut signer = signer;
     let (p, a) = sort(&mut acme, &mut signer, effects, Pending::Nothing, None);
-    (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, p, a)
+    (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }, p, a)
 }
 
 /// An authorization dropped unexecuted (`SignerDrop`), and a serial that no preparation took
 /// (never: every allocation here is P1's or P1b's) consumed on a refused preparation.
 fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc>) -> Core {
-    let Core { pair, issued, certs, trail } = core;
+    let Core { pair, issued, certs, trail, overflow } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let mut signer = signer;
@@ -612,7 +667,7 @@ fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc
     if let Some(a) = alloc {
         burn(signer.int_info(), a);
     }
-    Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }
+    Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }
 }
 
 /// A step whose only expected result is its outcome (no `Sign`, no allocation).
@@ -734,7 +789,7 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
 fn execute<E: Entropy>(core: Core, ids: &mut LogIds, auth: SignAuthorization, prepared: PreparedCertificate, e: &mut E)
     -> (Core, Ran)
 {
-    let Core { pair, issued, certs, trail } = core;
+    let Core { pair, issued, certs, trail, overflow } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let mut signer = signer;
@@ -743,18 +798,18 @@ fn execute<E: Entropy>(core: Core, ids: &mut LogIds, auth: SignAuthorization, pr
     match executed {
         Executed::Produced(sig, entry, cert) => {
             issued.push(Some(cert));
-            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, Ran::Produced(sig, entry))
+            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }, Ran::Produced(sig, entry))
         }
         Executed::Failed(_) => {
             issued.push(None);
-            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, Ran::Failed)
+            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }, Ran::Failed)
         }
         Executed::Unsigned(_) => {
             // B refused before signing, after `Invoked`: A holds a failed record (no signature).
             issued.push(None);
-            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, Ran::Failed)
+            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }, Ran::Failed)
         }
-        Executed::Dropped(_) => (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, Ran::Dropped),
+        Executed::Dropped(_) => (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }, Ran::Dropped),
     }
 }
 

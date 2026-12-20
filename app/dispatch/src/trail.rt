@@ -246,12 +246,25 @@ impl Model for Phases {
     ghost Phases = { λ acct chal authz res ord. (acct, chal, authz, res, ord) };
 }
 
+/// The phases of `expire now s`: A's expiry (Row X) computed without changing s; accounts and
+/// operations are as in s.
+#[total]
+pub fn phases_expired(s: &State, now: u64) -> Phases
+    ensures { result ≡ specs.phases_of (specs.acme.expire now s.now) }
+{
+    let (orders, authzs, challenges) = cat_acme::view::expired(s, now);
+    Phases {
+        acct: acct_ph(cat_acme::view::accounts(s)),
+        chal: chal_ph(challenges.as_slice()),
+        authz: authz_ph(authzs.as_slice()),
+        res: res_ph(cat_acme::view::ops(s)),
+        ord: ord_ph(orders.as_slice()),
+    }
+}
+
 #[total]
 pub fn phases(s: &State) -> Phases
-    ensures {
-        result ≡ (specs.acct_ph s.now.accounts, specs.chal_ph s.now.challenges, specs.authz_ph s.now.authzs,
-                  specs.res_ph s.now.ops, specs.ord_ph s.now.orders)
-    }
+    ensures { result ≡ specs.phases_of s.now }
 {
     Phases {
         acct: acct_ph(cat_acme::view::accounts(s)),
@@ -302,7 +315,9 @@ fn icause(r: u8, f: u8, k: u8) -> u8
 fn cause(r: u8, f: u8, t: u8, k: u8) -> u8
     ensures { result ≡ specs.cause r f t k }
 {
-    if f == 0 {
+    if k == 7 {
+        15
+    } else if f == 0 {
         if r == 0 { 0 } else if r == 4 { 10 } else { 1 }
     } else if r == 4 {
         rcause(f, t, k)
@@ -338,11 +353,7 @@ fn diff(out: &mut Vec<Transition>, r: u8, k: u8, old: &[u8], new: &[u8])
 /// `specs.transitions_of`, from the phases before and after one call and its input's kind.
 #[total]
 pub fn transitions_of(k: u8, before: &Phases, after: &Phases) -> Vec<Transition>
-    ensures {
-        result ≡ specs.dl 0 k before.now.0 after.now.0 0 ++ (specs.dl 3 k before.now.1 after.now.1 0
-          ++ (specs.dl 2 k before.now.2 after.now.2 0 ++ (specs.dl 4 k before.now.3 after.now.3 0
-          ++ specs.dl 1 k before.now.4 after.now.4 0)))
-    }
+    ensures { result ≡ specs.segp k before.now after.now }
 {
     let mut out = Vec::new();
     diff(&mut out, 0, k, before.acct.as_slice(), after.acct.as_slice());
@@ -353,14 +364,63 @@ pub fn transitions_of(k: u8, before: &Phases, after: &Phases) -> Vec<Transition>
     out
 }
 
-/// The record with as many of `xs` appended as fit below `TRAIL_MAX` entries.
+/// `a` followed by `b`.
 #[total]
-pub fn append_bounded(trail: &mut Vec<Transition>, xs: Vec<Transition>)
-    ensures { trail.new ≡ trail.old ++ take (specs.TRAIL_MAX - length trail.old) xs }
+pub fn concat(a: Vec<Transition>, b: Vec<Transition>) -> Vec<Transition>
+    ensures { result ≡ a ++ b }
 {
-    for x in xs.as_slice() {
-        if trail.len() < TRAIL_MAX {
+    let mut out = a;
+    for x in b.as_slice() {
+        out.push(*x);
+    }
+    out
+}
+
+/// One call's entries into the record: all of them if they fit below `TRAIL_MAX`, else none and
+/// the overflow flag set (`specs.Recorded`; the run then fails closed).
+#[total]
+pub fn record(trail: &mut Vec<Transition>, overflow: &mut bool, xs: Vec<Transition>)
+    ensures { specs.Recorded trail.old overflow.old xs trail.new overflow.new }
+{
+    if xs.len() <= TRAIL_MAX && trail.len() <= TRAIL_MAX - xs.len() {
+        for x in xs.as_slice() {
             trail.push(*x);
         }
+    } else {
+        *overflow = true;
     }
+}
+
+/// The phases of a state before a call, and of its expiry at `now` (what `post` needs).
+#[derive(Drop)]
+pub struct Pre {
+    before: Phases,
+    expired: Phases,
+}
+
+impl Model for Pre {
+    ghost Value = { (List ℕ × List ℕ × List ℕ × List ℕ × List ℕ) × (List ℕ × List ℕ × List ℕ × List ℕ × List ℕ) };
+    ghost Pre = { λ before expired. (before, expired) };
+}
+
+/// Before a `transition` call on s at `now`.
+#[total]
+pub fn pre(s: &State, now: u64) -> Pre
+    ensures { result ≡ (specs.phases_of s.now, specs.phases_of (specs.acme.expire now s.now)) }
+{
+    Pre { before: phases(s), expired: phases_expired(s, now) }
+}
+
+/// After the call: its entries (`specs.segp`: expiry's deltas, then the input's row's) recorded.
+#[total]
+pub fn post(trail: &mut Vec<Transition>, overflow: &mut bool, k: u8, p: Pre, s: &State)
+    ensures {
+        specs.Recorded trail.old overflow.old
+          (specs.segp 7 p.0 p.1 ++ specs.segp k p.1 (specs.phases_of s.now)) trail.new overflow.new
+    }
+{
+    let after = phases(s);
+    let Pre { before, expired } = p;
+    let xs = concat(transitions_of(7, &before, &expired), transitions_of(k, &expired, &after));
+    record(trail, overflow, xs);
 }

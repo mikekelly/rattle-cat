@@ -25,7 +25,7 @@ from Rattle.rattle_http_shared.contracts use keys-TlsLeafKey-read-Hidden
 from Rattle.pki_x509.contracts use issue-IssuerIds-read-Hidden, issue-SerialAlloc-read-Hidden, issue-PreparedCertificate-read-Hidden
 from Rattle.cat_acme.contracts use SignAuthorization-read-Hidden
 from Rattle.cat_dispatch.crate.needs use
-    impl-Ca-bootstrap-invariant_of-core-goal, step-invariant_of-result-3-goal,
+    impl-Ca-bootstrap-invariant_of-core-goal, step_at-invariant_of-result-3-goal,
     execute-invariant_of-result-in-Produced-goal, execute-invariant_of-result-in-Failed-2-goal, execute-invariant_of-result-in-Unsigned-2-goal, cert_der-returns-goal,
     dispatch-finalize_input-i-requires-clause-verified-goal,
     impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-account-loop-i-preserved-goal,
@@ -98,18 +98,18 @@ impl-Ca-bootstrap-invariant_of-core generics known =
 -- (f) After one transition: the records are A's timed input's (unchanged); the store is unchanged
 -- or grown by the commit that the input names, which `certs` now records; the issuer
 -- information is the signer's, whatever the serial take did.
-pub step-invariant_of-result-3 {𝓁}
+pub step_at-invariant_of-result-3 {𝓁}
   : ⦃h1 : SignAuthorization-read-Hidden {𝓁}⦄ → ⦃h2 : State-read-Hidden {𝓁}⦄ → ⦃h3 : issue-SerialAlloc-read-Hidden {𝓁}⦄
   → ⦃h4 : IssuedCertificate-read-Hidden {𝓁}⦄ → ⦃h5 : Signer-read-Hidden {𝓁}⦄
-  → step-invariant_of-result-3-goal {𝓁}
-step-invariant_of-result-3 generics known =
+  → step_at-invariant_of-result-3-goal {𝓁}
+step_at-invariant_of-result-3 known =
   let inv = known.ranges.core-invariant.der in
   let eqn = known.transition-effects.ensures.value in
   let tm = known.timed-_timed.ensures in
-  let hr = step-records known.args.core.pair.cfg known.args.core.pair.acme known.args.input known.now-now.result
+  let hr = step-records known.args.core.pair.cfg known.args.core.pair.acme known.args.input known.args.now
              (grind (tm.value, tm.always)) in
   let hr2 : known.borrow-transition.new.records ≡ known.args.core.pair.acme.records = grind (eqn, hr) in
-  let gs = step-store known.args.core.pair.cfg known.args.core.pair.acme known.args.input known.now-now.result in
+  let gs = step-store known.args.core.pair.cfg known.args.core.pair.acme known.args.input known.args.now in
   let i3 : known.if-after-before.signer.3 ≡ known.args.core.pair.signer.3 =
     elim known.if-after-before.branch [
       inl way ↦ grind (way.signer-is)
