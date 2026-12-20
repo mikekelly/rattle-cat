@@ -28,8 +28,8 @@ from Rattle.cat_acme_laws.specs.Steps use is_stale
 from Rattle.cat_acme_laws.specs.Serials use sign-none, InvS, invs-all, invs-bootstrap, next_of, sign-step, sign_of
 from Rattle.cat_acme_laws.specs.Denial use InvD2, deny_ok, deny-is, invalid-is, unauth-is, invd2-run, is_deny, InvD, denied-sound, invd-run, q8
 from Rattle.cat_acme_laws.specs.Prep use prepare-cases
-from Rattle.cat_acme_laws.specs.History use approved, created, decided, deny-step, prefix-mono, run-frozen, run-split
-from Rattle.cat_acme_laws.specs.Accept use accepted-finalize
+from Rattle.cat_acme_laws.specs.History use Same, step-same, approved, created, decided, deny-step, prefix-mono, run-frozen, run-split
+from Rattle.cat_acme_laws.specs.Accept use accepted-finalize, H9-deferred
 from Rattle.cat_acme_laws.specs.Uncertain use InvU, invu-run, q9, q9-new, q9-self, uok
 from Rattle.cat_acme_laws.specs.Invalid use InvI, invi-run, status-processing
 from Rattle.cat_acme_laws.specs.Grow use grow-actions, grow-successes, ops-grow, sign-some
@@ -40,11 +40,11 @@ from Rattle.cat_acme_laws.specs.Stable use
 from Rattle.cat_acme_laws.specs.Names use
     InvN, InvT, az_named, invn-run, invt-run, named-order, q12, q12-new, q12-self, reservation-names, tok_ok
 from Rattle.cat_acme_laws.specs.Request use approve-is, built-is, q7, q7-new, q7-self, window_of
-from Rattle.cat_acme_laws.specs.Orders use InvK, InvO, invk-run, invo-run, order_facts
+from Rattle.cat_acme_laws.specs.Orders use InvK, InvO, invk-run, invo-run, invo-dispatch, invo-expire, order_facts
 from Rattle.cat_acme_laws.specs.Sound use bytes_eqb-sound, names_eqb-sound, tbs_eqb-sound
 from Rattle.cat_acme_laws.specs.Keys use csr-unknown, Inv11, inv11-all, inv11-bootstrap, issuer_leaf, keys-fixed
 from Rattle.cat_acme_laws.specs.Deny use Inv8, approves, inv8-all
-from Rattle.cat_acme_laws.specs.Inv1 use req-old, Inv1, OpOk, bootstrap-is, inv1-all, inv1-bootstrap, oid
+from Rattle.cat_acme_laws.specs.Inv1 use input_op, req-old, Inv1, OpOk, bootstrap-is, inv1-all, inv1-bootstrap, oid
 
 -- H1: for every operation (its id is its index i), at every state reached:
 --   commits ≤ signatures ≤ sign_successes ≤ sign_actions ≤ sign_effects_emitted ≤ 1,
@@ -744,3 +744,32 @@ H8-deny-history cfg root inter leaf ider s0 es b k ev o ek ei h =
             × (x : Order) × (order_at (run cfg s0 es) p'.order ≡ Some x) × (x.status ≡ OrderInvalid) × (x.error ≡ Some unauthorized)
         g None r = absurd (grind only (dn, dk, r))
         g (Some x) r = (p, f, deny-is p.decision dn, x, r, invalid-is x (grind only (dn, dk, r)), unauth-is x (grind only (dn, dk, r)))
+
+-- H9 (deferred finalize replies, at states reached): a `200 Order j` from the operation
+-- sub-machine names the operation's own order, and that order belongs (in the state the reply
+-- is rendered from) to the account of the operation's original, authenticated finalize request.
+pub H9-deferred-owner : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (i : OpInput) (now : ℕ) (j : OrderId) → (step cfg (run cfg s0 es) (OpIn i) now).2 ≡ Reply (Ok200 (OrderR j))
+  → (p : Op) × (get_elem? (run cfg s0 es).ops (input_op i).ix ≡ Some p) × (j ≡ p.order)
+    × (x : Order) × (order_at (step cfg (run cfg s0 es) (OpIn i) now).0 j ≡ Some x)
+    × (x.account.ix ≡ p.request.account.ix)
+H9-deferred-owner cfg root inter leaf ider s0 es b i now j h =
+  let d = H9-deferred cfg (run cfg s0 es) i now (Ok200 (OrderR j)) h in
+  let jo : j ≡ d.0.order = d.2 j refl in
+  let e0 = bootstrap-is cfg root inter leaf ider s0 b in
+  let io : InvO (run cfg s0 es) = invo-run cfg s0 es (λ k y f. absurd (grind only (e0, f))) in
+  let io' : InvO (step cfg (run cfg s0 es) (OpIn i) now).0 =
+        invo-dispatch cfg (expire now (run cfg s0 es)) (OpIn i) now (invo-expire now (run cfg s0 es) io) in
+  let w = step-same cfg (run cfg s0 es) (OpIn i) now (input_op i).ix d.0 d.1 in
+  let of : order_facts (step cfg (run cfg s0 es) (OpIn i) now).0 w.0 ≡ true = io' (input_op i).ix w.0 w.1 in
+  go (order_at (step cfg (run cfg s0 es) (OpIn i) now).0 j) refl d.0 d.1 jo w.0 w.2 of
+  where
+    go : (y : Option Order) → order_at (step cfg (run cfg s0 es) (OpIn i) now).0 j ≡ y
+      → (p : Op) → get_elem? (run cfg s0 es).ops (input_op i).ix ≡ Some p → j ≡ p.order
+      → (p' : Op) → Same p p' → order_facts (step cfg (run cfg s0 es) (OpIn i) now).0 p' ≡ true
+      → (p : Op) × (get_elem? (run cfg s0 es).ops (input_op i).ix ≡ Some p) × (j ≡ p.order)
+        × (x : Order) × (order_at (step cfg (run cfg s0 es) (OpIn i) now).0 j ≡ Some x)
+        × (x.account.ix ≡ p.request.account.ix)
+    go None r p e jo p' sm of = absurd (grind only (r, jo, sm, of))
+    go (Some x) r p e jo p' sm of = (p, e, jo, x, r, grind only (r, jo, sm, of))
