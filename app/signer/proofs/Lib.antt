@@ -2,29 +2,53 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto, with_lists
+from native.List use get_elem?
+from RattleGenerated.Prelude use length, inl, inr
 from Rattle.cat_signer.crate.needs use prepared_for-returns-goal, bootstrap-returns-2-clause-agree-goal, bootstrap-returns-2-clause-chain-goal
-from Rattle.cat_acme_twin.specs.State use ApproveAll, Config, State, phase1
+from Rattle.cat_acme_twin.specs.State use ApproveAll, Config, Intermediate, State, phase1
+from Rattle.pki_spec.specs.X509 use info, leaf_na, leaf_nb
 from Rattle.cat_acme_twin.specs.Acme use bootstrap
 from Rattle.cat_acme.contracts use State-read-Hidden
 from Rattle.rattle_http_shared.contracts use keys-TlsLeafKey-read-Hidden, keys-RootKey-read-Hidden, keys-IntermediateKey-read-Hidden, sig-CryptoLog-read-Hidden, sig-LogIds-read-Hidden
 from Rattle.pki_x509.contracts use issue-SerialCounter-read-Hidden, issue-IssuerIds-read-Hidden, issue-IssuerInfo-read-Hidden
-from RattleGenerated.Prelude use List, None, Some, [], ℕ, ◌≡◌
+from RattleGenerated.Prelude use List, None, Some, [], ℕ, ◌≡◌, ◌∷◌
 from std.List use append-nil, append_assoc
 from std.Path use ap, sym, ◌∙◌
 
 pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc)
+
+-- A list of length one is its element.
+pub one-elem : {A : Type 0} (xs : List A) (v : A) → length xs ≡ 1 → get_elem? xs 0 ≡ Some v → xs ≡ [ v ]
+one-elem [] v l g = absurd (omega only (l))
+one-elem (y ∷ []) v l g = grind_qf only (g)
+one-elem (y ∷ (z ∷ zs)) v l g = absurd (omega only (l))
 
 -- The octets compared equal, so p's TBS is `leaf_tbs`'s, which is the leaf model of t.
 pub prepared_for-returns {𝓁} : prepared_for-returns-goal {𝓁}
 prepared_for-returns known = λ h.
   let eq = (known.same_bytes.ensures.value).0 h in
   let tb = sym known.tbs.ensures.value ∙ eq ∙ known.as_slice-2.ensures.value ∙ known.leaf_tbs-expected.ensures.value in
-  (known.prove,
+  let iss : known.args.t.now.issuer ≡ Intermediate = grind_qf only (known.fields_of-t.is, known.in-Intermediate.is) in
+  let ser : known.fields_of-t-serial.value ≡ known.args.t.now.serial.value = grind_qf only (known.fields_of-t.is, known.fields_of-t-serial.is) in
+  let pser : known.args.p.now.2 ≡ known.args.t.now.serial.value = sym known.serial.ensures.value ∙ known.if-serial-serial.is ∙ ser in
+  let nms : known.args.t.now.names ≡ [ known.as_slice-dns.result.now ] =
+    let dn : known.deref.result.now ≡ known.fields_of-t.names = grind (with_lists, known.deref.ensures.value) in
+    let one : known.deref.result.now ≡ [ known.element-value.value ] =
+      one-elem known.deref.result.now known.element-value.value
+        (grind only (dn, known.len.ensures.value, known.if-len-ne1.is)) known.element-value.is in
+    grind only (known.fields_of-t.is, dn, one, known.as_slice-dns.ensures.value) in
+  let nb : leaf_nb known.now.result ≡ known.args.t.now.not_before = grind only (known.now.is, known.fields_of-t.is) in
+  let na : leaf_na (info known.args.i.now.1 known.args.i.now.2 known.args.i.now.3 known.args.i.now.4) known.now.result ≡ known.args.t.now.not_after =
+    elim known.if-now-ina.branch [
+      inl way ↦ grind only (way.na.is, way.na-is, way.if-now-ina.is, known.not_after-ina.ensures.value, known.if-na-not_after.is, known.fields_of-t.is)
+    | inr way ↦ grind only (way.na-is, way.if-now-ina.is, known.not_after-ina.ensures.value, known.if-na-not_after.is, known.fields_of-t.is) ] in
+  let key : known.key_array-key.result ≡ known.args.t.now.public = grind_qf only (known.key_array-key.ensures.value, known.as_slice.ensures.value, known.fields_of-t.is) in
+  (iss,
    grind only (known.issuer.ensures.value, known.id.ensures.value, known.if-issuer-id.is),
-   known.prove-2.1,
-   (known.as_slice-dns.result.now, known.prove-3,
+   pser,
+   (known.as_slice-dns.result.now, nms,
     cc only (tb, known.name.ensures.value, known.key_id.ensures.value, known.not_before.ensures.value,
-             known.not_after-ina.ensures.value, known.prove-4, known.prove-5, known.prove-6, known.prove-2.0)))
+             known.not_after-ina.ensures.value, nb, na, key, ser)))
 
 -- A's bootstrap state, whenever there is one, has the intermediate's next serial at 2.
 pub boot-serial : (cfg : Config) (a b c d : List ℕ) (st : State) → bootstrap cfg a b c d ≡ Some st

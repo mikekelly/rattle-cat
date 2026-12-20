@@ -148,7 +148,6 @@ fn prepared_for(t: &Tbs, p: &PreparedCertificate, i: &IssuerInfo) -> bool
         IssuerId::Intermediate => {}
         IssuerId::Root => return false,
     }
-    prove! { t.now.issuer ≡ specs.twin.Intermediate };
     if p.issuer() != i.id() {
         return false;
     }
@@ -156,7 +155,6 @@ fn prepared_for(t: &Tbs, p: &PreparedCertificate, i: &IssuerInfo) -> bool
     if serial == 0u64 || p.serial() != serial {
         return false;
     }
-    prove! { (serial ≡ t.now.serial.value) × (p.now.2 ≡ t.now.serial.value) };
     if t.names.len() != 1usize {
         return false;
     }
@@ -164,7 +162,6 @@ fn prepared_for(t: &Tbs, p: &PreparedCertificate, i: &IssuerInfo) -> bool
     if dns.len() > 253usize || t.public.len() != 1952usize {
         return false;
     }
-    prove! { t.now.names ≡ [ dns.now ] };
     let nb: u64 = t.not_before;
     if nb >= 2524607940u64 {
         return false;
@@ -175,10 +172,7 @@ fn prepared_for(t: &Tbs, p: &PreparedCertificate, i: &IssuerInfo) -> bool
     if na != t.not_after {
         return false;
     }
-    prove! { x.leaf_nb now ≡ t.now.not_before };
-    prove! { x.leaf_na (x.info i.now.1 i.now.2 i.now.3 i.now.4) now ≡ t.now.not_after };
     let key: [u8; 1952] = key_array(t.public.as_slice());
-    prove! { key ≡ t.now.public };
     let expected: Vec<u8> = pki_x509::leaf_tbs(i.name(), i.key_id(), i.not_before(), ina, serial, now, &key, dns);
     same_bytes(p.tbs(), expected.as_slice())
 }
