@@ -389,6 +389,14 @@ impl Ca {
 /// when A allocated one (P1, P1b), so the core's serial invariant holds again.
 fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C)
     -> (Core, Vec<Effect>, Outcome, u64, Option<SerialAlloc>)
+    // (d) at every step: a `PolicyResult` stepped into A is the configured policy's decision.
+    requires policy {
+        (o : specs.st.OpId) (d : specs.st.Decision) → input ≡ specs.acme.OpIn (specs.op.PolicyResult o d)
+        → d ≡ specs.st.decide core.pair.cfg.policy
+    }
+    // H8 at the dispatcher: under DenyAll no step emits a `Sign` effect (A's P1 is the only row
+    // that emits one, and it needs an approving PolicyResult, which `policy` excludes).
+    ensures deny { core.pair.cfg.policy ≡ specs.st.DenyAll → specs.no_sign result.1 ≡ true }
     // (h) One clock sample per timed transition: `result.3` is the one value that this call drew
     // from the clock, and A's step ran at exactly that time (or, at the counter's end, no step).
     ensures stepped {
@@ -484,7 +492,13 @@ fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc
 }
 
 /// A step whose only expected result is its outcome (no `Sign`, no allocation).
-fn step_plain<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C) -> (Core, Pending, Outcome) {
+fn step_plain<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C) -> (Core, Pending, Outcome)
+    // (d) at every step: a `PolicyResult` stepped into A is the configured policy's decision.
+    requires policy {
+        (o : specs.st.OpId) (d : specs.st.Decision) → input ≡ specs.acme.OpIn (specs.op.PolicyResult o d)
+        → d ≡ specs.st.decide core.pair.cfg.policy
+    }
+{
     let (core, fx, out, _, alloc) = step(core, transitions, input, clock);
     let (core, pending, auth) = sorted(core, fx);
     let core = settle(core, auth, alloc);

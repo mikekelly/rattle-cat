@@ -7,7 +7,8 @@ from native.Bool use eqb-eq-true_iff
 from native.List use get_elem?, lengths
 from std.Path use sym, ap
 from RattleGenerated.Prelude use Option, Some, None, eqb
-from Rattle.cat_dispatch.specs.Dispatch use commit_entry, timed, Grown, DerInv, Issued
+from Rattle.cat_dispatch.specs.Dispatch use commit_entry, timed, Grown, DerInv, Issued, no_sign
+from Rattle.cat_acme_twin.specs.State use Decision, Deny
 from Rattle.cat_signer.specs use Info, prepared_for
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_end, at_bound
 from Rattle.cat_acme_twin.specs.Op use SignerRun, SignerDrop, SignerResult, run_record, has_token
@@ -270,3 +271,17 @@ pub take-keeps : (old new : List ℕ × List ℕ × Info × Info × (ℕ × ℕ)
   → new.3 ≡ old.3
 take-keeps old new None t e = grind (e refl)
 take-keeps old new (Some a) t e = grind ((t a refl).1)
+
+-- H8 through A: a step whose input is no approving PolicyResult emits no `Sign` (only P1 does).
+pub step-no-sign : (cfg : Config) (s : State) (i : Input) (now : ℕ)
+  → ((o : OpId) (d : Decision) → i ≡ OpIn (PolicyResult o d) → d ≡ Deny)
+  → no_sign (step cfg s i now).1 ≡ true
+step-no-sign cfg s (Request q c) now h = grind
+step-no-sign cfg s (ChallengeResult c n v) now h = grind
+step-no-sign cfg s (SignerIn i) now h = grind
+step-no-sign cfg s (OpIn (PolicyResult o d)) now h = let e : d ≡ Deny = h o d refl in rw e grind
+step-no-sign cfg s (OpIn (PolicyLost o)) now h = grind
+step-no-sign cfg s (OpIn (SignExecuted o)) now h = grind
+step-no-sign cfg s (OpIn (SignNotExecuted o)) now h = grind
+step-no-sign cfg s (OpIn (SignCompleted o c)) now h = grind
+step-no-sign cfg s (OpIn (Reconcile o f)) now h = grind

@@ -11,7 +11,7 @@ from Rattle.cat_acme_twin.specs.State use EntryId, State, Stored, SignRecord
 from native.List use get_elem?
 from Rattle.cat_signer.specs use Prepared, Info, prepared_for
 from RattleGenerated.Prelude use length
-from Rattle.cat_acme_twin.specs.Op use OpInput, SignCompleted, Reconcile, Signed, SignFailed, SignUncertain, FoundSignature, NotSigned, PolicyResult, PolicyLost, SignExecuted, SignNotExecuted
+from Rattle.cat_acme_twin.specs.Op use Effect, Sign, ValidateChallenge, EvaluatePolicy, OpInput, SignCompleted, Reconcile, Signed, SignFailed, SignUncertain, FoundSignature, NotSigned, PolicyResult, PolicyLost, SignExecuted, SignNotExecuted
 from Rattle.cat_acme_twin.specs.Acme use Input, Request, ChallengeResult, OpIn, SignerIn
 
 -- The dispatcher's key table for `KeyLookup` (one row per account: its `kid` URL, its index and
@@ -87,3 +87,10 @@ DerInv s i issued certs =
   × ((k : ℕ) (x : Stored) → get_elem? s.store k ≡ Some x
      → (e : ℕ) × (r : SignRecord) × (get_elem? certs k ≡ Some e) × (get_elem? s.records e ≡ Some r)
        × (r.ok ≡ true) × (x.cert.tbs ≡ r.tbs) × (x.cert.sig ≡ r.sig))
+
+-- No `Sign` effect among a step's effects (H8 at the dispatcher).
+abbrev pub no_sign : List Effect → Bool
+no_sign [] = true
+no_sign (Sign t ∷ es) = false
+no_sign (ValidateChallenge c n tk k ∷ es) = no_sign es
+no_sign (EvaluatePolicy r ∷ es) = no_sign es

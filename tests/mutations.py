@@ -267,6 +267,12 @@ F_BUGS_DISPATCH = {
     "f14b": ("A `PolicyResult` not from the configured policy, inside the one builder `policy_input`",
              [(F_DISP, "    Input::OpIn(OpInput::PolicyResult(op, decide(cfg.policy)))\n",
                        "    Input::OpIn(OpInput::PolicyResult(op, Decision::Approve(Profile::ApprovedLeafProfile)))\n")]),
+    "f14c": ("A `PolicyResult` not from the configured policy, stepped inside `dispatch` itself after "
+             "the request (bypassing `resolve` and `policy_input`)",
+             [(F_DISP, "    let (core, pending, out) = step_plain(core, &mut ca.transitions, input, clock);\n",
+                       "    let (core, pending, out) = step_plain(core, &mut ca.transitions, input, clock);\n"
+                       "    let (core, _, _) = step_plain(core, &mut ca.transitions, "
+                       "Input::OpIn(OpInput::PolicyResult(OpId { ix: 0 }, Decision::Approve(Profile::ApprovedLeafProfile))), clock);\n")]),
     "f15": ("The serial invariant broken on P1b: A allocates a serial with no `Sign`, and B's counter "
             "is not advanced (no serial taken, none burned)",
             [(F_DISP, "    let alloc = if after == before { None } else { signer.take_serial() };\n",
