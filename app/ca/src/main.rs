@@ -25,7 +25,7 @@
 // F-CR7 (D2): one `ServerConfig` serves one connection (`ServerCredential::for_connection`);
 // later connections are closed without TLS and counted (`refused_no_config`).
 
-use cat_dispatch::{Ca, Clock, Dispatched, Inject, Path, Validation};
+use cat_dispatch::{cause_name, id_prefix, phase_name, resource_name, Ca, Clock, Dispatched, Inject, Path, Validation};
 use cat_https::conn::ServerCredential;
 use cat_jose_c::CJose;
 use cat_nonce::OsNonces;
@@ -85,6 +85,11 @@ fn claim_records() -> Vec<String> {
         j.raw("{");
         j.key("id"); j.str(id); j.raw(",");
         j.key("status"); j.str(status);
+        // CR-8: every `reviewed` claim names its review (schema v2, fd09912); no other does.
+        if status == "reviewed" {
+            j.raw(",");
+            j.key("review"); j.str("astra-w0-r1-r2-theorem-rev3");
+        }
         if !hyps.is_empty() {
             j.raw(",");
             j.key("hypotheses");
@@ -374,8 +379,25 @@ fn main() -> u8 {
     j.raw(",");
     write_list(&mut j, "claims", claim_records().as_slice());
     j.raw(",");
+    // acme.transitions: the dispatcher's proved record of A's steps (S2, `Ca::acme_transitions`),
+    // in step order.
+    let mut transitions: Vec<String> = Vec::new();
+    for (i, t) in ca.acme_transitions().iter().enumerate() {
+        let mut tj = Json::new();
+        tj.raw("{");
+        tj.key("seq"); tj.num(i as u64 + 1); tj.raw(",");
+        tj.key("resource"); tj.str(&String::from_utf8_lossy(resource_name(t.resource))); tj.raw(",");
+        tj.key("id"); tj.str(&format!("{}{}", id_prefix(t.resource) as char, t.id)); tj.raw(",");
+        tj.key("from"); tj.str(&String::from_utf8_lossy(phase_name(t.from))); tj.raw(",");
+        tj.key("to"); tj.str(&String::from_utf8_lossy(phase_name(t.to))); tj.raw(",");
+        tj.key("cause"); tj.str(&String::from_utf8_lossy(cause_name(t.cause)));
+        tj.raw("}");
+        transitions.push(tj.out);
+    }
     j.key("acme");
-    j.raw("{\"transitions\":[],\"orders\":[],\"issuers\":[],");
+    j.raw("{");
+    write_list(&mut j, "transitions", transitions.as_slice());
+    j.raw(",\"orders\":[],\"issuers\":[],");
     write_list(&mut j, "injections", injections.as_slice());
     j.raw("}");
     j.raw("}");
