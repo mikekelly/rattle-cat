@@ -9,14 +9,14 @@ from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?, set, lengths
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other
 from Rattle.cat_acme_twin.specs.State use
-    AccountId, AccountR, AuthzR, CertR, ChallengeR, Config, Created201, Applied, NoReply, Csr, CsrError, CsrFault, Fail,
+    AccountId, AccountR, AuthzR, CertR, ChallengeId, ChallengeR, Config, Created201, Applied, NoReply, Csr, CsrError, CsrFault, Fail,
     HttpReply, Ok200, OpId, OrderId, OrderListR, OrderR, Outcome, Reply, Resource, Stale, StaleReason,
     State, badCSR, orderNotReady, order_at, op_at, Order, unauthorized
 from Rattle.cat_acme_twin.specs.Op use Effect, OpInput, op_step
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ByAccount, ChallengeResult, Finalize, Input, NewAccountKey, OpIn, Request, Operation,
     NewAccount, NewOrder, GetAccount, GetOrders, GetOrder, GetAuthz, GetChallenge, RespondChallenge,
-    GetCert, OtherOperation, account_known,
+    GetCert, OtherOperation, account_known, chal_is_processing, authz_pending_at,
     SignerIn, Validity, expire, open_stage, order_is_ready, owner_of_authz, owner_of_cert,
     owner_of_challenge, same_account, step
 from Rattle.cat_acme_laws.specs.Inv1 use input_op
@@ -126,3 +126,18 @@ pub H10-bad-csr : (cfg : Config) (s : State) (a : AccountId) (o : OrderId) (der 
     × ((step cfg s (Request (record { principal = ByAccount a; operation = Finalize o der }) c) now).1 ≡ [])
     × (elim (order_at (expire now s) o) [ None ↦ false | Some x ↦ order_is_ready x.status ] ≡ true)
 H10-bad-csr cfg s a o der c now f e = (grind_qf only (e), grind_qf only (e), grind_qf only (e))
+
+-- Whether `ChallengeResult(c, n, _)` is enabled: c exists, is `processing` at attempt n, and its
+-- authorization is `pending`.
+abbrev pub chal_enabled : State → ChallengeId → ℕ → Bool
+chal_enabled s c n = elim (get_elem? s.challenges c.ix) [
+    None ↦ false
+  | Some x ↦ chal_is_processing x.status && (eqb n x.attempt && authz_pending_at s x.authz) ]
+
+-- H3: a challenge result that is unknown, for a challenge not `processing`, for a stale attempt
+-- or for an authorization no longer `pending` (duplicated, reordered or late) is stale and a no-op.
+pub H3-challenge : (cfg : Config) (s : State) (c : ChallengeId) (n : ℕ) (v : Validity) (now : ℕ)
+  → chal_enabled (expire now s) c n ≡ false
+  → ((step cfg s (ChallengeResult c n v) now).0 ≡ expire now s) × ((step cfg s (ChallengeResult c n v) now).1 ≡ [])
+    × (is_stale (step cfg s (ChallengeResult c n v) now).2 ≡ true)
+H3-challenge cfg s c n v now h = (grind_qf only (h), grind_qf only (h), grind_qf only (h))

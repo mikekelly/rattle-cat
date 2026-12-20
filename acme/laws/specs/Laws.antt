@@ -14,7 +14,7 @@ from Rattle.cat_acme_twin.specs.State use
 from Rattle.cat_acme_twin.specs.Op use
     reservation_of,
     NotSigned, OpInput, Reconcile, Sign, actions, invoked, not_invoked, op_step, successes
-from Rattle.cat_acme_twin.specs.Acme use all_authzs_valid, known_keys, Event, Input, OpIn, bootstrap, bootstrap_state, dispatch, expire, run, step
+from Rattle.cat_acme_twin.specs.Acme use counters, all_authzs_valid, known_keys, Event, Input, OpIn, bootstrap, bootstrap_state, dispatch, expire, run, step
 from Rattle.cat_acme_laws.specs.Link use eqb_cert-eq, links, InvL, invl-all, invl-bootstrap, invl-expire, invl-op, is_valid, reply-valid
 from Rattle.cat_acme_laws.specs.Sound use Committed5, valid_ok-sound
 from Rattle.cat_acme_laws.specs.Ops use AllOps, allops-reached, q4, q4-new, q4-self
@@ -402,3 +402,35 @@ H12 cfg root inter leaf s0 es b =
               let io = invo-run cfg s0 es (λ j y f. absurd (grind only (bootstrap-is cfg root inter leaf s0 b, f))) in
               let w = op-names t.op.ix p q (io t.op.ix p q) (allops-reached q12 q12-new q12-self cfg root inter leaf s0 es b t.op.ix p q) in
               ap (λ x. x.names) tt ∙ (w.2 r rr).1
+
+-- H1 for every `OperationId`, created or not, through the twin's `counters` (§A.3's five counters
+-- and `acks`).
+pub H1-counters : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0
+  → (o : OpId)
+  → ((counters (run cfg s0 es) o).commits ≤ (counters (run cfg s0 es) o).signatures)
+    × ((counters (run cfg s0 es) o).signatures ≤ (counters (run cfg s0 es) o).successes)
+    × ((counters (run cfg s0 es) o).successes ≤ (counters (run cfg s0 es) o).actions)
+    × ((counters (run cfg s0 es) o).actions ≤ (counters (run cfg s0 es) o).emitted)
+    × ((counters (run cfg s0 es) o).emitted ≤ 1)
+    × ((counters (run cfg s0 es) o).acks ≤ (counters (run cfg s0 es) o).actions)
+H1-counters cfg root inter leaf s0 es b o = go (get_elem? (run cfg s0 es).ops o.ix) refl
+  where
+    go : (y : Option Op) → get_elem? (run cfg s0 es).ops o.ix ≡ y
+      → ((counters (run cfg s0 es) o).commits ≤ (counters (run cfg s0 es) o).signatures)
+        × ((counters (run cfg s0 es) o).signatures ≤ (counters (run cfg s0 es) o).successes)
+        × ((counters (run cfg s0 es) o).successes ≤ (counters (run cfg s0 es) o).actions)
+        × ((counters (run cfg s0 es) o).actions ≤ (counters (run cfg s0 es) o).emitted)
+        × ((counters (run cfg s0 es) o).emitted ≤ 1)
+        × ((counters (run cfg s0 es) o).acks ≤ (counters (run cfg s0 es) o).actions)
+    go None r =
+      let inv = inv1-reached cfg root inter leaf s0 es b in
+      let cases : (o.ix < length (run cfg s0 es).ops) ⊎ (length (run cfg s0 es).ops ≤ o.ix) = omega in
+      elim cases [
+          inl lt ↦ absurd (grind only (r, (has_some (run cfg s0 es).ops o.ix lt).1))
+        | inr ge ↦
+            let z = inv.1 o.ix ge in
+            (grind only (r), grind only (r, z.2), grind only (r, z.0, z.2), grind only (r, z.0), grind only (r), grind only (r)) ]
+    go (Some p) r =
+      let k = (inv1-reached cfg root inter leaf s0 es b).0 o.ix p r in
+      (grind only (r, k.4), grind only (r, k.5), grind only (r, k.2), grind only (r, k.0), grind only (r, k.1), grind only (r, k.3))

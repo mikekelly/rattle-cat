@@ -11,7 +11,7 @@ from RattleGenerated.Prelude use
 from std.Path use refl
 from native.List use get_elem?
 from Rattle.cat_acme_twin.specs.State use
-    AccountId, AccountR, ApproveAll, Approve, ApprovedLeafProfile, Applied, AuthzInvalid, AuthzR,
+    AccountId, AccountR, ApproveAll, Approve, Intermediate, ApprovedLeafProfile, Applied, AuthzInvalid, AuthzR,
     AuthzStatus, CertId, CertR, ChallengeId, ChallengeR, Config, Created201, Csr, CsrBadSignature,
     CsrKeyProhibited, CsrNameMismatch, DenyAll, Deny, DerMismatch, EntryId, Fail, Kind, Mismatch,
     NoReply, NoSuchId, NoToken, Ok200, OpId, OrderId, OrderInvalid, OrderPending, OrderProcessing, OrderR, OrderReady,
@@ -483,3 +483,56 @@ stale_other_entry = refl
 pub stale_second_signer_run : outcome approve_cfg to_executed (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003
   ≡ Stale NoToken
 stale_second_signer_run = refl
+
+-- ---- P1a: the serial counter exhausted (serial_limit 2: the next intermediate serial is 2)
+
+abbrev exhausted_cfg : Config
+exhausted_cfg = record approve_cfg { serial_limit = 2 }
+
+pub p1a_reply : outcome exhausted_cfg to_policy (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003
+  ≡ Reply (Fail 500 serverInternal)
+p1a_reply = refl
+
+abbrev no_serial : List Event
+no_serial = to_policy ++ [ at (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003 ]
+
+pub p1a_no_sign : effects exhausted_cfg to_policy (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003 ≡ []
+p1a_no_sign = refl
+
+pub p1a_counters : counters_after exhausted_cfg no_serial ≡ counts 0 0 0 0 0 0
+p1a_counters = refl
+
+pub p1a_no_serial_issued : issued_after exhausted_cfg no_serial ≡ 3
+p1a_no_serial_issued = refl
+
+pub p1a_invalid : status exhausted_cfg no_serial ≡ Some OrderInvalid
+p1a_invalid = refl
+
+-- ---- P1b: no window (the intermediate's notAfter 900 is before notBefore = now − 60): the serial
+-- is allocated and burned, no `Sign`
+
+abbrev windowless_cfg : Config
+windowless_cfg = record approve_cfg { issuer_not_after = 900 }
+
+pub p1b_reply : outcome windowless_cfg to_policy (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003
+  ≡ Reply (Fail 500 serverInternal)
+p1b_reply = refl
+
+pub p1b_no_sign : effects windowless_cfg to_policy (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003 ≡ []
+p1b_no_sign = refl
+
+pub p1b_counters : counters_after windowless_cfg no_serial ≡ counts 0 0 0 0 0 0
+p1b_counters = refl
+
+pub p1b_serial_burned : issued_after windowless_cfg no_serial ≡ 4
+p1b_serial_burned = refl
+
+pub p1b_invalid : status windowless_cfg no_serial ≡ Some OrderInvalid
+p1b_invalid = refl
+
+-- P1's Sign carries the reservation's token: serial 2 of the intermediate, window (943, 87403)
+pub p1_sign : effects approve_cfg to_policy (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003
+  ≡ [ Sign (record { op = op0; tbs = record {
+        issuer = Intermediate; serial = record { value = 2 }; public = [ 9 ];
+        names = [ example_test ]; not_before = 943; not_after = 87403 } }) ]
+p1_sign = refl
