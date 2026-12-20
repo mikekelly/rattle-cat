@@ -8,8 +8,9 @@
 //!    the origin with exactly that chain and key), `Wait` (a request is in flight) or `Stop(h)`.
 //! 2. For `Send`, the driver opens the connection; once TLS reports `HandshakeComplete(f)`, it asks
 //!    `pinned(&f.peer)` and sends only on `true` (THEOREM.md "The run": every CA connection is
-//!    pinned to the exact bootstrap leaf). A POST's body is `sign(&f.peer, ...)`, which refuses an
-//!    unpinned peer too.
+//!    pinned to the exact bootstrap leaf). A POST's body is `sign(jose, encoder, &f.peer, log,
+//!    req, rnd)`, which consumes the request (each is signed at most once) and refuses an unpinned
+//!    peer too. HEAD newNonce has no body: the driver sends it as it is.
 //! 3. It reports the outcome: `on_reply(&f.peer, reply, ...)` with the decoded reply, or
 //!    `on_lost()` when no reply came (an I/O error, a closed connection, a failed pin).
 //!
@@ -169,10 +170,10 @@ impl Model for Payload {
 /// for its JWS (empty for HEAD), and payload. `Client::sign` makes a POST's JWS body.
 #[derive(Drop)]
 pub struct Request {
-    pub kind: Kind,
-    pub url: Vec<u8>,
-    pub nonce: Vec<u8>,
-    pub payload: Payload,
+    kind: Kind,
+    url: Vec<u8>,
+    nonce: Vec<u8>,
+    payload: Payload,
 }
 
 impl Model for Request {
@@ -212,6 +213,46 @@ pub struct Reply {
     pub nonce: Option<Vec<u8>>,
     pub location: Option<Vec<u8>>,
     pub object: Object,
+}
+
+impl Request {
+    /// HEAD for `NewNonce`, POST otherwise.
+    #[total]
+    pub fn kind(&self) -> Kind
+        ensures { result ≡ self.now.kind }
+    {
+        self.kind
+    }
+
+    #[total]
+    pub fn url(&self) -> &[u8]
+        ensures { result.now ≡ self.now.url }
+    {
+        self.url.as_slice()
+    }
+
+    #[total]
+    pub fn nonce(&self) -> &[u8]
+        ensures { result.now ≡ self.now.nonce }
+    {
+        self.nonce.as_slice()
+    }
+
+    #[total]
+    pub fn payload(&self) -> &Payload
+        ensures { result.now ≡ self.now.payload }
+    {
+        &self.payload
+    }
+}
+
+/// The wire layer's encoding of a payload (rattle-cat PLAN.md §R, WIRE.md; worker S3's
+/// instance): the JSON octets that the JWS's `payload` carries.
+pub trait PayloadEncoder {
+    ghost encoding: { specs.Pay → List ℕ };
+
+    fn encode(&self, p: &Payload) -> Vec<u8>
+        ensures { result ≡ encoding p.now };
 }
 
 /// The strict PEM decoder of a certificate response's body (C's, at F-M5; an instance of this
@@ -722,22 +763,25 @@ impl Client {
         }
         let Reply { status, problem, nonce, location, object } = r;
         self.inflight = false;
-        match nonce {
-            Some(n) => self.nonce = n,
-            None => {}
-        }
+        let fresh = match nonce {
+            Some(n) => {
+                self.nonce = n;
+                true
+            }
+            None => false,
+        };
         match self.phase {
             Phase::Downloading => self.got_chain(status, object, pem, log, now),
-            _ => self.react(status, problem, location, object),
+            _ => self.react(status, problem, fresh, location, object),
         }
         true
     }
 
     /// A pinned reply to the request in flight in any phase but `Downloading` (whose reply
     /// `got_chain` takes), after `inflight` is cleared and the nonce kept: ACME.md's "Client's
-    /// next step".
+    /// next step". `fresh` says whether the reply carried a `Replay-Nonce` (newNonce's must).
     #[total]
-    fn react(&mut self, status: u16, problem: Problem, location: Option<Vec<u8>>, object: Object)
+    fn react(&mut self, status: u16, problem: Problem, fresh: bool, location: Option<Vec<u8>>, object: Object)
         requires { (self.old.inflight ≡ false) × (specs.is_rest self.old.phase ≡ false) }
         ensures kept {
             (self.new.inflight ≡ false) × (self.new.fin ≡ self.old.fin) × (self.new.lost ≡ self.old.lost)
@@ -765,7 +809,7 @@ impl Client {
         match self.phase {
             Phase::Start => match object {
                 Object::Nothing => {
-                    if status == 200 {
+                    if status == 200 && fresh {
                         self.phase = Phase::Register;
                     } else {
                         self.stop(Halt::Failed);
@@ -775,7 +819,7 @@ impl Client {
             },
             Phase::Recovering => match object {
                 Object::Nothing => {
-                    if status == 200 {
+                    if status == 200 && fresh {
                         self.phase = Phase::AwaitingOrder;
                         self.polls = MAX_POLLS;
                     } else {
@@ -1091,15 +1135,18 @@ impl Client {
         }
     }
 
-    /// The JWS body of a POST `req`, for a connection whose validated peer is `peer`: signed with
-    /// the account key over `payload` (the wire layer's encoding of `req.payload`), with `jwk` on
-    /// newAccount and the account URL as `kid` elsewhere (RFC 8555 §6.2). Refused unless `peer` is
-    /// pinned: no request leaves for an unpinned connection.
+    /// The JWS body of the POST `req` (which only `next` makes, and this consumes: each request
+    /// is signed at most once, so the one finalize request gives at most one finalize JWS), for a
+    /// connection whose validated peer is `peer`: its payload encoded by `w`, signed with the
+    /// account key through C's `sign_jws` with `req`'s nonce and URL, `jwk` on newAccount and the
+    /// account URL as `kid` elsewhere (RFC 8555 §6.2). Refused unless `peer` is pinned (no request
+    /// leaves for an unpinned connection), and for HEAD newNonce, which has no body.
     #[partial]
-    pub fn sign<J: Jose>(&self, j: &J, peer: &ValidatedPeer, log: &mut CryptoLog, req: &Request, payload: &[u8], rnd: Rnd32)
+    pub fn sign<J: Jose, W: PayloadEncoder>(&self, j: &J, w: &W, peer: &ValidatedPeer, log: &mut CryptoLog, req: Request, rnd: Rnd32)
         -> Result<Vec<u8>, SignError>
         ensures id { log.new.id ≡ log.old.id }
         ensures pinned { (b : List ℕ) → result ≡ Ok b → specs.Pinned self.now peer.now }
+        ensures post { (b : List ℕ) → result ≡ Ok b → (req.kind ≡ types.NewNonce → ⊥) }
         ensures signed {
             (b : List ℕ) → result ≡ Ok b
             → (s : List ℕ) × (J-Jose.sig b ≡ s)
@@ -1109,11 +1156,14 @@ impl Client {
         if !self.pinned(peer) {
             return Err(SignError::Unpinned);
         }
-        let key = match req.kind {
+        let Request { kind, url, nonce, payload } = req;
+        let key = match kind {
+            Kind::NewNonce => return Err(SignError::NotPost),
             Kind::NewAccount => SignKey::Jwk,
             _ => SignKey::Kid(copy(&self.account_url)),
         };
-        match j.sign_jws(log, &self.account_key, &req.nonce, &req.url, &key, payload, rnd) {
+        let bytes = w.encode(&payload);
+        match j.sign_jws(log, &self.account_key, &nonce, &url, &key, &bytes, rnd) {
             Ok(b) => Ok(b),
             Err(e) => Err(SignError::Jws(e)),
         }
@@ -1125,6 +1175,8 @@ impl Client {
 pub enum SignError {
     /// The connection's peer is not the pinned bootstrap leaf.
     Unpinned,
+    /// HEAD newNonce: nothing to sign.
+    NotPost,
     /// C's `sign_jws` refused.
     Jws(SignJwsError),
 }

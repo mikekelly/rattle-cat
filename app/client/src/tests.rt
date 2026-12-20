@@ -195,7 +195,7 @@ fn reply(status: u16, problem: Problem, location: Option<Vec<u8>>, object: Objec
 /// The kind of the request `next` sends now (panics on anything else).
 fn sends(c: &mut Client) -> Kind {
     match c.next() {
-        Action::Send(r) => r.kind,
+        Action::Send(r) => r.kind(),
         _ => panic!(),
     }
 }
