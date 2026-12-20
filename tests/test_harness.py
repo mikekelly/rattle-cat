@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Tests of the acceptance harness and the evidence validator: python3 -I tests/test_harness.py
+"""Tests of the acceptance harness: python3 -I tests/test_harness.py
 
-Each test plants one defect in a known-good fixture and checks that the harness refuses it,
-so that the harness's checks are themselves evidence that can fail.
+Each test plants one defect in a known-good trace, or runs the launcher on drivers that are
+not proved builds, and checks that the harness refuses the result. The harness's own checks
+are thus evidence that can fail. The seven counterexamples from Astra's Wave 0 review, which
+all passed the first harness, are kept here as regression tests.
 """
 
 import copy
 import hashlib
 import json
 import os
+import stat
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -20,6 +24,8 @@ sys.path.insert(0, os.path.join(ROOT, "evidence"))
 import cases  # noqa: E402
 import run  # noqa: E402
 import validate  # noqa: E402
+
+OTHER = hashlib.sha256(b"other").hexdigest()
 
 
 def load(case):
@@ -39,14 +45,21 @@ class Fixtures(unittest.TestCase):
             r = run.run_fixture(case)
             self.assertTrue(r.trace_ok, (case, r.error, r.trace and r.trace.failures))
             self.assertFalse(r.integration_ok, case)
-            self.assertTrue(all(v == "fixture" for v in r.crossed.values()))
+            self.assertEqual(set(r.crossed.values()), {"fixture"})
 
-    def test_a_fixture_that_claims_checked_boundaries_is_still_a_fixture(self):
+    def test_a_fixture_that_claims_checked_items_is_still_a_fixture(self):
         ev = load("success")
         for b in ev["boundaries"]:
-            b.update(crossed_by="checked", driver="ca", driver_sha256="0" * 64, verdict_sha256="0" * 64)
-        r = evaluate("success", ev)
-        run.attest_fixture(r)
+            b["crossed_by"] = "checked"
+        path = os.path.join(tempfile.mkdtemp(), "success.json")
+        with open(path, "w") as f:
+            json.dump(ev, f)
+        saved = run.FIXTURES
+        run.FIXTURES = os.path.dirname(path)
+        try:
+            r = run.run_fixture("success")
+        finally:
+            run.FIXTURES = saved
         self.assertTrue(r.trace_ok)
         self.assertFalse(r.integration_ok)
         self.assertEqual(set(r.crossed.values()), {"fixture"})
@@ -58,6 +71,7 @@ class Schema(unittest.TestCase):
         with self.assertRaises(validate.Invalid) as cm:
             validate.validate_bytes(json.dumps(ev).encode())
         self.assertIn(fragment, str(cm.exception))
+        return str(cm.exception)
 
     def test_unknown_key_refused(self):
         ev = load("success")
@@ -69,10 +83,12 @@ class Schema(unittest.TestCase):
         ev["run"]["fixture"]["seed"] = True
         self.invalid(ev, "excluded material")
 
-    def test_long_string_refused(self):
+    def test_diagnostics_do_not_echo_rejected_values(self):
         ev = load("success")
-        ev["run"]["run_id"] = "a" * 65
-        self.invalid(ev, "longer than")
+        secret = "f" * 64
+        ev["run"]["run_id"] = secret
+        message = self.invalid(ev)
+        self.assertNotIn(secret, message)
 
     def test_boolean_is_not_an_integer(self):
         ev = load("success")
@@ -80,59 +96,124 @@ class Schema(unittest.TestCase):
         self.invalid(ev)
 
     def test_duplicate_keys_refused(self):
-        raw = json.dumps(load("deny"))
-        raw = raw.replace('"schema_version": 1', '"schema_version": 1, "schema_version": 1', 1)
+        raw = json.dumps(load("deny")).replace('"schema_version": 1', '"schema_version": 1, "schema_version": 1', 1)
         with self.assertRaises(validate.Invalid):
             validate.validate_bytes(raw.encode())
 
-    def test_classical_group_is_representable_but_fails_the_case(self):
+
+class AstraCounterexamples(unittest.TestCase):
+    """The seven traces from Astra's W0 review (verdict.md §10). Each must now be refused."""
+
+    def refused(self, case, ev):
+        try:
+            validate.validate_bytes(json.dumps(ev).encode())
+        except validate.Invalid:
+            return
+        r = evaluate(case, ev)
+        self.assertFalse(r.trace_ok, f"{case} counterexample passed")
+
+    def test_1_success_with_empty_http_and_transitions_and_failed_outcome(self):
         ev = load("success")
-        ev["connections"][3]["group"] = "0x001d"
-        r = evaluate("success", ev)
-        self.assertIn("connection_outside_profile", " ".join(r.trace.failures))
+        ev["http"], ev["acme"]["transitions"] = [], []
+        ev["outcome"]["result"] = "fail"
+        self.refused("success", ev)
+
+    def test_2_success_without_ca_credentials_and_with_another_spki(self):
+        ev = load("success")
+        ev["credentials"] = [c for c in ev["credentials"] if c["role"] == "enrolled_leaf"]
+        ev["credentials"][0]["spki_sha256"] = OTHER
+        self.refused("success", ev)
+
+    def test_3_deny_with_an_origin_connection(self):
+        ev = load("deny")
+        ev["connections"].append(dict(ev["connections"][0], conn_id="c49999", server_role="origin",
+                                      sni="example.test", identity=dict(ev["connections"][0]["identity"],
+                                                                        expected="example.test")))
+        self.refused("deny", ev)
+
+    def test_4_lost_reply_without_connections_or_credentials(self):
+        ev = load("lost_reply")
+        ev["connections"], ev["credentials"] = [], []
+        self.refused("lost_reply", ev)
+
+    def test_5_lost_reply_with_get_recovery_out_of_order_and_no_fresh_nonce(self):
+        ev = load("lost_reply")
+        tail = [h for h in ev["http"] if h["seq"] > 8]
+        ev["http"] = [h for h in ev["http"] if h["seq"] <= 8]
+        cert, order = tail[2], tail[1]
+        for i, h in enumerate((cert, order)):
+            h.update(method="GET", seq=9 + i)
+            h.pop("post_as_get", None)
+            ev["http"].append(h)
+        self.refused("lost_reply", ev)
+
+    def test_6_success_with_empty_revisions_pins_deviations_and_claims(self):
+        ev = load("success")
+        ev["run"]["revisions"], ev["run"]["pins"], ev["claims"] = [], [], []
+        ev["run"]["profile"]["deviations"] = []
+        self.refused("success", ev)
+
+    def test_7_success_with_a_256_bit_value_in_a_claim_count(self):
+        ev = load("success")
+        ev["claims"][0]["tests"] = 2 ** 256
+        self.refused("success", ev)
 
 
 class CaseChecks(unittest.TestCase):
     def failures(self, case, ev):
         r = evaluate(case, ev)
-        self.assertIsNone(r.error)
+        self.assertIsNone(r.error, r.error)
         return " ".join(r.trace.failures)
 
     def test_deny_with_a_signing_action_fails(self):
         ev = load("deny")
         ev["acme"]["orders"][0].update(sign_effects_emitted=1, sign_actions=1)
-        self.assertIn("h8_signing_after_deny", self.failures("deny", ev))
+        self.assertIn("h8_deny_not_zero", self.failures("deny", ev))
 
     def test_success_with_two_signings_fails(self):
         ev = load("success")
         ev["acme"]["orders"][0].update(sign_effects_emitted=2, sign_actions=2)
-        self.assertIn("h1_more_than_one_signing", self.failures("success", ev))
+        self.assertIn("h1_counters", self.failures("success", ev))
 
-    def test_success_where_the_origin_serves_another_certificate_fails(self):
+    def test_success_with_more_signatures_than_successes_fails(self):
         ev = load("success")
-        ev["fingerprint_observations"][2]["der_sha256"] = hashlib.sha256(b"other").hexdigest()
-        self.assertIn("enrolled_certificate_differs_between_observations", self.failures("success", ev))
+        ev["acme"]["orders"][0]["sign_successes"] = 0
+        self.assertIn("h1_counters", self.failures("success", ev))
 
-    def test_success_where_the_issued_key_is_not_the_generated_key_fails(self):
+    def test_origin_serving_another_certificate_fails(self):
         ev = load("success")
-        ev["enrollment"]["generated_leaf_spki_sha256"] = hashlib.sha256(b"other").hexdigest()
-        self.assertIn("issued_key_is_not_the_generated_key", self.failures("success", ev))
+        ev["fingerprint_observations"][2]["der_sha256"] = OTHER
+        self.assertIn("certificate_differs_between_observations", self.failures("success", ev))
 
-    def test_success_without_the_second_server_fails(self):
+    def test_duplicate_observation_point_fails(self):
         ev = load("success")
-        ev["health"] = None
-        self.assertIn("health_not_accepted", self.failures("success", ev))
+        ev["fingerprint_observations"].append(dict(ev["fingerprint_observations"][0]))
+        self.assertIn("observation_points_wrong", self.failures("success", ev))
 
-    def test_lost_reply_recovered_by_a_second_finalize_fails(self):
+    def test_failed_health_connection_fails(self):
+        ev = load("success")
+        for c in ev["connections"]:
+            if c["conn_id"] == ev["health"]["conn_id"]:
+                c["outcome"] = "failed"
+        self.assertIn("health", self.failures("success", ev))
+
+    def test_classical_group_fails(self):
+        ev = load("success")
+        ev["connections"][3]["group"] = "0x001d"
+        self.assertIn("connection_outside_profile", self.failures("success", ev))
+
+    def test_lost_reply_with_a_refused_second_finalize_from_the_client_fails(self):
         ev = load("lost_reply")
-        ev["http"].append({"seq": 12, "conn_id": "c12", "method": "POST", "route": "/acme/order/{id}/finalize",
-                           "status": 200, "post_as_get": False, "delivered": True})
-        self.assertIn("second_successful_finalize", self.failures("lost_reply", ev))
+        ev["http"].append({"seq": 12, "conn_id": "c40012", "method": "POST", "route": "/acme/order/{id}/finalize",
+                           "status": 403, "problem": "orderNotReady", "post_as_get": False,
+                           "version": "HTTP/1.1", "delivered": True})
+        ev["connections"] += [dict(c, conn_id="c40012") for c in ev["connections"][:2]]
+        self.assertIn("exactly_one_finalize_and_it_was_lost", self.failures("lost_reply", ev))
 
-    def test_lost_reply_with_a_different_recovered_certificate_fails(self):
-        ev = load("lost_reply")
-        ev["fingerprint_observations"][1]["der_sha256"] = hashlib.sha256(b"other").hexdigest()
-        self.assertIn("recovered_certificate_not_identical", self.failures("lost_reply", ev))
+    def test_transition_that_skips_a_state_fails(self):
+        ev = load("success")
+        ev["acme"]["transitions"] = [t for t in ev["acme"]["transitions"] if not (t["id"] == "o1" and t["to"] == "ready")]
+        self.assertIn("transition_does_not_chain", self.failures("success", ev))
 
     def test_bootstrap_and_enrolled_serial_collision_fails(self):
         ev = load("success")
@@ -142,44 +223,78 @@ class CaseChecks(unittest.TestCase):
         self.assertIn("h2_serial_reused", self.failures("success", ev))
 
 
-class CommandAttestation(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.mkdtemp()
-        self.exe = os.path.join(self.dir, "ca")
-        self.verdict = os.path.join(self.dir, "ca.verdict")
-        for path, body in ((self.exe, b"driver"), (self.verdict, b"verdict")):
-            with open(path, "wb") as f:
-                f.write(body)
-        self.config = {"drivers": {"ca": {"executable": self.exe, "verdict": self.verdict}}}
-        self.sha = (hashlib.sha256(b"driver").hexdigest(), hashlib.sha256(b"verdict").hexdigest())
+FAKE_DRIVER = textwrap.dedent('''\
+    #!/usr/bin/python3 -I
+    # A stand-in driver that follows the launcher protocol and replays a fixture. Not a proved build.
+    import json, os, sys, time
+    a = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+    role, d, token, case = ROLE, a["--run-dir"], a["--token"], a["--case"]
+    ev = json.load(open(os.path.join(FIXTURES, case + ".json")))
+    items = [b["item"] for b in ev["boundaries"] if b["item"].startswith(role + ":")]
+    frag = {"role": role, "token": TOKEN_OVERRIDE or token, "items": items, "fixture": {"entropy": False, "clock": False}}
+    for c in ev["connections"]:
+        c["source"] = "handshake"
+    if role == "ca":
+        open(os.path.join(d, "root.der"), "wb").write(b"not a certificate")
+        json.dump({"port": 1}, open(os.path.join(d, "ca.ready"), "w"))
+        while not os.path.exists(os.path.join(d, "stop")):
+            time.sleep(0.05)
+        frag.update(connections=[c for c in ev["connections"] if c["observer"] == "server"],
+                    credentials=ev["credentials"], acme=ev["acme"], claims=ev["claims"],
+                    fingerprint_observations=[o for o in ev["fingerprint_observations"] if o["where"] == "ca_commit"])
+    else:
+        if case == "success":
+            json.dump({"port": 2}, open(os.path.join(d, "origin.ready"), "w"))
+            while not os.path.exists(os.path.join(d, "external.done")):
+                time.sleep(0.05)
+        frag.update(connections=[c for c in ev["connections"] if c["observer"] == "client"], http=ev["http"],
+                    enrollment=ev["enrollment"], health=ev["health"], outcome=ev["outcome"],
+                    fingerprint_observations=[o for o in ev["fingerprint_observations"] if o["where"] != "ca_commit"])
+    json.dump(frag, open(os.path.join(d, role + ".observations.json"), "w"))
+    sys.exit(EXIT)
+''')
 
-    def evidence(self, driver_sha):
-        ev = load("success")
-        ev["run"]["provider"] = "command"
-        ev["run"]["fixture"] = {"entropy": False, "clock": False}
-        for b in ev["boundaries"]:
-            b.update(crossed_by="checked", driver="ca", driver_sha256=driver_sha, verdict_sha256=self.sha[1])
-        r = run.Run("success", "command")
-        run.evaluate(r, json.dumps(ev).encode())
-        return r
 
-    def test_matching_driver_hashes_attest_checked(self):
-        r = self.evidence(self.sha[0])
-        run.attest_command(r, self.config)
-        self.assertEqual(set(r.crossed.values()), {"checked"})
-        self.assertTrue(r.integration_ok, r.integration_problems)
+class Launcher(unittest.TestCase):
+    def config(self, token_override="", exit_code=0):
+        d = tempfile.mkdtemp()
+        cfg = {"repos": ["rattle-cat"], "external_checks": False, "timeout_s": 60,
+               "module_bazel": "rattle-tls/MODULE.bazel"}   # any root module with git_override pins
+        for role in ("ca", "enroll"):
+            path = os.path.join(d, f"{role}.verdict")
+            with open(path, "w") as f:
+                f.write(FAKE_DRIVER.replace("ROLE", repr(role)).replace("FIXTURES", repr(os.path.join(ROOT, "fixtures")))
+                        .replace("TOKEN_OVERRIDE", repr(token_override)).replace("EXIT", str(exit_code)))
+            os.chmod(path, stat.S_IRWXU)
+            cfg[role] = {"verdict": path}
+        return cfg
 
-    def test_a_driver_that_is_not_the_one_on_disk_is_unattested(self):
-        r = self.evidence(hashlib.sha256(b"some other build").hexdigest())
-        run.attest_command(r, self.config)
-        self.assertEqual(set(r.crossed.values()), {"unattested"})
+    def test_unproved_drivers_never_integrate_even_when_the_trace_passes(self):
+        for case in cases.CASES:
+            r = run.run_command(case, self.config(), keep=False)
+            self.assertTrue(r.trace_ok, (case, r.error, r.trace and r.trace.failures))
+            self.assertFalse(r.integration_ok)
+            self.assertIn("unattested", set(r.crossed.values()))
+            self.assertNotIn("checked", set(r.crossed.values()))
+            self.assertTrue(any("not_a_bazel_output" in p for p in r.integration_problems))
+            self.assertTrue(any("external_check_missing" in p for p in r.integration_problems))
+
+    def test_observations_from_another_run_are_ignored(self):
+        r = run.run_command("deny", self.config(token_override="0" * 32), keep=False)
+        self.assertFalse(r.integration_ok)
+        self.assertTrue(any("not_from_this_run" in p for p in r.integration_problems))
+        self.assertEqual(set(r.crossed.values()), {"not_crossed"})
+
+    def test_a_failing_driver_blocks_integration(self):
+        r = run.run_command("deny", self.config(exit_code=1), keep=False)
+        self.assertTrue(any("driver_exit_status" in p for p in r.integration_problems))
         self.assertFalse(r.integration_ok)
 
-    def test_fixture_entropy_blocks_integration(self):
-        r = self.evidence(self.sha[0])
-        r.evidence["run"]["fixture"]["entropy"] = True
-        run.attest_command(r, self.config)
-        self.assertFalse(r.integration_ok)
+    def test_missing_driver_is_not_built(self):
+        cfg = self.config()
+        cfg["ca"]["verdict"] = "/nonexistent/ca.verdict"
+        r = run.run_command("success", cfg, keep=False)
+        self.assertTrue(r.error.startswith("not built"))
 
 
 if __name__ == "__main__":

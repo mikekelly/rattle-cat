@@ -1,48 +1,87 @@
 """The three phase-1 acceptance cases, as checks over run evidence (schema v1).
 
 Each case states what one run must show (rattle-http docs/THEOREM.md: T5, T5-deny, T5-lost;
-docs/ACME.md) and which boundaries it must cross with checked code. The checks read only
-evidence. Whether that evidence came from checked code is decided by run.py from where the
-evidence came from, never from what the evidence says about itself.
+docs/ACME.md), which boundary items it must cross with checked code, and which external checks
+the launcher must have run. The checks read only evidence. Whether an item was crossed by
+checked code is decided by run.py from how it obtained the evidence.
+
+The checks correlate events rather than test for their existence. They look at unique and
+ordered sequence numbers, at HTTP exchanges tied to authenticated connections of the right
+server, at client and server records of the same connection, at lifecycle transitions that
+chain, and at the exact credential sets and observation points that each scenario requires.
 """
 
 import hashlib
 
-# rattle-http docs/THEOREM.md, "Boundaries".
+# rattle-http docs/THEOREM.md, "Boundaries and scenario coverage".
 BOUNDARIES = {
-    "B1": "jose.verify",
-    "B2": "acme.model",
-    "B3": "pki.csr",
-    "B4": "pki.issue",
-    "B5": "pki.path",
-    "B6": "sig.mldsa",
-    "B7": "kem.hybrid",
-    "B8": "tls.record",
-    "B9": "tls.client",
-    "B10": "tls.server",
-    "B11": "http1.client",
-    "B12": "http1.server",
-    "B13": "cat.app",
-    "B14": "transport.loopback",
+    "B1": ("jose.verify", ["ca:verify_jws"]),
+    "B2": ("acme.model", ["ca:transition"]),
+    "B3": ("pki.csr", ["enroll:build_csr", "ca:verify_csr"]),
+    "B4": ("pki.issue", ["ca:bootstrap", "ca:issue_leaf"]),
+    "B5": ("pki.path", ["enroll:path_ca", "enroll:check_enrolled_download", "enroll:check_enrolled_health"]),
+    "B6": ("sig.mldsa", ["ca:mldsa", "enroll:mldsa"]),
+    "B7": ("kem.hybrid", ["ca:kem_server", "enroll:kem_client", "enroll:kem_origin"]),
+    "B8": ("tls.record", ["ca:record", "enroll:record"]),
+    "B9": ("tls.client", ["enroll:tls_client_ca", "enroll:tls_client_origin"]),
+    "B10": ("tls.server", ["ca:tls_server", "enroll:tls_server_origin"]),
+    "B11": ("http1.client", ["enroll:http_client"]),
+    "B12": ("http1.server", ["ca:http_server", "enroll:http_server_origin"]),
+    "B13": ("cat.app", ["ca:authenticate", "ca:dispatch", "ca:signer", "enroll:acme_client", "enroll:health"]),
+    "B14": ("transport.loopback", ["ca:socket", "enroll:socket"]),
+}
+ALL_ITEMS = [i for _, items in BOUNDARIES.values() for i in items]
+ITEM_BOUNDARY = {i: b for b, (_, items) in BOUNDARIES.items() for i in items}
+ORIGIN_ITEMS = {"enroll:kem_origin", "enroll:tls_client_origin", "enroll:tls_server_origin",
+                "enroll:http_server_origin", "enroll:check_enrolled_health", "enroll:health"}
+REQUIRED_ITEMS = {
+    "success": set(ALL_ITEMS),
+    "deny": set(ALL_ITEMS) - ORIGIN_ITEMS - {"ca:issue_leaf", "ca:signer", "enroll:check_enrolled_download"},
+    "lost_reply": set(ALL_ITEMS) - ORIGIN_ITEMS,
+}
+# External checks the launcher itself runs (OpenSSL 3.5.5), per scenario.
+REQUIRED_EXTERNAL = {
+    "success": {("s_client", "cat.test"), ("s_client", "example.test"), ("verify_chain", "enrolled_chain")},
+    "deny": {("s_client", "cat.test")},
+    "lost_reply": {("s_client", "cat.test"), ("verify_chain", "enrolled_chain")},
 }
 
-# The body that the second server returns for GET /health, and that the client checks.
 HEALTH_BODY = b"rattle-cat ok\n"
 HEALTH_BODY_SHA256 = hashlib.sha256(HEALTH_BODY).hexdigest()
-
-PROFILE = {
-    "version": "0x0304",
-    "cipher_suite": "0x1302",
-    "group": "0x11ec",
-    "cv_scheme": "0x0905",
-    "cert_sig_scheme": "0x0906",
-    "alpn": "http/1.1",
+PROFILE = {"version": "0x0304", "cipher_suite": "0x1302", "group": "0x11ec",
+           "cv_scheme": "0x0905", "cert_sig_scheme": "0x0906", "alpn": "http/1.1"}
+DEVIATIONS_V1 = {"tls-no-hrr", "tls-no-keyupdate", "tls-single-suite-group-scheme",
+                 "acme-no-post-as-get-directory-newnonce", "acme-no-es256",
+                 "acme-no-revoke-keychange-contact", "acme-one-identifier",
+                 "x509-byte-equal-names", "http-one-request-per-connection"}
+THEOREM = {"success": "T5", "deny": "T5-deny", "lost_reply": "T5-lost"}
+CREDENTIAL_ROLES = {
+    "success": ["bootstrap_leaf", "enrolled_leaf", "intermediate", "root"],
+    "deny": ["bootstrap_leaf", "intermediate", "root"],
+    "lost_reply": ["bootstrap_leaf", "enrolled_leaf", "intermediate", "root"],
+}
+OBSERVATION_POINTS = {
+    "success": {"ca_commit", "acme_download", "origin_config", "health_client_validated"},
+    "deny": set(),
+    "lost_reply": {"ca_commit", "acme_download"},
+}
+COUNTERS = ("sign_effects_emitted", "sign_actions", "sign_successes", "signatures", "commits")
+ALLOWED_TRANSITIONS = {
+    "account": {("none", "valid")},
+    "order": {("none", "pending"), ("pending", "ready"), ("pending", "invalid"), ("ready", "processing"),
+              ("ready", "invalid"), ("processing", "valid"), ("processing", "invalid")},
+    "authz": {("none", "pending"), ("pending", "valid"), ("pending", "invalid")},
+    "challenge": {("none", "pending"), ("pending", "processing"), ("processing", "valid"),
+                  ("processing", "invalid")},
+    "reservation": {("none", "signing"), ("signing", "committed"), ("signing", "failed"),
+                    ("signing", "uncertain"), ("uncertain", "committed"), ("uncertain", "failed")},
 }
 
 
 class Findings:
     def __init__(self):
         self.failures = []
+        self.warnings = []
 
     def require(self, cond, code, detail=""):
         if not cond:
@@ -53,161 +92,204 @@ class Findings:
         return not self.failures
 
 
-def _orders_for(ev, name):
-    return [o for o in ev["acme"]["orders"] if o["identifiers"] == [name]]
+def _counters(o):
+    return tuple(o[k] for k in COUNTERS)
 
 
-def _profile_connections(ev, f):
-    """Every completed connection must be exactly the profile (no fallback, ever)."""
+def _common(ev, case, f):
+    run = ev["run"]
+    f.require(run["scenario"] == case, "wrong_scenario")
+    f.require(ev["outcome"]["case"] == case and ev["outcome"]["result"] == "pass", "outcome_not_pass_for_case")
+    f.require(set(run["profile"]["deviations"]) == DEVIATIONS_V1, "deviations_not_profile_v1")
+    f.require(any(c["id"] == THEOREM[case] for c in ev["claims"]), "no_claim_for_theorem", THEOREM[case])
+
+    # Connections: one client record and one server record per connection, both in the profile.
+    by_id = {}
     for c in ev["connections"]:
-        if c["outcome"] != "completed":
-            continue
-        for key, want in PROFILE.items():
-            got = c.get(key)
-            f.require(got is not None and got.lower() == want, "connection_outside_profile",
-                      f"{c['conn_id']}.{key} = {got!r}, profile requires {want!r}")
-        ident = c.get("identity")
-        if c["observer"] == "client":
-            f.require(ident is not None and ident["outcome"] == "validated",
-                      "client_connection_without_validated_identity", c["conn_id"])
-            f.require(ident is not None and ident["expected"] == c.get("sni"),
-                      "identity_not_the_sni", c["conn_id"])
+        key = (c["conn_id"], c["observer"])
+        f.require(key not in by_id, "duplicate_connection_record", c["conn_id"])
+        by_id[key] = c
+        f.require(c["source"] == ("fixture" if run["provider"] == "fixture" else "handshake"),
+                  "connection_source_not_handshake", c["conn_id"])
+        if c["outcome"] == "completed":
+            for k, want in PROFILE.items():
+                got = c.get(k)
+                f.require(got is not None and got.lower() == want, "connection_outside_profile",
+                          f"{c['conn_id']}.{k}")
+    clients = {cid: c for (cid, obs), c in by_id.items() if obs == "client"}
+    servers = {cid: c for (cid, obs), c in by_id.items() if obs == "server"}
+    for cid, c in clients.items():
+        s = servers.get(cid)
+        f.require(s is not None, "client_connection_without_server_record", cid)
+        if s is not None:
+            f.require(s["server_role"] == c["server_role"] and s["outcome"] == c["outcome"]
+                      and all(s.get(k) == c.get(k) for k in PROFILE) and s.get("sni") == c.get("sni"),
+                      "client_and_server_records_disagree", cid)
+        if c["outcome"] == "completed":
+            ident = c.get("identity") or {}
+            want = "cat.test" if c["server_role"] == "ca" else "example.test"
+            f.require(ident.get("outcome") == "validated" and ident.get("expected") == want == c.get("sni"),
+                      "client_connection_identity_not_validated", cid)
+
+    # HTTP: unique increasing sequence; each exchange on a completed, authenticated connection to the right server.
+    seqs = [h["seq"] for h in ev["http"]]
+    f.require(seqs == sorted(seqs) and len(seqs) == len(set(seqs)), "http_sequence_not_unique_increasing")
+    for h in ev["http"]:
+        c = clients.get(h["conn_id"])
+        want = "origin" if h["route"] == "/health" else "ca"
+        f.require(c is not None and c["outcome"] == "completed" and c["server_role"] == want,
+                  "http_exchange_not_on_authenticated_connection", f"seq {h['seq']}")
+    conns_used = [h["conn_id"] for h in ev["http"]]
+    f.require(len(conns_used) == len(set(conns_used)), "more_than_one_request_per_connection")
+
+    # Transitions: unique increasing sequence, and per resource a chain of allowed steps.
+    tseq = [t["seq"] for t in ev["acme"]["transitions"]]
+    f.require(tseq == sorted(tseq) and len(tseq) == len(set(tseq)), "transition_sequence_not_unique_increasing")
+    state = {}
+    for t in sorted(ev["acme"]["transitions"], key=lambda t: t["seq"]):
+        key = (t["resource"], t["id"])
+        prev = state.get(key, "none")
+        f.require(t["from"] == prev and (t["from"], t["to"]) in ALLOWED_TRANSITIONS[t["resource"]],
+                  "transition_does_not_chain", f"{t['resource']} {t['id']} {t['from']}->{t['to']}")
+        state[key] = t["to"]
+    for o in ev["acme"]["orders"]:
+        f.require(state.get(("order", o["id"])) == o["final_status"], "order_status_disagrees_with_transitions", o["id"])
+        c = _counters(o)
+        f.require(all(c[i] >= c[i + 1] for i in range(len(c) - 1)) and c[0] <= 1, "h1_counters", o["id"])
+
+    # Credentials: exactly the scenario's roles, once each; serials unique per issuer.
+    roles = sorted(c["role"] for c in ev["credentials"])
+    f.require(roles == CREDENTIAL_ROLES[case], "credential_set_wrong", str(roles))
+    by_issuer = {}
+    for c in ev["credentials"]:
+        by_issuer.setdefault(c.get("issuer_role", "self"), []).append(c["serial_hex"])
+    for issuer, serials in by_issuer.items():
+        f.require(len(serials) == len(set(serials)), "h2_serial_reused", issuer)
+    cred = {c["role"]: c for c in ev["credentials"]}
+    if "bootstrap_leaf" in cred:
+        b = cred["bootstrap_leaf"]
+        f.require(b.get("dns_names") == ["cat.test"] and b.get("issuer_role") == "intermediate"
+                  and b["public_key_alg"] == "ML-DSA-65" and b["signature_alg"] == "ML-DSA-87",
+                  "bootstrap_leaf_wrong")
+        for c in clients.values():
+            if c["server_role"] == "ca" and c["outcome"] == "completed":
+                f.require((c.get("identity") or {}).get("leaf_sha256") == b["der_sha256"],
+                          "ca_connection_not_authenticated_by_bootstrap_leaf", c["conn_id"])
+
+    # Observation points: exactly the scenario's, once each, all for one DER and the generated key.
+    points = [o["where"] for o in ev["fingerprint_observations"]]
+    f.require(len(points) == len(set(points)) and set(points) == OBSERVATION_POINTS[case],
+              "observation_points_wrong", str(sorted(points)))
+    gen = ev["enrollment"]["generated_leaf_spki_sha256"]
+    f.require(ev["enrollment"]["account_spki_sha256"] != gen, "account_key_equals_leaf_key")
+    if points:
+        ders = {o["der_sha256"] for o in ev["fingerprint_observations"]}
+        spkis = {o["spki_sha256"] for o in ev["fingerprint_observations"]}
+        f.require(len(ders) == 1, "certificate_differs_between_observations")
+        f.require(spkis == {gen}, "issued_key_is_not_the_generated_key")
+        if "enrolled_leaf" in cred:
+            e = cred["enrolled_leaf"]
+            f.require(e["der_sha256"] in ders and e["spki_sha256"] == gen and e.get("dns_names") == ["example.test"]
+                      and e["public_key_alg"] == "ML-DSA-65" and e["signature_alg"] == "ML-DSA-87"
+                      and e.get("issuer_role") == "intermediate", "enrolled_leaf_credential_wrong")
+    return clients
 
 
-def _authenticated_identities(ev):
-    return {c["identity"]["expected"] for c in ev["connections"]
-            if c["outcome"] == "completed" and c["observer"] == "client"
-            and c.get("identity", {}).get("outcome") == "validated"}
+def _orders(ev, f):
+    orders = [o for o in ev["acme"]["orders"] if o["identifiers"] == ["example.test"]]
+    finalized = [o for o in orders if o["policy"] != "none"]
+    if len(orders) > len(finalized) + 1:
+        f.warnings.append("orphan_orders")
+    return orders
 
 
-def _http(ev, route, method="POST"):
-    return [h for h in sorted(ev["http"], key=lambda h: h["seq"]) if h["route"] == route and h["method"] == method]
-
-
-def _observations(ev):
-    return {o["where"]: o for o in ev["fingerprint_observations"]}
+def _route(ev, route, method=None):
+    return [h for h in ev["http"] if h["route"] == route and (method is None or h["method"] == method)]
 
 
 def check_success(ev):
     """T5: an issued credential authenticates a second server, and was issued exactly once."""
     f = Findings()
-    f.require(ev["run"]["scenario"] == "success", "wrong_scenario", ev["run"]["scenario"])
-    _profile_connections(ev, f)
-    f.require(_authenticated_identities(ev) >= {"cat.test", "example.test"},
-              "two_server_identities_not_authenticated", str(sorted(_authenticated_identities(ev))))
-    orders = _orders_for(ev, "example.test")
-    f.require(len(orders) >= 1, "no_order_for_example_test")
-    valid = [o for o in orders if o["final_status"] == "valid"]
-    f.require(len(valid) == 1, "exactly_one_valid_order", f"{len(valid)} valid orders")
-    for o in orders:
-        f.require(o["sign_actions"] <= 1 and o["sign_effects_emitted"] <= 1, "h1_more_than_one_signing", o["id"])
-        f.require(o["commits"] <= o["signatures"] <= o["sign_actions"] <= o["sign_effects_emitted"],
-                  "h5_counter_order", o["id"])
+    clients = _common(ev, "success", f)
+    valid = [o for o in _orders(ev, f) if o["final_status"] == "valid"]
+    f.require(len(valid) == 1, "exactly_one_valid_order", str(len(valid)))
     if valid:
         o = valid[0]
-        f.require((o["sign_effects_emitted"], o["sign_actions"], o["signatures"], o["commits"]) == (1, 1, 1, 1),
-                  "success_counts_not_1_1_1_1", o["id"])
-        f.require(o["policy"] == "approve", "success_without_approve", o["id"])
-        obs = _observations(ev)
-        for where in ("ca_commit", "acme_download", "origin_config", "health_client_validated"):
-            f.require(where in obs, "missing_fingerprint_observation", where)
-        ders = {obs[w]["der_sha256"] for w in obs}
-        f.require(len(ders) == 1 and o.get("cert_der_sha256") in ders,
-                  "enrolled_certificate_differs_between_observations", str(sorted(ders)))
-        spkis = {obs[w]["spki_sha256"] for w in obs}
-        gen = ev["enrollment"]["generated_leaf_spki_sha256"]
-        f.require(spkis == {gen}, "issued_key_is_not_the_generated_key")
-        f.require(ev["enrollment"]["account_spki_sha256"] != gen, "account_key_equals_leaf_key")
-        leafs = [c for c in ev["credentials"] if c["role"] == "enrolled_leaf"]
-        f.require(len(leafs) == 1 and leafs[0]["der_sha256"] in ders and leafs[0]["dns_names"] == ["example.test"]
-                  and leafs[0]["public_key_alg"] == "ML-DSA-65" and leafs[0]["signature_alg"] == "ML-DSA-87"
-                  and leafs[0].get("issuer_role") == "intermediate", "enrolled_leaf_credential_wrong")
-        health_conns = [c for c in ev["connections"] if ev["health"] and c["conn_id"] == ev["health"]["conn_id"]
-                        and c["observer"] == "client"]
-        f.require(len(health_conns) == 1 and health_conns[0]["server_role"] == "origin"
-                  and health_conns[0].get("identity", {}).get("leaf_sha256") in ders,
+        f.require(_counters(o) == (1, 1, 1, 1, 1) and o["policy"] == "approve", "success_counts_not_all_one", o["id"])
+        obs = {x["where"]: x for x in ev["fingerprint_observations"]}
+        f.require(o.get("cert_der_sha256") == obs.get("ca_commit", {}).get("der_sha256"), "order_certificate_not_commit")
+    fin = _route(ev, "/acme/order/{id}/finalize", "POST")
+    cert = [h for h in _route(ev, "/acme/cert/{id}", "POST") if h["status"] == 200 and h.get("post_as_get")]
+    health = _route(ev, "/health", "GET")
+    f.require(len(fin) == 1 and fin[0]["status"] == 200 and fin[0]["delivered"], "one_delivered_successful_finalize")
+    f.require(len(cert) >= 1 and fin and cert[0]["seq"] > fin[0]["seq"], "download_not_after_finalize")
+    f.require(len(health) == 1 and health[0]["status"] == 200 and cert and health[0]["seq"] > cert[-1]["seq"],
+              "health_exchange_missing_or_out_of_order")
+    h = ev["health"]
+    f.require(h is not None and h["accepted"] and h["status"] == 200 and h["body_sha256"] == HEALTH_BODY_SHA256,
+              "health_not_accepted")
+    if h is not None and health:
+        c = clients.get(h["conn_id"])
+        obs = {x["where"]: x for x in ev["fingerprint_observations"]}
+        f.require(health[0]["conn_id"] == h["conn_id"] and c is not None and c["outcome"] == "completed"
+                  and c["server_role"] == "origin"
+                  and (c.get("identity") or {}).get("leaf_sha256") == obs.get("health_client_validated", {}).get("der_sha256"),
                   "health_connection_not_authenticated_by_the_issued_leaf")
-    f.require(ev["health"] is not None and ev["health"]["accepted"] and ev["health"]["status"] == 200
-              and ev["health"]["body_sha256"] == HEALTH_BODY_SHA256, "health_not_accepted")
-    _bootstrap_serials(ev, f)
     return f
 
 
 def check_deny(ev):
     """T5-deny: a denying policy leaves zero enrolled-leaf signing and nothing to download."""
     f = Findings()
-    f.require(ev["run"]["scenario"] == "deny", "wrong_scenario", ev["run"]["scenario"])
-    _profile_connections(ev, f)
-    orders = _orders_for(ev, "example.test")
-    f.require(len(orders) >= 1, "no_order_for_example_test")
-    for o in orders:
-        f.require(o["policy"] == "deny", "policy_not_deny", o["id"])
-        f.require((o["sign_effects_emitted"], o["sign_actions"], o["signatures"], o["commits"]) == (0, 0, 0, 0),
-                  "h8_signing_after_deny", o["id"])
-        f.require(o["final_status"] == "invalid", "denied_order_not_invalid", o["id"])
-        f.require("cert_der_sha256" not in o, "denied_order_has_certificate", o["id"])
-    f.require(not any(c["role"] == "enrolled_leaf" for c in ev["credentials"]), "enrolled_leaf_exists_after_deny")
+    clients = _common(ev, "deny", f)
+    orders = _orders(ev, f)
+    finalized = [o for o in orders if o["policy"] != "none"]
+    f.require(len(finalized) >= 1, "no_finalized_order")
+    for o in finalized:
+        f.require(o["policy"] == "deny" and o["final_status"] == "invalid" and "cert_der_sha256" not in o
+                  and _counters(o) == (0, 0, 0, 0, 0), "h8_deny_not_zero", o["id"])
     f.require(not any(h["route"] == "/acme/cert/{id}" and h["status"] == 200 for h in ev["http"]),
               "certificate_downloaded_after_deny")
-    fin = _http(ev, "/acme/order/{id}/finalize")
+    fin = _route(ev, "/acme/order/{id}/finalize", "POST")
     f.require(any(h["status"] == 403 and h.get("problem") == "unauthorized" for h in fin),
               "finalize_not_refused_unauthorized")
     inter = [i for i in ev["acme"]["issuers"] if i["role"] == "intermediate"]
     f.require(len(inter) == 1 and inter[0]["acme_sign_actions"] == 0, "intermediate_signed_for_acme_after_deny")
-    f.require(ev["health"] is None, "second_server_started_after_deny")
-    f.require("cat.test" in _authenticated_identities(ev), "ca_identity_not_authenticated")
+    f.require(ev["health"] is None and not _route(ev, "/health"), "health_after_deny")
+    f.require(not any(c["server_role"] == "origin" for c in clients.values())
+              and not any(c["server_role"] == "origin" for c in ev["connections"]), "origin_started_after_deny")
     return f
 
 
 def check_lost_reply(ev):
     """T5-lost: the finalize reply is lost after commit; polling recovers the same certificate."""
     f = Findings()
-    f.require(ev["run"]["scenario"] == "lost_reply", "wrong_scenario", ev["run"]["scenario"])
-    _profile_connections(ev, f)
+    _common(ev, "lost_reply", f)
     f.require({"point": "response_delivery", "operation": "finalize"} in ev["acme"]["injections"],
               "no_response_delivery_injection")
-    orders = _orders_for(ev, "example.test")
-    valid = [o for o in orders if o["final_status"] == "valid"]
-    f.require(len(valid) == 1, "exactly_one_valid_order", f"{len(valid)}")
-    if valid:
-        o = valid[0]
-        f.require((o["sign_effects_emitted"], o["sign_actions"], o["signatures"], o["commits"]) == (1, 1, 1, 1),
-                  "lost_reply_counts_not_1_1_1_1", o["id"])
-    fin = _http(ev, "/acme/order/{id}/finalize")
-    lost = [h for h in fin if not h["delivered"]]
-    f.require(len(lost) == 1, "exactly_one_lost_finalize_reply", f"{len(lost)}")
-    if lost:
-        after = [h for h in ev["http"] if h["seq"] > lost[0]["seq"]]
-        f.require(all(not (h["route"] == "/acme/order/{id}/finalize" and h["status"] == 200) for h in after),
-                  "second_successful_finalize")
-        f.require(all(h["status"] == 403 and h.get("problem") == "orderNotReady"
-                      for h in after if h["route"] == "/acme/order/{id}/finalize"),
-                  "repeated_finalize_not_order_not_ready")
-        f.require(any(h["route"] == "/acme/order/{id}" and h.get("post_as_get") and h["status"] == 200
-                      and h["delivered"] for h in after), "no_post_as_get_poll_after_loss")
-        f.require(any(h["route"] == "/acme/cert/{id}" and h.get("post_as_get") and h["status"] == 200
-                      and h["delivered"] for h in after), "no_certificate_download_after_loss")
-    obs = _observations(ev)
-    f.require("ca_commit" in obs and "acme_download" in obs
-              and obs["ca_commit"]["der_sha256"] == obs["acme_download"]["der_sha256"]
-              and (not valid or valid[0].get("cert_der_sha256") == obs["ca_commit"]["der_sha256"]),
-              "recovered_certificate_not_identical")
-    _bootstrap_serials(ev, f)
+    valid = [o for o in _orders(ev, f) if o["final_status"] == "valid"]
+    f.require(len(valid) == 1 and _counters(valid[0]) == (1, 1, 1, 1, 1), "lost_reply_counts_not_all_one")
+    http = sorted(ev["http"], key=lambda h: h["seq"])
+    fin = [h for h in http if h["route"] == "/acme/order/{id}/finalize"]
+    f.require(len(fin) == 1 and not fin[0]["delivered"], "exactly_one_finalize_and_it_was_lost")
+    if fin:
+        after = [h for h in http if h["seq"] > fin[0]["seq"]]
+        steps = [(h["method"], h["route"]) for h in after]
+        try:
+            i = next(k for k, s in enumerate(steps) if s[1] == "/acme/new-nonce" and after[k]["status"] in (200, 204))
+            j = next(k for k, s in enumerate(steps) if k > i and s == ("POST", "/acme/order/{id}")
+                     and after[k].get("post_as_get") and after[k]["status"] == 200 and after[k]["delivered"])
+            next(k for k, s in enumerate(steps) if k > j and s == ("POST", "/acme/cert/{id}")
+                 and after[k].get("post_as_get") and after[k]["status"] == 200 and after[k]["delivered"])
+            ordered = True
+        except StopIteration:
+            ordered = False
+        f.require(ordered, "recovery_not_fresh_nonce_then_poll_then_download")
+    obs = {o["where"]: o for o in ev["fingerprint_observations"]}
+    f.require(valid and obs.get("ca_commit", {}).get("der_sha256") == valid[0].get("cert_der_sha256")
+              == obs.get("acme_download", {}).get("der_sha256"), "recovered_certificate_not_identical")
+    f.require(ev["health"] is None and not _route(ev, "/health"), "recovery_endpoint_is_download_not_health")
     return f
 
 
-def _bootstrap_serials(ev, f):
-    """H2: bootstrap and enrolled leaves share the intermediate's serial domain."""
-    leaves = [c for c in ev["credentials"] if c["role"] in ("bootstrap_leaf", "enrolled_leaf")]
-    serials = [c["serial_hex"] for c in leaves]
-    f.require(len(serials) == len(set(serials)), "h2_serial_reused_across_bootstrap_and_acme", str(serials))
-
-
-CASES = {
-    "success": check_success,
-    "deny": check_deny,
-    "lost_reply": check_lost_reply,
-}
-
-# Phase 1: every case needs every boundary crossed by checked code (THEOREM.md, "Boundaries").
-REQUIRED_BOUNDARIES = {case: sorted(BOUNDARIES, key=lambda b: int(b[1:])) for case in CASES}
+CASES = {"success": check_success, "deny": check_deny, "lost_reply": check_lost_reply}

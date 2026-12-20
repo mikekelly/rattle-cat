@@ -11,7 +11,7 @@ CA Testing: the tracer bullet of the [rattle-http](../rattle-http) programme, wr
 
 **Status, 20 December 2026: Wave 0.**
 
-- Present: the three acceptance cases, as checks over run evidence, and evidence schema v1 with its validator.
+- Present: the three acceptance cases, as correlated checks over run evidence; evidence schema v1 with its validator; and the launcher that will run the real drivers.
 - Running against fixtures only: the harness. **No component is built, and no fixture can satisfy an integration case.**
 - Not pushed.
 
@@ -22,54 +22,125 @@ The frozen design is in rattle-http's `docs/`. The theorem these cases test is
 
 | Stage | Command (from this directory) | Expected result now | Remaining trust assumptions |
 |---|---|---|---|
-| Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. `boundaries crossed by checked code: 0/14`. Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
-| Wave 0: the integration gate | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Wave 0: harness self-tests | `python3 -I tests/test_harness.py` | 19 tests OK. Each plants one defect in a good trace and checks that it is refused. | The harness is test code, outside every theorem |
-| Validate evidence | `python3 -I evidence/validate.py FILE.json` | `valid (schema v1)` or the first problem | — |
-| Stage 5 (when F lands the drivers) | `python3 -I acceptance/run.py --provider command --require-integration` | three integration passes, each with 14/14 boundaries crossed by checked code. Today: `not built`, exit 3. | THEOREM.md's assumption ledger: H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, Rattle's trusted base |
+| Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. `required items crossed by checked code: 0/30`, `0/21` and `0/24`. Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
+| Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 28 tests OK. They include Astra's seven W0 counterexamples, and stand-in drivers run under the launcher that must never integrate. | The harness is test code, outside every theorem |
+| Validate evidence | `python3 -I evidence/validate.py FILE.json` | `valid (schema v1)`, or the first problem. Rejected values are never echoed. | — |
+| **Phase-1 gate** (once F lands the drivers) | `python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, and every external check passed. Today: `not built`, exit 3. | THEOREM.md's ledger: H-WRAP-*, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
 
 Regenerate the fixtures with `python3 -I fixtures/make_fixtures.py`. The harness needs only
-Python's standard library. Run it with `-I`.
+Python's standard library and, for the external checks, OpenSSL 3.5.5. Run it with `-I`.
 
 ## The three cases
 
-| Case | What a run must show (`acceptance/cases.py`) |
+The checks are in `acceptance/cases.py`. They correlate events rather than test for their
+existence.
+
+**Every case.**
+
+- **Connections.** Each connection has a client record and a server record that agree. Both are
+  in the exact profile: 0x0304, 0x1302, 0x11ec, 0x0905, 0x0906, `http/1.1`. Every completed
+  client connection validated the identity of its SNI.
+- **HTTP.** Every HTTP exchange is on its own authenticated connection to the right server, with
+  unique, ordered sequence numbers.
+- **Lifecycle.** Lifecycle transitions chain per resource through the allowed steps, and agree
+  with each order's final status.
+- **Credentials.** The scenario's exact set of credentials, with serials unique per issuer.
+  Every connection to the CA is authenticated by the bootstrap leaf.
+- **Observations.** The scenario's exact observation points, once each, all for one DER and the
+  generated key. That key is not the account key.
+- **Declarations.** The deviations are the profile's v1 list, and there is a claim for the
+  scenario's theorem.
+
+**Each case.**
+
+| Case | What a run must also show |
 |---|---|
-| `success` (T5) | **Connections.** Every completed connection is the exact profile: 0x0304, 0x1302, 0x11ec, 0x0905, 0x0906, `http/1.1`. Every client connection has a validated identity equal to its SNI. Both `cat.test` and `example.test` are authenticated. **Issuance.** One `valid` order for `example.test`, with `sign_effects_emitted = sign_actions = signatures = commits = 1` under `approve`. **One certificate everywhere.** The same DER and SPKI SHA-256 at four points: the CA's commit, the ACME download, the origin's configuration, and the certificate that the health client validated. That SPKI is the client-generated key, and it differs from the account key. **Health.** The health connection is to the origin, authenticated by that leaf, and `GET /health` returns 200 with the known body. Bootstrap and enrolled serials are distinct. |
-| `deny` (T5-deny) | **The order.** It is `deny`, its counters are 0/0/0/0, and it is `invalid` with no certificate. **No certificate anywhere.** No enrolled leaf, and no 200 from `/acme/cert/{id}`. **The refusal.** Finalize is refused with `403 unauthorized`, the intermediate has no ACME signing, and no second server started. |
-| `lost_reply` (T5-lost) | **The loss.** `response_delivery` is injected on finalize, and exactly one finalize reply is undelivered. **The order.** It ends `valid` with 1/1/1/1. **Recovery.** After the loss there is a POST-as-GET poll of the order and a POST-as-GET download, no second successful finalize, and any repeated finalize is `403 orderNotReady`. **The certificate.** The recovered DER is identical to the committed DER. |
+| `success` (T5) | One valid order with all five counters at 1 under `approve`. One delivered successful finalize, then the download, then `GET /health`. The health connection reaches the origin, is authenticated by the issued leaf, and returns 200 with the known body. |
+| `deny` (T5-deny) | Every finalized order is `deny`, `invalid`, without a certificate, with all five counters at 0. No 200 from `/acme/cert/{id}`. Finalize refused with `403 unauthorized`. No ACME signing by the intermediate. No origin connection and no health exchange. |
+| `lost_reply` (T5-lost) | `response_delivery` injected on finalize. One valid order at 1/1/1/1/1. Exactly one finalize, undelivered. After it, in order: a fresh nonce, a POST-as-GET of the order, and a POST-as-GET of the certificate. No further finalize. The recovered DER is identical to the committed DER. The endpoint is the download, not health. |
 
-## Which boundaries a run crossed
+## Which boundary items a run crossed
 
-The harness decides this from **where the evidence came from**, never from what the evidence
+The launcher decides this from **how it obtained the evidence**, never from what the evidence
 says about itself.
 
-- **The fixture provider.** Every boundary counts as `fixture`. A fixture that claims `checked` is reported and ignored.
-- **The command provider.** It runs the scenario in a fresh private directory, with `CAT_BIND=127.0.0.1`. A boundary counts as `checked` only when the evidence names a driver (`ca` or `enroll`) whose executable and verdict, hashed by the harness at that moment, match the SHA-256s that the evidence gives.
-- **What blocks integration.** Fixture entropy or clocks, a dirty revision, an unbuilt driver, or any required boundary that is not `checked`.
+- **The fixture provider.** Every item counts as `fixture`. Claims of `checked` are reported
+  and ignored.
+- **The command provider.** It is the launcher (`acceptance/run.py`).
+  - **Drivers.** It starts the `ca` and `enroll` drivers itself, from their Bazel verdict outputs.
+    In Rattle the `.verdict` output is the compiled executable. It requires both to exit 0 and
+    to echo a fresh run token.
+  - **Evidence.** It merges their observation files into evidence, and fills `run.revisions`,
+    `run.pins`, `run.rattle` and `run.executables` itself, from git, `MODULE.bazel` and the
+    compiler.
+  - **External checks.** It runs the OpenSSL checks itself: `s_client` with strict
+    verification, hostname check, the PQ group, ML-DSA signature algorithms, the suite and ALPN;
+    and `openssl verify` of the enrolled chain.
+- **What counts as checked.** An item counts only if the process that owns it reported it, and
+  that process's executable lies inside a Bazel output tree. Otherwise the item is
+  `unattested` or `not_crossed`.
+- **What stays trusted.** The launcher, the Bazel output, Python and OpenSSL are trusted test
+  code (THEOREM.md A-LAUNCH).
 
-The boundaries B1–B14 are defined in rattle-http `docs/THEOREM.md`. In phase 1 every case
-requires all fourteen.
+THEOREM.md lists each scenario's required items and external checks.
+
+## Driver protocol (for F)
+
+Both drivers take `--run-dir D --token T --case C --bind 127.0.0.1`. `enroll` also takes
+`--ca-port P1`. D is private to the run (mode 0700).
+
+**`ca`.**
+
+1. Write `D/root.der` (A-BOOT).
+2. Listen on `127.0.0.1:P1` and write `D/ca.ready` = `{"port": P1}`.
+3. Serve until `D/stop` exists. The case selects the policy and any injection: `deny` uses a
+   denying policy, and `lost_reply` injects `response_delivery` on finalize.
+4. Write `D/ca.observations.json` and exit 0.
+
+**`enroll`.**
+
+1. Read `D/root.der` and run the ACME client.
+2. Write `D/enrolled-chain.pem` when it downloads one.
+3. For `success`: start the origin on `127.0.0.1:P2`, write `D/origin.ready` = `{"port": P2}`,
+   wait for `D/external.done`, then run the health client.
+4. Write `D/enroll.observations.json` and exit 0.
+
+**The observation files.** Each is a JSON object with `role`, `token`, `items` (`role:operation`
+strings from THEOREM.md) and `fixture` (`entropy` and `clock` flags). The rest are evidence
+sections:
+
+- `ca` provides `connections` (server side), `credentials`, `acme`, `claims` and the `ca_commit` observation;
+- `enroll` provides `connections` (client side), `http`, `enrollment`, `health`, `outcome` and the other observations.
+
+Each driver's emitter contract is in INTERFACES.md I5.
 
 ## Evidence schema v1
 
-`evidence/schema-v1.json` implements INTERFACES.md I5.
+`evidence/schema-v1.json` implements INTERFACES.md I5. It was revised before first use in Wave 0
+revision 2.
 
-- **An allowlist.** Every object is closed, every string has an exact pattern or enum, and every string is at most 64 characters. There is no free-text field.
-- **What cannot be represented.** Private keys, seeds, `rnd`, JWS material, nonces, challenge tokens, key authorizations, traffic secrets, transcript hashes and HTTP bodies. The health body appears only as its SHA-256.
-- **The validator.** It uses the standard library only, implements exactly the keywords that the schema uses, and refuses unknown keywords, duplicate JSON keys, and key names that suggest secret material.
-- **What it cannot check.** Whether a fingerprint field really holds the SHA-256 of the public object it names. That is the evidence emitter's contract (F).
+- **An allowlist.** Every object is closed, every string has an exact pattern or enum and is at
+  most 64 characters, and every number is bounded. There is no free-text field.
+- **What cannot be represented.** Private keys, seeds, `rnd`, JWS material, nonces, challenge
+  tokens, key authorizations, traffic secrets, transcript hashes and HTTP bodies. The health
+  body appears only as its SHA-256.
+- **The validator.** It uses the standard library only, implements exactly the keywords that
+  the schema uses, and refuses unknown keywords, duplicate JSON keys, and key names that suggest
+  secret material. Its diagnostics name a path and a reason, never the rejected value.
+- **What it cannot check.** Whether a fingerprint field really holds the SHA-256 of the public
+  object it names. That is the emitter's contract (F).
 
 ## Layout
 
 | Path | Contents | Owner |
 |---|---|---|
-| `acceptance/` | `cases.py` (the three cases), `run.py` (providers and boundary attestation), `command.json` (the scenario command, to be filled in by F) | F |
+| `acceptance/` | `cases.py` (the three cases, required items and external checks), `run.py` (fixture provider and launcher), `command.json` (the launcher's configuration) | F |
 | `evidence/` | `schema-v1.json`, `validate.py` | F |
-| `fixtures/` | the generated traces and their generator | F |
+| `fixtures/` | generated traces and their generator | F |
 | `tests/` | harness self-tests | F |
 | `acme/` (Wave 1) | the ACME model twin and the checked transition function | A |
-| `app/` (Waves 3–4) | binding, nonces, dispatcher, HTTPS adapter, and the `ca` and `enroll` drivers | F |
+| `app/` (Waves 3–4) | binding, nonces, dispatcher, signer, HTTPS adapter, and the `ca` and `enroll` drivers | F |
 
 ## Licence
 

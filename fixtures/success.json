@@ -27,6 +27,7 @@
     "policy": "approve",
     "sign_actions": 1,
     "sign_effects_emitted": 1,
+    "sign_successes": 1,
     "signatures": 1
    }
   ],
@@ -132,59 +133,153 @@
  "boundaries": [
   {
    "crossed_by": "fixture",
-   "id": "B1"
+   "id": "B1",
+   "item": "ca:verify_jws"
   },
   {
    "crossed_by": "fixture",
-   "id": "B2"
+   "id": "B2",
+   "item": "ca:transition"
   },
   {
    "crossed_by": "fixture",
-   "id": "B3"
+   "id": "B3",
+   "item": "enroll:build_csr"
   },
   {
    "crossed_by": "fixture",
-   "id": "B4"
+   "id": "B3",
+   "item": "ca:verify_csr"
   },
   {
    "crossed_by": "fixture",
-   "id": "B5"
+   "id": "B4",
+   "item": "ca:bootstrap"
   },
   {
    "crossed_by": "fixture",
-   "id": "B6"
+   "id": "B4",
+   "item": "ca:issue_leaf"
   },
   {
    "crossed_by": "fixture",
-   "id": "B7"
+   "id": "B5",
+   "item": "enroll:path_ca"
   },
   {
    "crossed_by": "fixture",
-   "id": "B8"
+   "id": "B5",
+   "item": "enroll:check_enrolled_download"
   },
   {
    "crossed_by": "fixture",
-   "id": "B9"
+   "id": "B5",
+   "item": "enroll:check_enrolled_health"
   },
   {
    "crossed_by": "fixture",
-   "id": "B10"
+   "id": "B6",
+   "item": "ca:mldsa"
   },
   {
    "crossed_by": "fixture",
-   "id": "B11"
+   "id": "B6",
+   "item": "enroll:mldsa"
   },
   {
    "crossed_by": "fixture",
-   "id": "B12"
+   "id": "B7",
+   "item": "ca:kem_server"
   },
   {
    "crossed_by": "fixture",
-   "id": "B13"
+   "id": "B7",
+   "item": "enroll:kem_client"
   },
   {
    "crossed_by": "fixture",
-   "id": "B14"
+   "id": "B7",
+   "item": "enroll:kem_origin"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B8",
+   "item": "ca:record"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B8",
+   "item": "enroll:record"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B9",
+   "item": "enroll:tls_client_ca"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B9",
+   "item": "enroll:tls_client_origin"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B10",
+   "item": "ca:tls_server"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B10",
+   "item": "enroll:tls_server_origin"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B11",
+   "item": "enroll:http_client"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B12",
+   "item": "ca:http_server"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B12",
+   "item": "enroll:http_server_origin"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B13",
+   "item": "ca:authenticate"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B13",
+   "item": "ca:dispatch"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B13",
+   "item": "ca:signer"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B13",
+   "item": "enroll:acme_client"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B13",
+   "item": "enroll:health"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B14",
+   "item": "ca:socket"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B14",
+   "item": "enroll:socket"
   }
  ],
  "claims": [
@@ -199,7 +294,7 @@
    "cert_sig_scheme": "0x0906",
    "cipher_suite": "0x1302",
    "close_notify_received": true,
-   "conn_id": "c1",
+   "conn_id": "c40001",
    "cv_scheme": "0x0905",
    "group": "0x11ec",
    "identity": {
@@ -220,7 +315,22 @@
    "cert_sig_scheme": "0x0906",
    "cipher_suite": "0x1302",
    "close_notify_received": true,
-   "conn_id": "c2",
+   "conn_id": "c40001",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c40002",
    "cv_scheme": "0x0905",
    "group": "0x11ec",
    "identity": {
@@ -241,7 +351,22 @@
    "cert_sig_scheme": "0x0906",
    "cipher_suite": "0x1302",
    "close_notify_received": true,
-   "conn_id": "c3",
+   "conn_id": "c40002",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c40003",
    "cv_scheme": "0x0905",
    "group": "0x11ec",
    "identity": {
@@ -262,7 +387,22 @@
    "cert_sig_scheme": "0x0906",
    "cipher_suite": "0x1302",
    "close_notify_received": true,
-   "conn_id": "c4",
+   "conn_id": "c40003",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c40004",
    "cv_scheme": "0x0905",
    "group": "0x11ec",
    "identity": {
@@ -283,7 +423,22 @@
    "cert_sig_scheme": "0x0906",
    "cipher_suite": "0x1302",
    "close_notify_received": true,
-   "conn_id": "c5",
+   "conn_id": "c40004",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c40005",
    "cv_scheme": "0x0905",
    "group": "0x11ec",
    "identity": {
@@ -304,7 +459,22 @@
    "cert_sig_scheme": "0x0906",
    "cipher_suite": "0x1302",
    "close_notify_received": true,
-   "conn_id": "c6",
+   "conn_id": "c40005",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c40006",
    "cv_scheme": "0x0905",
    "group": "0x11ec",
    "identity": {
@@ -325,7 +495,22 @@
    "cert_sig_scheme": "0x0906",
    "cipher_suite": "0x1302",
    "close_notify_received": true,
-   "conn_id": "c7",
+   "conn_id": "c40006",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c40007",
    "cv_scheme": "0x0905",
    "group": "0x11ec",
    "identity": {
@@ -346,7 +531,22 @@
    "cert_sig_scheme": "0x0906",
    "cipher_suite": "0x1302",
    "close_notify_received": true,
-   "conn_id": "c8",
+   "conn_id": "c40007",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c40008",
    "cv_scheme": "0x0905",
    "group": "0x11ec",
    "identity": {
@@ -367,7 +567,22 @@
    "cert_sig_scheme": "0x0906",
    "cipher_suite": "0x1302",
    "close_notify_received": true,
-   "conn_id": "c9",
+   "conn_id": "c40008",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c40009",
    "cv_scheme": "0x0905",
    "group": "0x11ec",
    "identity": {
@@ -388,7 +603,22 @@
    "cert_sig_scheme": "0x0906",
    "cipher_suite": "0x1302",
    "close_notify_received": true,
-   "conn_id": "c10",
+   "conn_id": "c40009",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c40010",
    "cv_scheme": "0x0905",
    "group": "0x11ec",
    "identity": {
@@ -409,7 +639,7 @@
    "cert_sig_scheme": "0x0906",
    "cipher_suite": "0x1302",
    "close_notify_received": true,
-   "conn_id": "c10",
+   "conn_id": "c40010",
    "cv_scheme": "0x0905",
    "group": "0x11ec",
    "observer": "server",
@@ -493,94 +723,104 @@
  "health": {
   "accepted": true,
   "body_sha256": "a7da1c82071fcb5083f8f17b57a353859f61dcb25e2f81f753f62198230c9c40",
-  "conn_id": "c10",
+  "conn_id": "c40010",
   "status": 200
  },
  "http": [
   {
-   "conn_id": "c1",
+   "conn_id": "c40001",
    "delivered": true,
    "method": "GET",
    "route": "/directory",
    "seq": 1,
-   "status": 200
+   "status": 200,
+   "version": "HTTP/1.1"
   },
   {
-   "conn_id": "c2",
+   "conn_id": "c40002",
    "delivered": true,
    "method": "HEAD",
    "route": "/acme/new-nonce",
    "seq": 2,
-   "status": 200
+   "status": 200,
+   "version": "HTTP/1.1"
   },
   {
-   "conn_id": "c3",
+   "conn_id": "c40003",
    "delivered": true,
    "method": "POST",
    "route": "/acme/new-account",
    "seq": 3,
-   "status": 201
+   "status": 201,
+   "version": "HTTP/1.1"
   },
   {
-   "conn_id": "c4",
+   "conn_id": "c40004",
    "delivered": true,
    "method": "POST",
    "route": "/acme/new-order",
    "seq": 4,
-   "status": 201
+   "status": 201,
+   "version": "HTTP/1.1"
   },
   {
-   "conn_id": "c5",
+   "conn_id": "c40005",
    "delivered": true,
    "method": "POST",
    "post_as_get": true,
    "route": "/acme/authz/{id}",
    "seq": 5,
-   "status": 200
+   "status": 200,
+   "version": "HTTP/1.1"
   },
   {
-   "conn_id": "c6",
+   "conn_id": "c40006",
    "delivered": true,
    "method": "POST",
    "post_as_get": false,
    "route": "/acme/chall/{id}",
    "seq": 6,
-   "status": 200
+   "status": 200,
+   "version": "HTTP/1.1"
   },
   {
-   "conn_id": "c7",
+   "conn_id": "c40007",
    "delivered": true,
    "method": "POST",
    "post_as_get": true,
    "route": "/acme/order/{id}",
    "seq": 7,
-   "status": 200
+   "status": 200,
+   "version": "HTTP/1.1"
   },
   {
-   "conn_id": "c8",
+   "conn_id": "c40008",
    "delivered": true,
    "method": "POST",
    "post_as_get": false,
    "route": "/acme/order/{id}/finalize",
    "seq": 8,
-   "status": 200
+   "status": 200,
+   "version": "HTTP/1.1"
   },
   {
-   "conn_id": "c9",
+   "conn_id": "c40009",
    "delivered": true,
    "method": "POST",
    "post_as_get": true,
    "route": "/acme/cert/{id}",
    "seq": 9,
-   "status": 200
+   "status": 200,
+   "version": "HTTP/1.1"
   },
   {
-   "conn_id": "c10",
+   "conn_id": "c40010",
    "delivered": true,
    "method": "GET",
    "route": "/health",
    "seq": 10,
-   "status": 200
+   "status": 200,
+   "version": "HTTP/1.1"
   }
  ],
  "outcome": {
@@ -592,6 +832,7 @@
   "result": "pass"
  },
  "run": {
+  "executables": [],
   "fixture": {
    "clock": true,
    "entropy": true

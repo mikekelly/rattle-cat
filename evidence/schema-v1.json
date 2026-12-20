@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/mikekelly/rattle-cat/evidence/schema-v1.json",
   "title": "rattle-cat run evidence, version 1 (rattle-http docs/INTERFACES.md I5)",
-  "description": "An allowlist. Every object is closed (additionalProperties false); every string has an exact pattern or enum. There is no free-text field. Private keys, seeds, rnd, JWS material, nonces, challenge tokens, key authorizations, traffic secrets, transcript hashes and HTTP bodies are not representable.",
+  "description": "An allowlist (rattle-http docs/INTERFACES.md I5). Version 1, revised before first use (Wave 0 revision 2). Every object is closed; every string has an exact pattern or enum and is at most 64 characters; every number is bounded. Private keys, seeds, rnd, JWS material, nonces, challenge tokens, key authorizations, traffic secrets, transcript hashes and HTTP bodies have no field. Integration evidence is assembled by the acceptance launcher from observation files of drivers it launched itself.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -36,7 +36,8 @@
         "pins",
         "rattle",
         "profile",
-        "fixture"
+        "fixture",
+        "executables"
       ],
       "properties": {
         "run_id": {
@@ -84,7 +85,8 @@
                 "type": "boolean"
               }
             }
-          }
+          },
+          "minItems": 1
         },
         "pins": {
           "type": "array",
@@ -106,7 +108,8 @@
                 "pattern": "^[0-9a-f]{40}$"
               }
             }
-          }
+          },
+          "minItems": 1
         },
         "rattle": {
           "type": "object",
@@ -172,17 +175,42 @@
               "type": "boolean"
             }
           }
+        },
+        "executables": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "role",
+              "sha256"
+            ],
+            "properties": {
+              "role": {
+                "enum": [
+                  "ca",
+                  "enroll"
+                ]
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
         }
       }
     },
     "boundaries": {
       "type": "array",
-      "maxItems": 14,
+      "maxItems": 64,
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "id",
+          "item",
           "crossed_by"
         ],
         "properties": {
@@ -204,32 +232,47 @@
               "B14"
             ]
           },
+          "item": {
+            "enum": [
+              "ca:verify_jws",
+              "ca:transition",
+              "enroll:build_csr",
+              "ca:verify_csr",
+              "ca:bootstrap",
+              "ca:issue_leaf",
+              "enroll:path_ca",
+              "enroll:check_enrolled_download",
+              "enroll:check_enrolled_health",
+              "ca:mldsa",
+              "enroll:mldsa",
+              "ca:kem_server",
+              "enroll:kem_client",
+              "enroll:kem_origin",
+              "ca:record",
+              "enroll:record",
+              "enroll:tls_client_ca",
+              "enroll:tls_client_origin",
+              "ca:tls_server",
+              "enroll:tls_server_origin",
+              "enroll:http_client",
+              "ca:http_server",
+              "enroll:http_server_origin",
+              "ca:authenticate",
+              "ca:dispatch",
+              "ca:signer",
+              "enroll:acme_client",
+              "enroll:health",
+              "ca:socket",
+              "enroll:socket"
+            ]
+          },
           "crossed_by": {
             "enum": [
               "fixture",
-              "external",
               "checked",
+              "unattested",
               "not_crossed"
             ]
-          },
-          "external_impl": {
-            "enum": [
-              "openssl-3.5.5"
-            ]
-          },
-          "driver": {
-            "enum": [
-              "ca",
-              "enroll"
-            ]
-          },
-          "driver_sha256": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
-          },
-          "verdict_sha256": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
           }
         }
       }
@@ -250,7 +293,7 @@
         "properties": {
           "conn_id": {
             "type": "string",
-            "pattern": "^c[0-9]{1,3}$"
+            "pattern": "^c[0-9]{1,5}$"
           },
           "server_role": {
             "enum": [
@@ -597,6 +640,7 @@
               "policy",
               "sign_effects_emitted",
               "sign_actions",
+              "sign_successes",
               "signatures",
               "commits"
             ],
@@ -664,6 +708,11 @@
               "cert_der_sha256": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "sign_successes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000
               }
             }
           }
@@ -719,11 +768,10 @@
               "point": {
                 "enum": [
                   "before_authenticate",
-                  "after_nonce_consume",
+                  "after_nonce_invalidate",
                   "before_reservation",
                   "after_reservation",
                   "after_signing",
-                  "after_commit",
                   "response_delivery",
                   "challenge_validation"
                 ]
@@ -755,7 +803,8 @@
           "method",
           "route",
           "status",
-          "delivered"
+          "delivered",
+          "version"
         ],
         "properties": {
           "seq": {
@@ -765,7 +814,7 @@
           },
           "conn_id": {
             "type": "string",
-            "pattern": "^c[0-9]{1,3}$"
+            "pattern": "^c[0-9]{1,5}$"
           },
           "method": {
             "enum": [
@@ -817,11 +866,17 @@
               "accountDoesNotExist",
               "rejectedIdentifier",
               "serverInternal",
-              "badSignatureAlgorithm"
+              "badSignatureAlgorithm",
+              "badPublicKey"
             ]
           },
           "delivered": {
             "type": "boolean"
+          },
+          "version": {
+            "enum": [
+              "HTTP/1.1"
+            ]
           }
         }
       }
@@ -843,7 +898,7 @@
           "properties": {
             "conn_id": {
               "type": "string",
-              "pattern": "^c[0-9]{1,3}$"
+              "pattern": "^c[0-9]{1,5}$"
             },
             "status": {
               "enum": [
@@ -908,18 +963,22 @@
           },
           "tests": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 1000000
           },
           "mutations_caught": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 1000000
           },
           "skipped": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 1000000
           }
         }
-      }
+      },
+      "minItems": 1
     },
     "external_checks": {
       "type": "array",

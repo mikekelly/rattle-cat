@@ -1,39 +1,49 @@
 #!/usr/bin/env python3
-"""Run the phase-1 acceptance cases and report which boundaries each run actually crossed.
+"""Run the phase-1 acceptance cases and report which boundary items each run actually crossed.
 
 Usage:
   python3 -I acceptance/run.py [--provider fixture|command] [--case all|success|deny|lost_reply]
                                [--require-integration] [--report OUT.json] [--keep]
 
 Providers:
-  fixture  Reads fixtures/<case>.json. It checks that the trace has the right shape (schema v1
-           and the case's checks), and it counts every boundary as crossed by a fixture,
-           whatever the file says about itself. A fixture can never satisfy an integration case.
-  command  Runs the scenario command in acceptance/command.json once per case, in a fresh
-           private directory (mode 0700), with CAT_BIND=127.0.0.1, and reads the evidence it
-           writes there. A boundary counts as crossed by checked code only if the evidence says
-           so AND names a driver whose executable and verdict, hashed now by this script, match
-           the SHA-256s that the evidence gives. Fixture entropy or clocks, a dirty revision, or
-           a missing driver all make a case fail integration.
+  fixture  Reads fixtures/<case>.json and checks the trace's shape (schema v1 and the case
+           checks). Every item counts as crossed by a fixture, whatever the file says. A
+           fixture can never satisfy an integration case.
+  command  The launcher. For each case it does the following in a fresh 0700 run directory with
+           a fresh run token:
+           * starts the `ca` driver itself, from the configured Bazel *verdict* output, which in
+             Rattle is the compiled executable (rattle/bazel/rules.bzl `_publish`);
+           * waits for it to be ready, runs the scenario's OpenSSL checks against it, then
+             starts the `enroll` driver;
+           * runs the origin checks when the origin is ready, then stops both;
+           * requires both drivers to exit 0 and to echo the run token;
+           * merges their observation files into schema-v1 evidence;
+           * fills `run.revisions`, `run.pins`, `run.rattle` and `run.executables` itself.
+           An item counts as crossed by checked code only when the process that owns it reported
+           it, and that process was launched here from an executable inside a Bazel output tree.
+           Everything this launcher does is trusted test code (THEOREM.md, A-LAUNCH).
 
 Exit status: 0 when every requested case's trace passes (and, with --require-integration,
-every case is an integration pass); 1 when a case fails; 2 on bad usage; 3 when the command
-provider's scenario is not built yet.
-
-This script binds no socket and touches no trust store. It runs no donor code.
+every case is an integration pass); 1 when a case fails; 2 on bad usage; 3 when a driver is
+not built yet. This script binds no socket. Its OpenSSL clients connect only to 127.0.0.1,
+and it touches no trust store.
 """
 
 import argparse
 import hashlib
 import json
 import os
+import re
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+CODE = os.path.dirname(ROOT)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "evidence"))
 
@@ -42,6 +52,8 @@ import validate  # noqa: E402
 
 FIXTURES = os.path.join(ROOT, "fixtures")
 COMMAND_CONFIG = os.path.join(HERE, "command.json")
+FRAGMENT_KEYS = {"role", "token", "items", "fixture", "connections", "credentials", "fingerprint_observations",
+                 "enrollment", "acme", "http", "health", "claims", "outcome"}
 
 
 def sha256_file(path):
@@ -57,9 +69,10 @@ class Run:
         self.case = case
         self.provider = provider
         self.evidence = None
-        self.error = None            # evidence missing or invalid
-        self.trace = None            # cases.Findings
-        self.crossed = {}            # boundary -> "fixture" | "external" | "checked" | "unattested" | "not_crossed"
+        self.error = None
+        self.trace = None
+        self.crossed = {}                 # item -> fixture | checked | unattested | not_crossed
+        self.external = set()             # (check, target) that passed, run by this launcher
         self.integration_problems = []
 
     @property
@@ -68,9 +81,9 @@ class Run:
 
     @property
     def integration_ok(self):
-        required = cases.REQUIRED_BOUNDARIES[self.case]
         return (self.trace_ok and not self.integration_problems
-                and all(self.crossed.get(b) == "checked" for b in required))
+                and all(self.crossed.get(i) == "checked" for i in cases.REQUIRED_ITEMS[self.case])
+                and cases.REQUIRED_EXTERNAL[self.case] <= self.external)
 
 
 def evaluate(run, raw):
@@ -80,115 +93,255 @@ def evaluate(run, raw):
         run.error = f"evidence invalid: {e}"
         return
     run.trace = cases.CASES[run.case](run.evidence)
-    if run.evidence["outcome"]["case"] != run.case:
-        run.trace.failures.append("evidence_outcome_names_another_case")
 
 
-def attest_fixture(run):
-    """Provenance comes from the provider: a fixture crosses no real boundary."""
-    for b in cases.BOUNDARIES:
-        run.crossed[b] = "fixture"
-    if run.evidence is not None:
-        claimed = [e["id"] for e in run.evidence["boundaries"] if e["crossed_by"] == "checked"]
-        if claimed:
-            run.integration_problems.append(
-                f"fixture claims checked boundaries {claimed}; ignored, provider is fixture")
-    run.integration_problems.append("provider_is_fixture")
-
-
-def attest_command(run, config):
-    ev = run.evidence
-    if ev is None:
-        for b in cases.BOUNDARIES:
-            run.crossed[b] = "not_crossed"
-        return
-    if ev["run"]["provider"] != "command":
-        run.integration_problems.append("evidence_provider_is_not_command")
-    if ev["run"]["fixture"]["entropy"] or ev["run"]["fixture"]["clock"]:
-        run.integration_problems.append("fixture_entropy_or_clock_in_run")
-    dirty = [r["repo"] for r in ev["run"]["revisions"] if not r["clean"]]
-    if dirty:
-        run.integration_problems.append(f"dirty_revisions {dirty}")
-    hashes = {}
-    for role, d in config.get("drivers", {}).items():
-        exe = os.path.join(ROOT, d["executable"])
-        verdict = os.path.join(ROOT, d["verdict"])
-        if os.path.isfile(exe) and os.path.isfile(verdict):
-            hashes[role] = (sha256_file(exe), sha256_file(verdict))
-    by_id = {e["id"]: e for e in ev["boundaries"]}
-    for b in cases.BOUNDARIES:
-        e = by_id.get(b)
-        if e is None:
-            run.crossed[b] = "not_crossed"
-        elif e["crossed_by"] == "checked":
-            want = hashes.get(e.get("driver"))
-            got = (e.get("driver_sha256"), e.get("verdict_sha256"))
-            run.crossed[b] = "checked" if want is not None and want == got else "unattested"
-        else:
-            run.crossed[b] = e["crossed_by"]
+# ---------------------------------------------------------------------------------------------
+# Fixture provider
 
 
 def run_fixture(case):
     run = Run(case, "fixture")
-    path = os.path.join(FIXTURES, f"{case}.json")
     try:
-        with open(path, "rb") as f:
-            raw = f.read()
+        with open(os.path.join(FIXTURES, f"{case}.json"), "rb") as f:
+            evaluate(run, f.read())
     except OSError as e:
         run.error = f"fixture unreadable: {e}"
-        attest_fixture(run)
-        return run
-    evaluate(run, raw)
-    attest_fixture(run)
+    for item in cases.ALL_ITEMS:
+        run.crossed[item] = "fixture"
+    if run.evidence is not None:
+        claimed = sorted({b["item"] for b in run.evidence["boundaries"] if b["crossed_by"] == "checked"})
+        if claimed:
+            run.integration_problems.append(f"fixture claims {len(claimed)} checked items; ignored")
+    run.integration_problems.append("provider_is_fixture")
     return run
 
 
-def load_command_config():
-    with open(COMMAND_CONFIG, "rb") as f:
-        return json.load(f)
+# ---------------------------------------------------------------------------------------------
+# Command provider: the launcher
+
+
+def build_manifest(config):
+    """Facts the launcher establishes itself rather than accepting from a driver."""
+    revisions = []
+    for repo in config.get("repos", []):
+        path = os.path.join(CODE, repo)
+        try:
+            commit = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                    check=True).stdout.strip()
+            dirty = subprocess.run(["git", "-C", path, "status", "--porcelain"], capture_output=True, text=True,
+                                   check=True).stdout.strip()
+            revisions.append({"repo": repo, "commit": commit, "clean": dirty == ""})
+        except (OSError, subprocess.CalledProcessError):
+            revisions.append({"repo": repo, "commit": "0" * 40, "clean": False})
+    pins = []
+    try:
+        with open(os.path.join(CODE, config.get("module_bazel", "rattle-cat/MODULE.bazel"))) as f:
+            text = f.read()
+        for m in re.finditer(r'git_override\(\s*module_name\s*=\s*"([a-z0-9_]+)",\s*commit\s*=\s*"([0-9a-f]{40})"', text):
+            pins.append({"module": m.group(1), "commit": m.group(2)})
+    except OSError:
+        pass
+    rattle_dir = os.path.join(CODE, "rattle")
+    try:
+        rattle_commit = subprocess.run(["git", "-C", rattle_dir, "rev-parse", "HEAD"], capture_output=True,
+                                       text=True, check=True).stdout.strip()
+        compiler = sha256_file(os.path.join(rattle_dir, "rattle", "build", "rattle"))
+    except (OSError, subprocess.CalledProcessError):
+        rattle_commit, compiler = "0" * 40, "0" * 64
+    return revisions, pins, {"commit": rattle_commit, "compiler_sha256": compiler}
+
+
+def in_bazel_output(path):
+    real = os.path.realpath(path)
+    return "/bazel-out/" in real or "/_bazel_" in real or "/execroot/" in real
+
+
+def wait_for(path, proc, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if os.path.exists(path):
+            return True
+        if proc.poll() is not None:
+            return os.path.exists(path)
+        time.sleep(0.1)
+    return False
+
+
+def openssl_checks(run, run_dir, which, config):
+    """Run the scenario's OpenSSL checks against live servers on 127.0.0.1."""
+    if not config.get("external_checks", True):
+        return
+    root_pem = os.path.join(run_dir, "root.pem")
+    if not os.path.exists(root_pem):
+        subprocess.run(["openssl", "x509", "-inform", "DER", "-in", os.path.join(run_dir, "root.der"),
+                        "-out", root_pem], capture_output=True)
+    for name, port in which:
+        cmd = ["openssl", "s_client", "-connect", f"127.0.0.1:{port}", "-servername", name, "-CAfile", root_pem,
+               "-verify_return_error", "-verify_hostname", name, "-groups", "X25519MLKEM768",
+               "-sigalgs", "mldsa65:mldsa87", "-alpn", "http/1.1", "-tls1_3", "-ciphersuites",
+               "TLS_AES_256_GCM_SHA384", "-brief"]
+        try:
+            r = subprocess.run(cmd, input=b"", capture_output=True, timeout=30)
+            if r.returncode == 0:
+                run.external.add(("s_client", name))
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def verify_chain(run, run_dir):
+    chain = os.path.join(run_dir, "enrolled-chain.pem")
+    root_pem = os.path.join(run_dir, "root.pem")
+    if not (os.path.exists(chain) and os.path.exists(root_pem)):
+        return
+    with open(chain) as f:
+        pems = re.findall(r"-----BEGIN CERTIFICATE-----\n.*?-----END CERTIFICATE-----\n", f.read(), re.S)
+    if len(pems) != 2:
+        return
+    leaf, inter = os.path.join(run_dir, "v-leaf.pem"), os.path.join(run_dir, "v-inter.pem")
+    for path, pem in ((leaf, pems[0]), (inter, pems[1])):
+        with open(path, "w") as f:
+            f.write(pem)
+    r = subprocess.run(["openssl", "verify", "-x509_strict", "-CAfile", root_pem, "-untrusted", inter,
+                        "-verify_hostname", "example.test", "-purpose", "sslserver", leaf], capture_output=True)
+    if r.returncode == 0:
+        run.external.add(("verify_chain", "enrolled_chain"))
+
+
+def merge(run, case, token, fragments, manifest, executables):
+    revisions, pins, rattle = manifest
+    attested = {e["role"] for e in executables if e["attested"]}
+    executables = [{"role": e["role"], "sha256": e["sha256"]} for e in executables]
+    ev = {"schema_version": 1, "connections": [], "credentials": [], "fingerprint_observations": [],
+          "http": [], "claims": [], "external_checks": [], "health": None,
+          "acme": {"transitions": [], "orders": [], "issuers": [], "injections": []}}
+    fixture = {"entropy": False, "clock": False}
+    reported = {}
+    for role, frag in fragments.items():
+        if set(frag) - FRAGMENT_KEYS or frag.get("role") != role or frag.get("token") != token:
+            run.integration_problems.append(f"{role}_observations_malformed_or_not_from_this_run")
+            continue
+        for k in ("entropy", "clock"):
+            fixture[k] = fixture[k] or bool(frag.get("fixture", {}).get(k, True))
+        for item in frag.get("items", []):
+            if isinstance(item, str) and item.split(":", 1)[0] == role:
+                reported[item] = role
+        for k in ("connections", "credentials", "fingerprint_observations", "http", "claims"):
+            ev[k].extend(frag.get(k, []))
+        if role == "ca" and "acme" in frag:
+            ev["acme"] = frag["acme"]
+        if role == "enroll":
+            for k in ("enrollment", "health", "outcome"):
+                if k in frag:
+                    ev[k] = frag[k]
+    ev["http"].sort(key=lambda h: h.get("seq", 0) if isinstance(h, dict) else 0)
+    ev["run"] = {"run_id": token[:16], "scenario": case, "provider": "command",
+                 "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                 "revisions": revisions, "pins": pins, "rattle": rattle,
+                 "profile": {"id": "rattle-cat-phase1-v1", "deviations": sorted(cases.DEVIATIONS_V1)},
+                 "fixture": fixture, "executables": executables}
+    for item in cases.ALL_ITEMS:
+        owner = item.split(":", 1)[0]
+        if item not in reported:
+            run.crossed[item] = "not_crossed"
+        else:
+            run.crossed[item] = "checked" if owner in attested else "unattested"
+    ev["boundaries"] = [{"id": cases.ITEM_BOUNDARY[i], "item": i, "crossed_by": run.crossed[i]} for i in cases.ALL_ITEMS]
+    ev["external_checks"] = [{"implementation": "openssl-3.5.5", "check": c, "target": t, "outcome": "pass"}
+                             for c, t in sorted(run.external)]
+    if fixture["entropy"] or fixture["clock"]:
+        run.integration_problems.append("fixture_entropy_or_clock_in_run")
+    if not revisions or any(not r["clean"] for r in revisions):
+        run.integration_problems.append("dirty_or_unknown_revisions")
+    if not pins:
+        run.integration_problems.append("no_pins_found")
+    for need in sorted(cases.REQUIRED_EXTERNAL[case] - run.external):
+        run.integration_problems.append(f"external_check_missing {need[0]} {need[1]}")
+    return ev
 
 
 def run_command(case, config, keep):
     run = Run(case, "command")
-    argv0 = os.path.join(ROOT, config["command"][0])
-    if not os.path.isfile(argv0):
-        run.error = f"not built: {config['command'][0]}"
-        attest_command(run, config)
-        return run
-    run_dir = tempfile.mkdtemp(prefix=f"cat-{case}-")   # 0700, private to this run
+    drivers = {}
+    for role in ("ca", "enroll"):
+        path = os.path.join(ROOT, config[role]["verdict"])
+        if not os.path.isfile(path):
+            run.error = f"not built: {config[role]['verdict']}"
+            for item in cases.ALL_ITEMS:
+                run.crossed[item] = "not_crossed"
+            return run
+        drivers[role] = path
+    manifest = build_manifest(config)
+    executables = [{"role": r, "sha256": sha256_file(p), "attested": in_bazel_output(p)} for r, p in drivers.items()]
+    for e in executables:
+        if not e["attested"]:
+            run.integration_problems.append(f"{e['role']}_executable_not_a_bazel_output")
+    token = secrets.token_hex(16)
+    run_dir = tempfile.mkdtemp(prefix=f"cat-{case}-")
+    slice_ = os.environ.get("CAT_SLICE", "8-15")
+    prefix = ["nice", "-n", "19", "taskset", "-c", slice_]
+    env = {"PATH": "/usr/bin:/bin", "HOME": run_dir, "TMPDIR": run_dir}
+    common = ["--run-dir", run_dir, "--token", token, "--case", case, "--bind", "127.0.0.1"]
+    timeout = config.get("timeout_s", 600)
+    procs, logs = [], []
     try:
-        out = os.path.join(run_dir, "evidence.json")
-        subst = {"case": case, "run_dir": run_dir, "out": out}
-        argv = [argv0] + [a.format(**subst) for a in config["command"][1:]]
-        slice_ = os.environ.get("CAT_SLICE", "8-15")
-        env = {
-            "PATH": "/usr/bin:/bin",
-            "HOME": run_dir,
-            "TMPDIR": run_dir,
-            "CAT_RUN_DIR": run_dir,
-            "CAT_CASE": case,
-            "CAT_BIND": "127.0.0.1",
-        }
-        try:
-            with open(os.path.join(run_dir, "stderr.log"), "wb") as errlog:
-                subprocess.run(["nice", "-n", "19", "taskset", "-c", slice_] + argv, cwd=ROOT, env=env,
-                               timeout=config.get("timeout_s", 600), check=False,
-                               stdout=subprocess.DEVNULL, stderr=errlog)
-        except subprocess.TimeoutExpired:
-            run.error = "scenario timed out"
-        if run.error is None:
+        logs.append(open(os.path.join(run_dir, "ca.log"), "wb"))
+        ca = subprocess.Popen(prefix + [drivers["ca"]] + common, env=env, cwd=run_dir,
+                              stdout=subprocess.DEVNULL, stderr=logs[-1])
+        procs.append(ca)
+        if not wait_for(os.path.join(run_dir, "ca.ready"), ca, 120):
+            run.error = "ca driver did not become ready"
+        else:
+            with open(os.path.join(run_dir, "ca.ready")) as f:
+                ready = json.load(f)
+            p1 = int(ready["port"])
+            openssl_checks(run, run_dir, [("cat.test", p1)], config)
+            logs.append(open(os.path.join(run_dir, "enroll.log"), "wb"))
+            enroll = subprocess.Popen(prefix + [drivers["enroll"]] + common + ["--ca-port", str(p1)], env=env,
+                                      cwd=run_dir, stdout=subprocess.DEVNULL, stderr=logs[-1])
+            procs.append(enroll)
+            if case == "success" and wait_for(os.path.join(run_dir, "origin.ready"), enroll, timeout):
+                with open(os.path.join(run_dir, "origin.ready")) as f:
+                    p2 = int(json.load(f)["port"])
+                openssl_checks(run, run_dir, [("example.test", p2)], config)
+            open(os.path.join(run_dir, "external.done"), "w").close()
+            rc_enroll = enroll.wait(timeout=timeout)
+            if case != "deny":
+                verify_chain(run, run_dir)
+            open(os.path.join(run_dir, "stop"), "w").close()
+            rc_ca = ca.wait(timeout=60)
+            if rc_enroll != 0 or rc_ca != 0:
+                run.integration_problems.append(f"driver_exit_status ca={rc_ca} enroll={rc_enroll}")
+        fragments = {}
+        for role in ("ca", "enroll"):
             try:
-                with open(out, "rb") as f:
-                    evaluate(run, f.read())
-            except OSError as e:
-                run.error = f"no evidence written: {e}"
-        attest_command(run, config)
+                with open(os.path.join(run_dir, f"{role}.observations.json"), "rb") as f:
+                    raw = f.read(validate.MAX_EVIDENCE_BYTES + 1)
+                fragments[role] = json.loads(raw)
+            except (OSError, ValueError):
+                run.integration_problems.append(f"no_{role}_observations")
+        if run.error is None:
+            ev = merge(run, case, token, fragments, manifest, executables)
+            evaluate(run, json.dumps(ev).encode())
+        else:
+            for item in cases.ALL_ITEMS:
+                run.crossed.setdefault(item, "not_crossed")
+        return run
+    except subprocess.TimeoutExpired:
+        run.error = "driver timed out"
         return run
     finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+        for log in logs:
+            log.close()
         if keep:
             print(f"kept run directory {run_dir}", file=sys.stderr)
         else:
             shutil.rmtree(run_dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------------------------
 
 
 def report(runs):
@@ -200,19 +353,19 @@ def report(runs):
         if run.error:
             lines.append(f"  error: {run.error}")
         if run.trace is not None:
-            for failure in run.trace.failures:
-                lines.append(f"  trace: {failure}")
-        counts = {}
-        for b in sorted(cases.BOUNDARIES, key=lambda b: int(b[1:])):
-            counts.setdefault(run.crossed.get(b, "not_crossed"), []).append(b)
-        checked = len(counts.get("checked", []))
-        lines.append(f"  boundaries crossed by checked code: {checked}/{len(cases.BOUNDARIES)}")
-        for kind in ("checked", "external", "fixture", "unattested", "not_crossed"):
-            if kind in counts:
-                names = ", ".join(f"{b} {cases.BOUNDARIES[b]}" for b in counts[kind])
-                lines.append(f"    {kind}: {names}")
-        for p in run.integration_problems:
-            lines.append(f"  integration: {p}")
+            lines.extend(f"  trace: {x}" for x in run.trace.failures)
+            lines.extend(f"  warning: {x}" for x in run.trace.warnings)
+        required = cases.REQUIRED_ITEMS[run.case]
+        checked = sum(1 for i in required if run.crossed.get(i) == "checked")
+        lines.append(f"  required items crossed by checked code: {checked}/{len(required)}")
+        for b, (name, items) in cases.BOUNDARIES.items():
+            req = [i for i in items if i in required]
+            if req:
+                kinds = ", ".join(f"{i}={run.crossed.get(i, 'not_crossed')}" for i in req)
+                lines.append(f"    {b} {name}: {kinds}")
+        need = cases.REQUIRED_EXTERNAL[run.case]
+        lines.append(f"  external checks run by the launcher: {len(need & run.external)}/{len(need)}")
+        lines.extend(f"  integration: {p}" for p in run.integration_problems)
     return "\n".join(lines)
 
 
@@ -228,16 +381,17 @@ def main(argv):
     if args.provider == "fixture":
         runs = [run_fixture(c) for c in selected]
     else:
-        config = load_command_config()
+        with open(COMMAND_CONFIG, "rb") as f:
+            config = json.load(f)
         runs = [run_command(c, config, args.keep) for c in selected]
     print(report(runs))
     if args.report:
-        summary = [{"case": r.case, "provider": r.provider, "trace_ok": r.trace_ok,
-                    "integration_ok": r.integration_ok, "crossed": r.crossed,
-                    "failures": (r.trace.failures if r.trace else []) + ([r.error] if r.error else []),
-                    "integration_problems": r.integration_problems} for r in runs]
         with open(args.report, "w") as f:
-            json.dump(summary, f, indent=2)
+            json.dump([{"case": r.case, "provider": r.provider, "trace_ok": r.trace_ok,
+                        "integration_ok": r.integration_ok, "crossed": r.crossed,
+                        "external": sorted(map(list, r.external)),
+                        "failures": (r.trace.failures if r.trace else []) + ([r.error] if r.error else []),
+                        "integration_problems": r.integration_problems} for r in runs], f, indent=2)
     if any(r.error and r.error.startswith("not built") for r in runs):
         return 3
     if not all(r.trace_ok for r in runs):

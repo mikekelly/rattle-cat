@@ -36,7 +36,17 @@ DEVIATIONS = ["tls-no-hrr", "tls-no-keyupdate", "tls-single-suite-group-scheme",
               "x509-byte-equal-names", "http-one-request-per-connection"]
 PROFILE = {"version": "0x0304", "cipher_suite": "0x1302", "group": "0x11ec",
            "cv_scheme": "0x0905", "cert_sig_scheme": "0x0906", "alpn": "http/1.1"}
-BOUNDARY_IDS = [f"B{i}" for i in range(1, 15)]
+ITEMS = [
+    ("B1", "ca:verify_jws"), ("B2", "ca:transition"), ("B3", "enroll:build_csr"), ("B3", "ca:verify_csr"),
+    ("B4", "ca:bootstrap"), ("B4", "ca:issue_leaf"), ("B5", "enroll:path_ca"),
+    ("B5", "enroll:check_enrolled_download"), ("B5", "enroll:check_enrolled_health"), ("B6", "ca:mldsa"),
+    ("B6", "enroll:mldsa"), ("B7", "ca:kem_server"), ("B7", "enroll:kem_client"), ("B7", "enroll:kem_origin"),
+    ("B8", "ca:record"), ("B8", "enroll:record"), ("B9", "enroll:tls_client_ca"),
+    ("B9", "enroll:tls_client_origin"), ("B10", "ca:tls_server"), ("B10", "enroll:tls_server_origin"),
+    ("B11", "enroll:http_client"), ("B12", "ca:http_server"), ("B12", "enroll:http_server_origin"),
+    ("B13", "ca:authenticate"), ("B13", "ca:dispatch"), ("B13", "ca:signer"), ("B13", "enroll:acme_client"),
+    ("B13", "enroll:health"), ("B14", "ca:socket"), ("B14", "enroll:socket"),
+]
 
 
 def run_record(scenario, n):
@@ -51,7 +61,14 @@ def run_record(scenario, n):
                    "compiler_sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"},
         "profile": {"id": "rattle-cat-phase1-v1", "deviations": DEVIATIONS},
         "fixture": {"entropy": True, "clock": True},
+        "executables": [],
     }
+
+
+def conns(n, role):
+    """Client and server records of the n-th connection (ids stand in for client source ports)."""
+    cid = f"c{40000 + n}"
+    return [conn(cid, role, "client"), conn(cid, role, "server")]
 
 
 def conn(cid, role, observer="client"):
@@ -124,7 +141,8 @@ def transitions(rows):
 def http(rows):
     out = []
     for i, (method, route, status, extra) in enumerate(rows, start=1):
-        h = {"seq": i, "conn_id": f"c{i}", "method": method, "route": route, "status": status, "delivered": True}
+        h = {"seq": i, "conn_id": f"c{40000 + i}", "method": method, "route": route, "status": status,
+             "version": "HTTP/1.1", "delivered": True}
         h.update(extra)
         out.append(h)
     return out
@@ -140,7 +158,7 @@ def base(scenario, n):
     return {
         "schema_version": 1,
         "run": run_record(scenario, n),
-        "boundaries": [{"id": b, "crossed_by": "fixture"} for b in BOUNDARY_IDS],
+        "boundaries": [{"id": b, "item": i, "crossed_by": "fixture"} for b, i in ITEMS],
         "enrollment": {"account_spki_sha256": fp("account spki"),
                        "generated_leaf_spki_sha256": fp("enrolled leaf spki")},
         "external_checks": [],
@@ -153,20 +171,19 @@ def success():
                           ("POST", "/acme/cert/{id}", 200, {"post_as_get": True}),
                           ("GET", "/health", 200, {})]
     ev["http"] = http(rows)
-    ev["connections"] = [conn(f"c{i}", "ca") for i in range(1, 10)] + [conn("c10", "origin"),
-                                                                        conn("c10", "origin", "server")]
+    ev["connections"] = [c for i in range(1, 10) for c in conns(i, "ca")] + conns(10, "origin")
     ev["credentials"] = credentials(True)
     ev["fingerprint_observations"] = observations(
         ["ca_commit", "acme_download", "origin_config", "health_client_validated"])
     ev["acme"] = {
         "transitions": transitions(TRANSITIONS_PREFIX + TRANSITIONS_ISSUE),
         "orders": [{"id": "o1", "identifiers": ["example.test"], "final_status": "valid", "policy": "approve",
-                    "sign_effects_emitted": 1, "sign_actions": 1, "signatures": 1, "commits": 1,
-                    "cert_der_sha256": fp("enrolled leaf der")}],
+                    "sign_effects_emitted": 1, "sign_actions": 1, "sign_successes": 1, "signatures": 1,
+                    "commits": 1, "cert_der_sha256": fp("enrolled leaf der")}],
         "issuers": issuers(1),
         "injections": [],
     }
-    ev["health"] = {"conn_id": "c10", "status": 200, "body_sha256": HEALTH_BODY_SHA256, "accepted": True}
+    ev["health"] = {"conn_id": "c40010", "status": 200, "body_sha256": HEALTH_BODY_SHA256, "accepted": True}
     ev["claims"] = [{"id": "T5", "status": "open"}]
     ev["outcome"] = {"case": "success", "result": "pass", "codes": ["completed", "health_accepted"]}
     return ev
@@ -177,13 +194,14 @@ def deny():
     rows = ACME_PREFIX + [("POST", "/acme/order/{id}/finalize", 403,
                            {"post_as_get": False, "problem": "unauthorized"})]
     ev["http"] = http(rows)
-    ev["connections"] = [conn(f"c{i}", "ca") for i in range(1, 9)]
+    ev["connections"] = [c for i in range(1, 9) for c in conns(i, "ca")]
     ev["credentials"] = credentials(False)
     ev["fingerprint_observations"] = []
     ev["acme"] = {
         "transitions": transitions(TRANSITIONS_PREFIX + TRANSITIONS_DENY),
         "orders": [{"id": "o1", "identifiers": ["example.test"], "final_status": "invalid", "policy": "deny",
-                    "sign_effects_emitted": 0, "sign_actions": 0, "signatures": 0, "commits": 0}],
+                    "sign_effects_emitted": 0, "sign_actions": 0, "sign_successes": 0, "signatures": 0,
+                    "commits": 0}],
         "issuers": issuers(0),
         "injections": [],
     }
@@ -201,14 +219,14 @@ def lost_reply():
                           ("POST", "/acme/cert/{id}", 200, {"post_as_get": True})]
     ev["http"] = http(rows)
     ev["http"][7]["delivered"] = False          # the finalize reply, lost after commit
-    ev["connections"] = [conn(f"c{i}", "ca") for i in range(1, 12)]
+    ev["connections"] = [c for i in range(1, 12) for c in conns(i, "ca")]
     ev["credentials"] = credentials(True)
     ev["fingerprint_observations"] = observations(["ca_commit", "acme_download"])
     ev["acme"] = {
         "transitions": transitions(TRANSITIONS_PREFIX + TRANSITIONS_ISSUE),
         "orders": [{"id": "o1", "identifiers": ["example.test"], "final_status": "valid", "policy": "approve",
-                    "sign_effects_emitted": 1, "sign_actions": 1, "signatures": 1, "commits": 1,
-                    "cert_der_sha256": fp("enrolled leaf der")}],
+                    "sign_effects_emitted": 1, "sign_actions": 1, "sign_successes": 1, "signatures": 1,
+                    "commits": 1, "cert_der_sha256": fp("enrolled leaf der")}],
         "issuers": issuers(1),
         "injections": [{"point": "response_delivery", "operation": "finalize"}],
     }

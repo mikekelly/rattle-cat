@@ -13,7 +13,8 @@ Two checks go beyond the schema, as defence in depth for the allowlist:
   * no object key names a secret (private, seed, secret, nonce, token, jws, ...), whatever
     the schema says.
 Cross-field checks (counts, fingerprint equality, the boundaries a case needs) are the
-acceptance cases' job, in acceptance/cases.py.
+acceptance cases' job, in acceptance/cases.py. Diagnostics name the path and the reason, never
+the rejected value or key, so that a refused secret is not echoed into logs.
 """
 
 import json
@@ -85,12 +86,12 @@ def check(value, schema, path="$"):
     if "const" in schema and not _same(value, schema["const"]):
         raise Invalid(f"{path}: must be {schema['const']!r}")
     if "enum" in schema and not any(_same(value, e) for e in schema["enum"]):
-        raise Invalid(f"{path}: {value!r} is not one of the allowed values")
+        raise Invalid(f"{path}: value is not one of the allowed values")
     if isinstance(value, str):
         if len(value) > MAX_STRING:
             raise Invalid(f"{path}: string longer than {MAX_STRING} characters")
         if "pattern" in schema and re.search(schema["pattern"], value) is None:
-            raise Invalid(f"{path}: {value!r} does not match {schema['pattern']}")
+            raise Invalid(f"{path}: value does not match the required pattern")
     if isinstance(value, int) and not isinstance(value, bool):
         if "minimum" in schema and value < schema["minimum"]:
             raise Invalid(f"{path}: below minimum {schema['minimum']}")
@@ -99,13 +100,13 @@ def check(value, schema, path="$"):
     if isinstance(value, dict):
         for key in value:
             if FORBIDDEN_KEY.search(key) and key not in ALLOWED_KEYS:
-                raise Invalid(f"{path}: key {key!r} names excluded material")
+                raise Invalid(f"{path}: a key names excluded material")
         props = schema.get("properties", {})
         if schema.get("additionalProperties", True) is not False and schema.get("type") == "object":
             raise Invalid(f"{path}: schema object is not closed (additionalProperties must be false)")
         for key in value:
             if key not in props:
-                raise Invalid(f"{path}: unexpected key {key!r}")
+                raise Invalid(f"{path}: unexpected key")
         for key in schema.get("required", []):
             if key not in value:
                 raise Invalid(f"{path}: missing required key {key!r}")
