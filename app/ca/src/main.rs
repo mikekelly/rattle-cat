@@ -406,6 +406,12 @@ fn main() -> u8 {
     j.raw(",");
     write_list(&mut j, "claims", claim_records().as_slice());
     j.raw(",");
+    // PROFILE "Size limits": a transition record past its bound aborts the run (the dispatcher
+    // added nothing past it; `Ca::trail_overflowed`): no observations are written, exit 1.
+    if ca.trail_overflowed() {
+        eprintln!("ca: the transition record overflowed its bound (256): the run is aborted");
+        return 1;
+    }
     // acme.transitions: the dispatcher's proved record of A's steps (S2, `Ca::acme_transitions`),
     // in step order.
     let mut transitions: Vec<String> = Vec::new();
