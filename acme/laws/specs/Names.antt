@@ -10,6 +10,7 @@ from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.Bool use eqb-eq-true_iff
 from native.List use get_elem?, set, lengths
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_laws.specs.Prep use prepare-cases
 from Rattle.cat_acme_twin.specs.State use
     Authz, AuthzId, Challenge, ChallengeId, Config, Csr, CsrError, Op, OpId, Order, Reservation, State, Token,
     bytes_eqb, names_eqb, op_at, tbs_eqb
@@ -18,7 +19,7 @@ from Rattle.cat_acme_twin.specs.Op use
     SignerRun, SignerDrop, op_step, signer_step, token_for, without
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, authz_is_pending, bootstrap,
-    bootstrap_state, chal_is_processing, challenge_applies, challenge_result, dispatch, expire, request, run,
+    bootstrap_state, chal_is_processing, challenge_applies, challenge_result, dispatch, expire, prepare, request, run,
     step, Valid, Invalid, expire_authzs
 from Rattle.cat_acme_laws.specs.Keys use last-any, none-any
 from Rattle.cat_acme_laws.specs.Inv1 use bootstrap-is, op-len, req-old
@@ -150,7 +151,7 @@ invn-expire cfg now s =
 pub invn-run : (cfg : Config) (s : State) (es : List Event) → InvN cfg s → InvN cfg (run cfg s es)
 invn-run cfg s [] inv = inv
 invn-run cfg s (e ∷ es) inv =
-  invn-run cfg (step cfg s e.input e.now).0 es (invn-dispatch cfg (expire e.now s) e.input e.now (invn-expire cfg e.now s inv))
+  invn-run cfg (step cfg s e.input e.now).0 es (invn-dispatch cfg (prepare e.now s e.input) e.input e.now (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q inv | inr q ↦ rw q (invn-expire cfg e.now s inv) ]))
 
 -- ---- Reservations and tokens carry their request's names
 
@@ -250,7 +251,7 @@ pub invt-run : (cfg : Config) (s : State) (es : List Event) → AllOps q6 cfg s 
 invt-run cfg s [] a6 inv = inv
 invt-run cfg s (e ∷ es) a6 inv =
   invt-run cfg (step cfg s e.input e.now).0 es (allops-step q6 q6-new q6-self cfg s e.input e.now a6)
-    (invt-dispatch cfg (expire e.now s) e.input e.now a6 inv)
+    (invt-dispatch cfg (prepare e.now s e.input) e.input e.now (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q a6 | inr q ↦ rw q a6 ]) (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q inv | inr q ↦ rw q inv ]))
 
 -- ---- Read back
 

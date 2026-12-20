@@ -14,7 +14,7 @@ from Rattle.cat_acme_twin.specs.State use
 from Rattle.cat_acme_twin.specs.Op use
     reservation_of,
     NotSigned, OpInput, Reconcile, Sign, actions, invoked, not_invoked, op_step, successes
-from Rattle.cat_acme_twin.specs.Acme use counters, all_authzs_valid, known_keys, Event, Input, OpIn, bootstrap, bootstrap_state, dispatch, expire, run, step
+from Rattle.cat_acme_twin.specs.Acme use counters, all_authzs_valid, known_keys, Event, Input, OpIn, bootstrap, bootstrap_state, dispatch, expire, prepare, run, step
 from Rattle.cat_acme_laws.specs.Link use eqb_cert-eq, links, InvL, invl-all, invl-bootstrap, invl-expire, invl-op, is_valid, reply-valid
 from Rattle.cat_acme_laws.specs.Sound use Committed5, valid_ok-sound
 from Rattle.cat_acme_laws.specs.Ops use AllOps, allops-reached, q4, q4-new, q4-self
@@ -23,7 +23,9 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some, at_bound
 from Rattle.cat_acme_laws.specs.Steps use is_stale
 from Rattle.cat_acme_laws.specs.Serials use InvS, invs-all, invs-bootstrap, next_of, sign-step, sign_of
 from Rattle.cat_acme_laws.specs.Denial use InvD, denied-sound, invd-run, q8
+from Rattle.cat_acme_laws.specs.Prep use prepare-cases
 from Rattle.cat_acme_laws.specs.Stable use
+    prepare-frame, prepare-len, vkeep-prepare,
     OpKept, dispatch-len, dispatch-ops-len, expire-len, keep-issued, keep-ops, keep-records, keep-store, q6, q6-new,
     q6-self, vkeep, vkeep-dispatch, vkeep-expire
 from Rattle.cat_acme_laws.specs.Names use
@@ -38,8 +40,8 @@ from Rattle.cat_acme_laws.specs.Inv1 use Inv1, OpOk, bootstrap-is, inv1-all, inv
 -- H1: for every operation (its id is its index i), at every state reached:
 --   commits ≤ signatures ≤ sign_successes ≤ sign_actions ≤ sign_effects_emitted ≤ 1,
 -- and the accepted `SignExecuted` inputs are at most sign_actions.
-pub H1 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H1 : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p
   → (p.commits ≤ p.signatures)
     × (p.signatures ≤ successes (oid i) (run cfg s0 es).records)
@@ -47,19 +49,19 @@ pub H1 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Eve
     × (actions (oid i) (run cfg s0 es).history ≤ p.emitted)
     × (p.emitted ≤ 1)
     × (p.acks ≤ actions (oid i) (run cfg s0 es).history)
-H1 cfg root inter leaf s0 es b i p e =
+H1 cfg root inter leaf ider s0 es b i p e =
   let inv : Inv1 (run cfg s0 es) =
-        inv1-all cfg s0 es (rw (bootstrap-is cfg root inter leaf s0 b) (inv1-bootstrap root inter leaf)) in
+        inv1-all cfg s0 es (rw (bootstrap-is cfg root inter leaf ider s0 b) (inv1-bootstrap root inter leaf ider)) in
   let k : OpOk (run cfg s0 es) i p = inv.0 i p e in
   (k.4, k.5, k.2, omega only (k.0), k.1, k.3)
 
 -- H8 (first half): under `DenyAll`, every operation has sign_effects_emitted 0, at every state
 -- reached, with no premise on the inputs.
-pub H8-no-sign : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → cfg.policy ≡ DenyAll → bootstrap cfg root inter leaf ≡ Some s0
+pub H8-no-sign : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → cfg.policy ≡ DenyAll → bootstrap cfg root inter leaf ider ≡ Some s0
   → (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → p.emitted ≡ 0
-H8-no-sign cfg root inter leaf s0 es d b i p e =
-  let start : Inv8 cfg s0 = λ j x f. absurd (grind only (bootstrap-is cfg root inter leaf s0 b, f)) in
+H8-no-sign cfg root inter leaf ider s0 es d b i p e =
+  let start : Inv8 cfg s0 = λ j x f. absurd (grind only (bootstrap-is cfg root inter leaf ider s0 b, f)) in
   let k : (eqb p.emitted 0 || approves cfg.policy) ≡ true = inv8-all cfg s0 es start i p e in
   grind only (k, d)
 
@@ -67,8 +69,8 @@ H8-no-sign cfg root inter leaf s0 es d b i p e =
 -- are bootstrap's, pairwise distinct; account keys are pairwise distinct (as bytes) and apart from
 -- the issuer and leaf keys and from every CSR key accepted at finalize; CSR keys are apart from the
 -- issuer and leaf keys.
-pub H11 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H11 : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → ((run cfg s0 es).issuer_keys.root ≡ root) × ((run cfg s0 es).issuer_keys.intermediate ≡ inter)
     × ((run cfg s0 es).leaf_keys ≡ [ leaf ])
     × (bytes_eqb root inter ≡ false) × (bytes_eqb root leaf ≡ false) × (bytes_eqb inter leaf ≡ false)
@@ -80,9 +82,9 @@ pub H11 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Ev
        → get_elem? (run cfg s0 es).csr_keys j ≡ Some k → bytes_eqb a.key k ≡ false)
     × ((i : ℕ) (k : List ℕ) → get_elem? (run cfg s0 es).csr_keys i ≡ Some k
        → key_in k (root ∷ (inter ∷ [ leaf ])) ≡ false)
-H11 cfg root inter leaf s0 es b =
-  let e0 : s0 ≡ bootstrap_state root inter leaf = bootstrap-is cfg root inter leaf s0 b in
-  let inv : Inv11 (run cfg s0 es) = inv11-all cfg s0 es (rw e0 (inv11-bootstrap root inter leaf)) in
+H11 cfg root inter leaf ider s0 es b =
+  let e0 : s0 ≡ bootstrap_state root inter leaf ider = bootstrap-is cfg root inter leaf ider s0 b in
+  let inv : Inv11 (run cfg s0 es) = inv11-all cfg s0 es (rw e0 (inv11-bootstrap root inter leaf ider)) in
   let fx = keys-fixed cfg s0 es in
   let ik : (run cfg s0 es).issuer_keys.root ≡ root = rw (fx.0, e0) refl in
   let ii : (run cfg s0 es).issuer_keys.intermediate ≡ inter = rw (fx.0, e0) refl in
@@ -92,32 +94,32 @@ H11 cfg root inter leaf s0 es b =
    λ i a e. grind only (inv.0 i a e, ik, ii, lk), inv.1, inv.3,
    λ i k e. grind only (inv.2 i k e, ik, ii, lk))
 
-pub invl-reached : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0 → InvL (run cfg s0 es)
-invl-reached cfg root inter leaf s0 es b =
-  invl-all cfg s0 es (rw (bootstrap-is cfg root inter leaf s0 b) (invl-bootstrap root inter leaf))
+pub invl-reached : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0 → InvL (run cfg s0 es)
+invl-reached cfg root inter leaf ider s0 es b =
+  invl-all cfg s0 es (rw (bootstrap-is cfg root inter leaf ider s0 b) (invl-bootstrap root inter leaf ider))
 
 -- H5: at every state reached, a `valid` order j has an operation o with `commits = 1` (committed),
 -- a reservation r, a certificate k with store[k] = Stored{j, Cert(r.tbs, sig)}, and an `ok`
 -- production record e of o whose TBS is r.tbs and whose signature is sig.
-pub H5 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H5 : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → (j : ℕ) (x : Order) → get_elem? (run cfg s0 es).orders j ≡ Some x → is_valid x.status ≡ true
   → Committed5 (run cfg s0 es) j x
-H5 cfg root inter leaf s0 es b j x e v =
-  valid_ok-sound (run cfg s0 es) j x (grind only ((invl-reached cfg root inter leaf s0 es b).2 j x e, v))
+H5 cfg root inter leaf ider s0 es b j x e v =
+  valid_ok-sound (run cfg s0 es) j x (grind only ((invl-reached cfg root inter leaf ider s0 es b).2 j x e, v))
 
 -- H5 (step lemma): a finalize reply `200 Order o` from a state reached names an order that is
 -- `valid`, with H5's facts, in the state that the reply is rendered from (the commit is in the
 -- same transition as the reply).
-pub H5-reply : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H5-reply : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → (i : OpInput) (now : ℕ) (o : OrderId)
   → (step cfg (run cfg s0 es) (OpIn i) now).2 ≡ Reply (Ok200 (OrderR o))
   → (x : Order) × (order_at (step cfg (run cfg s0 es) (OpIn i) now).0 o ≡ Some x) × (is_valid x.status ≡ true)
     × Committed5 (step cfg (run cfg s0 es) (OpIn i) now).0 o.ix x
-H5-reply cfg root inter leaf s0 es b i now o h =
-  let inv : InvL (expire now (run cfg s0 es)) = invl-expire now (run cfg s0 es) (invl-reached cfg root inter leaf s0 es b) in
+H5-reply cfg root inter leaf ider s0 es b i now o h =
+  let inv : InvL (expire now (run cfg s0 es)) = invl-expire now (run cfg s0 es) (invl-reached cfg root inter leaf ider s0 es b) in
   let post : InvL (op_step cfg (expire now (run cfg s0 es)) i now).0 = invl-op cfg (expire now (run cfg s0 es)) i now inv in
   let v = reply-valid cfg (expire now (run cfg s0 es)) i now o inv h in
   go (order_at (op_step cfg (expire now (run cfg s0 es)) i now).0 o) refl v post
@@ -132,22 +134,22 @@ H5-reply cfg root inter leaf s0 es b i now o h =
         let iv : is_valid x.status ≡ true = grind only (r, v) in
         (x, r, iv, valid_ok-sound (op_step cfg (expire now (run cfg s0 es)) i now).0 o.ix x (grind only (post.2 o.ix x r, iv)))
 
-pub inv1-reached : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0 → Inv1 (run cfg s0 es)
-inv1-reached cfg root inter leaf s0 es b =
-  inv1-all cfg s0 es (rw (bootstrap-is cfg root inter leaf s0 b) (inv1-bootstrap root inter leaf))
+pub inv1-reached : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0 → Inv1 (run cfg s0 es)
+inv1-reached cfg root inter leaf ider s0 es b =
+  inv1-all cfg s0 es (rw (bootstrap-is cfg root inter leaf ider s0 b) (inv1-bootstrap root inter leaf ider))
 
 -- H4: at every state reached, an operation at `Uncertain` has sign_effects_emitted 1 and is the
 -- only operation of its order; ...
-pub H4-uncertain : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H4-uncertain : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → stage_is p.stage Uncertain ≡ true
   → (p.emitted ≡ 1)
     × ((i' : ℕ) (p' : Op) → get_elem? (run cfg s0 es).ops i' ≡ Some p' → p'.order ≡ p.order → i' ≡ i)
-H4-uncertain cfg root inter leaf s0 es b i p e u =
-  let k = (inv1-reached cfg root inter leaf s0 es b).0 i p e in
-  let a4 : q4 cfg p ≡ true = allops-reached q4 q4-new q4-self cfg root inter leaf s0 es b i p e in
-  let l = invl-reached cfg root inter leaf s0 es b in
+H4-uncertain cfg root inter leaf ider s0 es b i p e u =
+  let k = (inv1-reached cfg root inter leaf ider s0 es b).0 i p e in
+  let a4 : q4 cfg p ≡ true = allops-reached q4 q4-new q4-self cfg root inter leaf ider s0 es b i p e in
+  let l = invl-reached cfg root inter leaf ider s0 es b in
   (grind only (k.0, k.1, k.3, a4, u),
    λ i' p' e' same.
      let li : links (run cfg s0 es) p.order i ≡ true = l.0 i p e in
@@ -156,15 +158,15 @@ H4-uncertain cfg root inter leaf s0 es b i p e u =
 
 -- ... a `NotInvoked(op)` in the signer's history excludes an `Invoked(op)` (the token was used
 -- once); ...
-pub H4-once : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H4-once : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → (o : OpId) → not_invoked o (run cfg s0 es).history ≡ true → invoked o (run cfg s0 es).history ≡ false
-H4-once cfg root inter leaf s0 es b o n = go (invoked o (run cfg s0 es).history) refl
+H4-once cfg root inter leaf ider s0 es b o n = go (invoked o (run cfg s0 es).history) refl
   where
     go : (x : Bool) → invoked o (run cfg s0 es).history ≡ x → invoked o (run cfg s0 es).history ≡ false
     go false r = r
     go true r =
-      let inv = inv1-reached cfg root inter leaf s0 es b in
+      let inv = inv1-reached cfg root inter leaf ider s0 es b in
       let a1 : 1 ≤ actions o (run cfg s0 es).history = invoked-actions o (run cfg s0 es).history r in
       let d1 : 1 ≤ drops o (run cfg s0 es).history = not_invoked-drops o (run cfg s0 es).history n in
       let cases : (o.ix < length (run cfg s0 es).ops) ⊎ (length (run cfg s0 es).ops ≤ o.ix) = omega in
@@ -177,24 +179,24 @@ H4-once cfg root inter leaf s0 es b o n = go (invoked o (run cfg s0 es).history)
 
 -- ... and `Reconcile(op, NotSigned)` (P10) is never enabled: at an `Uncertain` operation no
 -- `NotInvoked` is recorded, and the input is stale at every state reached, at any time.
-pub H4-no-not-signed : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H4-no-not-signed : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → stage_is p.stage Uncertain ≡ true
   → not_invoked (oid i) (run cfg s0 es).history ≡ false
-H4-no-not-signed cfg root inter leaf s0 es b i p e u = go (not_invoked (oid i) (run cfg s0 es).history) refl
+H4-no-not-signed cfg root inter leaf ider s0 es b i p e u = go (not_invoked (oid i) (run cfg s0 es).history) refl
   where
     go : (x : Bool) → not_invoked (oid i) (run cfg s0 es).history ≡ x → not_invoked (oid i) (run cfg s0 es).history ≡ false
     go false r = r
     go true r =
-      let k = (inv1-reached cfg root inter leaf s0 es b).0 i p e in
-      let a4 : q4 cfg p ≡ true = allops-reached q4 q4-new q4-self cfg root inter leaf s0 es b i p e in
+      let k = (inv1-reached cfg root inter leaf ider s0 es b).0 i p e in
+      let a4 : q4 cfg p ≡ true = allops-reached q4 q4-new q4-self cfg root inter leaf ider s0 es b i p e in
       let d1 = not_invoked-drops (oid i) (run cfg s0 es).history r in
       absurd (grind only (k.0, k.1, k.3, a4, u, d1))
 
-pub H4-P10-stale : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H4-P10-stale : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → (o : OpId) (now : ℕ) → is_stale (step cfg (run cfg s0 es) (OpIn (Reconcile o NotSigned)) now).2 ≡ true
-H4-P10-stale cfg root inter leaf s0 es b o now = go (get_elem? (run cfg s0 es).ops o.ix) refl
+H4-P10-stale cfg root inter leaf ider s0 es b o now = go (get_elem? (run cfg s0 es).ops o.ix) refl
   where
     go : (y : Option Op) → get_elem? (run cfg s0 es).ops o.ix ≡ y
       → is_stale (step cfg (run cfg s0 es) (OpIn (Reconcile o NotSigned)) now).2 ≡ true
@@ -205,49 +207,49 @@ H4-P10-stale cfg root inter leaf s0 es b o now = go (get_elem? (run cfg s0 es).o
           → is_stale (step cfg (run cfg s0 es) (OpIn (Reconcile o NotSigned)) now).2 ≡ true
         g false u = grind_qf only (r, u)
         g true u =
-          let n : not_invoked (oid o.ix) (run cfg s0 es).history ≡ false = H4-no-not-signed cfg root inter leaf s0 es b o.ix p r u in
+          let n : not_invoked (oid o.ix) (run cfg s0 es).history ≡ false = H4-no-not-signed cfg root inter leaf ider s0 es b o.ix p r u in
           grind_qf only (r, u, n)
 
-pub invs-reached : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0 → InvS (run cfg s0 es)
-invs-reached cfg root inter leaf s0 es b =
-  invs-all cfg s0 es (rw (bootstrap-is cfg root inter leaf s0 b) (invs-bootstrap root inter leaf))
+pub invs-reached : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0 → InvS (run cfg s0 es)
+invs-reached cfg root inter leaf ider s0 es b =
+  invs-all cfg s0 es (rw (bootstrap-is cfg root inter leaf ider s0 b) (invs-bootstrap root inter leaf ider))
 
 pub issuer_eqb-refl : (a : IssuerId) → issuer_eqb a a ≡ true
 issuer_eqb-refl Root = refl
 issuer_eqb-refl Intermediate = refl
 
 -- H2: at every state reached, `(issuer, serial)` is unique across bootstrap and ACME issuance ...
-pub H2-unique : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H2-unique : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → (i j : ℕ) (e f : Issued) → get_elem? (run cfg s0 es).issued i ≡ Some e → get_elem? (run cfg s0 es).issued j ≡ Some f
   → e.issuer ≡ f.issuer → e.serial ≡ f.serial → i ≡ j
-H2-unique cfg root inter leaf s0 es b i j e f qe qf ie se =
-  (invs-reached cfg root inter leaf s0 es b).1 i j e f qe qf (grind (ie, se, issuer_eqb-refl e.issuer))
+H2-unique cfg root inter leaf ider s0 es b i j e f qe qf ie se =
+  (invs-reached cfg root inter leaf ider s0 es b).1 i j e f qe qf (grind (ie, se, issuer_eqb-refl e.issuer))
 
 -- ... every `Sign` effect of a step from a state reached is its only effect, and the step appends
 -- exactly one `(Intermediate, serial, Acme op)` to `issued`, for the token's operation and the
 -- token's TBS serial, which no earlier intermediate entry has (fresh) ...
-pub H2-sign-fresh : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H2-sign-fresh : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → (i : Input) (now : ℕ) (t : Token) → sign_of (step cfg (run cfg s0 es) i now).1 ≡ Some t
   → ((step cfg (run cfg s0 es) i now).1 ≡ [ Sign t ])
     × ((step cfg (run cfg s0 es) i now).0.issued
        ≡ (run cfg s0 es).issued ++ [ record { issuer = Intermediate; serial = t.tbs.serial; origin = Acme t.op } ])
     × ((k : ℕ) (e : Issued) → get_elem? (run cfg s0 es).issued k ≡ Some e → e.issuer ≡ Intermediate
        → e.serial.value < t.tbs.serial.value)
-H2-sign-fresh cfg root inter leaf s0 es b i now t h =
+H2-sign-fresh cfg root inter leaf ider s0 es b i now t h =
   let w = sign-step cfg (run cfg s0 es) i now t h in
-  let inv = invs-reached cfg root inter leaf s0 es b in
+  let inv = invs-reached cfg root inter leaf ider s0 es b in
   (w.0, w.1, λ k e q ie. grind only (inv.0 k e q, ie, w.2))
 
 -- ... and each operation's token is created at most once and consumed at most once: the tokens
 -- outstanding for it plus its `Invoked` and `NotInvoked` entries are at most one, ever.
-pub H2-tokens : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H2-tokens : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → (o : OpId) → actions o (run cfg s0 es).history + drops o (run cfg s0 es).history + toks o (run cfg s0 es).tokens ≤ 1
-H2-tokens cfg root inter leaf s0 es b o =
-  let inv = inv1-reached cfg root inter leaf s0 es b in
+H2-tokens cfg root inter leaf ider s0 es b o =
+  let inv = inv1-reached cfg root inter leaf ider s0 es b in
   let cases : (o.ix < length (run cfg s0 es).ops) ⊎ (length (run cfg s0 es).ops ≤ o.ix) = omega in
   elim cases [
       inl lt ↦
@@ -258,14 +260,14 @@ H2-tokens cfg root inter leaf s0 es b o =
 
 -- H8 (second half): at every state reached, an order `invalid` by denial (error `unauthorized`,
 -- "issuance policy denied") names an operation whose accepted decision was `Deny`.
-pub H8-denial : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H8-denial : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → (j : ℕ) (x : Order) → get_elem? (run cfg s0 es).orders j ≡ Some x → x.error ≡ Some unauthorized
   → (o : OpId) × (x.op ≡ Some o) × (p : Op) × (get_elem? (run cfg s0 es).ops o.ix ≡ Some p) × (p.decision ≡ Some Deny)
-H8-denial cfg root inter leaf s0 es b j x e u =
-  let e0 = bootstrap-is cfg root inter leaf s0 b in
+H8-denial cfg root inter leaf ider s0 es b j x e u =
+  let e0 = bootstrap-is cfg root inter leaf ider s0 b in
   let inv : InvD (run cfg s0 es) =
-        invd-run cfg s0 es (rw e0 (invl-bootstrap root inter leaf))
+        invd-run cfg s0 es (rw e0 (invl-bootstrap root inter leaf ider))
           (λ i p f. absurd (grind only (e0, f))) (λ i y f. absurd (grind only (e0, f))) in
   denied-sound (run cfg s0 es) x (inv j x e) u
 
@@ -273,8 +275,8 @@ H8-denial cfg root inter leaf s0 es b j x e u =
 -- serial and each production record in its place; keeps every operation, whose reservation and
 -- decision once set stay, whose counters once 1 stay 1, and whose order and request never change;
 -- and keeps every `valid` order `valid`, with the same certificate.
-pub H6 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0 → (i : Input) (now : ℕ)
+pub H6 : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0 → (i : Input) (now : ℕ)
   → ((k : ℕ) → k < length (run cfg s0 es).store
        → get_elem? (step cfg (run cfg s0 es) i now).0.store k ≡ get_elem? (run cfg s0 es).store k)
     × ((k : ℕ) → k < length (run cfg s0 es).issued
@@ -287,23 +289,28 @@ pub H6 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Eve
     × ((j : ℕ) (x : Order) → get_elem? (run cfg s0 es).orders j ≡ Some x → is_valid x.status ≡ true
        → (x' : Order) × (get_elem? (step cfg (run cfg s0 es) i now).0.orders j ≡ Some x')
          × (is_valid x'.status ≡ true) × (x'.cert ≡ x.cert))
-H6 cfg root inter leaf s0 es b i now =
-  let il : InvL (expire now (run cfg s0 es)) = invl-expire now (run cfg s0 es) (invl-reached cfg root inter leaf s0 es b) in
-  let a6 : AllOps q6 cfg (run cfg s0 es) = allops-reached q6 q6-new q6-self cfg root inter leaf s0 es b in
-  (λ k h. keep-store cfg (expire now (run cfg s0 es)) i now k h,
-   λ k h. keep-issued cfg (expire now (run cfg s0 es)) i now k h,
-   λ k h. keep-records cfg (expire now (run cfg s0 es)) i now k h,
-   dispatch-ops-len cfg (expire now (run cfg s0 es)) i now,
-   keep-ops cfg (expire now (run cfg s0 es)) i now a6,
+H6 cfg root inter leaf ider s0 es b i now =
+  let il : InvL (prepare now (run cfg s0 es) i) =
+        elim (prepare-cases now (run cfg s0 es) i) [
+            inl q ↦ rw q (invl-reached cfg root inter leaf ider s0 es b)
+          | inr q ↦ rw q (invl-expire now (run cfg s0 es) (invl-reached cfg root inter leaf ider s0 es b)) ] in
+  let a6r : AllOps q6 cfg (run cfg s0 es) = allops-reached q6 q6-new q6-self cfg root inter leaf ider s0 es b in
+  let a6 : AllOps q6 cfg (prepare now (run cfg s0 es) i) =
+        elim (prepare-cases now (run cfg s0 es) i) [ inl q ↦ rw q a6r | inr q ↦ rw q a6r ] in
+  let fr = prepare-frame now (run cfg s0 es) i in
+  (λ k h. keep-store cfg (prepare now (run cfg s0 es) i) i now k (rw fr.1 h) ∙ ap (λ l. get_elem? l k) fr.1,
+   λ k h. keep-issued cfg (prepare now (run cfg s0 es) i) i now k (rw fr.2 h) ∙ ap (λ l. get_elem? l k) fr.2,
+   λ k h. keep-records cfg (prepare now (run cfg s0 es) i) i now k (rw fr.3 h) ∙ ap (λ l. get_elem? l k) fr.3,
+   omega only (dispatch-ops-len cfg (prepare now (run cfg s0 es) i) i now, ap length fr.0),
+   λ k p p' e e'. keep-ops cfg (prepare now (run cfg s0 es) i) i now a6 k p p' (rw fr.0 e) e',
    λ j x e v.
-     let le : j < length (dispatch cfg (expire now (run cfg s0 es)) i now).0.orders =
-           omega only (at_bound (run cfg s0 es).orders j e, expire-len now (run cfg s0 es).authzs (run cfg s0 es).orders,
-                       dispatch-len cfg (expire now (run cfg s0 es)) i now) in
-     let xe = has_some (expire now (run cfg s0 es)).orders j
-                (omega only (at_bound (run cfg s0 es).orders j e, expire-len now (run cfg s0 es).authzs (run cfg s0 es).orders)) in
-     let xd = has_some (dispatch cfg (expire now (run cfg s0 es)) i now).0.orders j le in
-     let v1 : vkeep x xe.0 ≡ true = vkeep-expire now (run cfg s0 es) j xe.0 x xe.1 e in
-     let v2 : vkeep xe.0 xd.0 ≡ true = vkeep-dispatch cfg (expire now (run cfg s0 es)) i now il j xd.0 xe.0 xd.1 xe.1 in
+     let lp = prepare-len now (run cfg s0 es) i in
+     let le : j < length (dispatch cfg (prepare now (run cfg s0 es) i) i now).0.orders =
+           omega only (at_bound (run cfg s0 es).orders j e, lp, dispatch-len cfg (prepare now (run cfg s0 es) i) i now) in
+     let xe = has_some (prepare now (run cfg s0 es) i).orders j (omega only (at_bound (run cfg s0 es).orders j e, lp)) in
+     let xd = has_some (dispatch cfg (prepare now (run cfg s0 es) i) i now).0.orders j le in
+     let v1 : vkeep x xe.0 ≡ true = vkeep-prepare now (run cfg s0 es) i j xe.0 x xe.1 e in
+     let v2 : vkeep xe.0 xd.0 ≡ true = vkeep-dispatch cfg (prepare now (run cfg s0 es) i) i now il j xd.0 xe.0 xd.1 xe.1 in
      (xd.0, xd.1, grind only (v, v1, v2), eqb_cert-eq xd.0.cert x.cert (grind only (v, v1, v2))))
 
 -- H7: at every state reached, an operation with a `Sign` emitted has: decision `Approve`; a
@@ -311,8 +318,8 @@ H6 cfg root inter leaf s0 es b i now =
 -- the operation's account, every authorization of which was `valid` and unexpired at the
 -- finalize's time; a CSR key outside `known_keys` of this state (I2's prohibited set: account,
 -- issuer and leaf keys); and a reservation built from the stored request.
-pub H7 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H7 : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → p.emitted ≡ 1
   → (p.decision ≡ Some (Approve ApprovedLeafProfile))
     × (p.request.csr.der ≡ p.payload_der)
@@ -321,12 +328,12 @@ pub H7 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Eve
        × (all_authzs_valid p.finalized_at (run cfg s0 es).authzs x.authzs ≡ true))
     × (key_in p.request.csr.public (known_keys (run cfg s0 es)) ≡ false)
     × ((r : Reservation) × (p.reservation ≡ Some r) × (r ≡ reservation_of p r.serial (window_of r.tbs)))
-H7 cfg root inter leaf s0 es b i p e em =
-  let e0 = bootstrap-is cfg root inter leaf s0 b in
-  let a7 : q7 cfg p ≡ true = allops-reached q7 q7-new q7-self cfg root inter leaf s0 es b i p e in
+H7 cfg root inter leaf ider s0 es b i p e em =
+  let e0 = bootstrap-is cfg root inter leaf ider s0 b in
+  let a7 : q7 cfg p ≡ true = allops-reached q7 q7-new q7-self cfg root inter leaf ider s0 es b i p e in
   let io : InvO (run cfg s0 es) = invo-run cfg s0 es (λ j y f. absurd (grind only (e0, f))) in
   let ik : InvK (run cfg s0 es) = invk-run cfg s0 es (rw e0 (refl, λ j y f. absurd (grind only f))) in
-  let i11 : Inv11 (run cfg s0 es) = inv11-all cfg s0 es (rw e0 (inv11-bootstrap root inter leaf)) in
+  let i11 : Inv11 (run cfg s0 es) = inv11-all cfg s0 es (rw e0 (inv11-bootstrap root inter leaf ider)) in
   let of : order_facts (run cfg s0 es) p ≡ true = io i p e in
   (approve-is p.decision (grind only (a7, em)),
    bytes_eqb-sound p.request.csr.der p.payload_der (grind only a7),
@@ -348,8 +355,8 @@ H7 cfg root inter leaf s0 es b i p e em =
 -- `cfg.allowed`, which is not `cfg.reserved` (as bytes); every stored policy request's CSR, every
 -- reservation's CSR and TBS (`prepare_leaf`'s input) and every token's TBS name exactly
 -- `[cfg.allowed]`. So none names `cfg.reserved`.
-pub H12 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H12 : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → ((j : ℕ) (x : Order) → get_elem? (run cfg s0 es).orders j ≡ Some x
        → (x.names ≡ [ cfg.allowed ]) × (bytes_eqb cfg.allowed cfg.reserved ≡ false))
     × ((k : ℕ) (z : Authz) → get_elem? (run cfg s0 es).authzs k ≡ Some z
@@ -358,8 +365,8 @@ pub H12 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Ev
        → (p.request.csr.names ≡ [ cfg.allowed ]) × (bytes_eqb cfg.allowed cfg.reserved ≡ false)
          × ((r : Reservation) → p.reservation ≡ Some r → (r.csr.names ≡ [ cfg.allowed ]) × (r.tbs.names ≡ [ cfg.allowed ])))
     × ((k : ℕ) (t : Token) → get_elem? (run cfg s0 es).tokens k ≡ Some t → t.tbs.names ≡ [ cfg.allowed ])
-H12 cfg root inter leaf s0 es b =
-  let e0 = bootstrap-is cfg root inter leaf s0 b in
+H12 cfg root inter leaf ider s0 es b =
+  let e0 = bootstrap-is cfg root inter leaf ider s0 b in
   let iN : InvN cfg (run cfg s0 es) = invn-run cfg s0 es (rw e0 (λ j x f. absurd (grind only f), λ k z f. absurd (grind only f))) in
   let io : InvO (run cfg s0 es) = invo-run cfg s0 es (λ j y f. absurd (grind only (e0, f))) in
   let iT : InvT (run cfg s0 es) =
@@ -367,7 +374,7 @@ H12 cfg root inter leaf s0 es b =
   let ops-part : (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p
        → (p.request.csr.names ≡ [ cfg.allowed ]) × (bytes_eqb cfg.allowed cfg.reserved ≡ false)
          × ((r : Reservation) → p.reservation ≡ Some r → (r.csr.names ≡ [ cfg.allowed ]) × (r.tbs.names ≡ [ cfg.allowed ])) =
-        λ i p e. op-names i p e (io i p e) (allops-reached q12 q12-new q12-self cfg root inter leaf s0 es b i p e) in
+        λ i p e. op-names i p e (io i p e) (allops-reached q12 q12-new q12-self cfg root inter leaf ider s0 es b i p e) in
   (λ j x e. named-order cfg x (iN.0 j x e),
    λ k z e. (bytes_eqb-sound z.name cfg.allowed (grind only (iN.1 k z e)), grind only (iN.1 k z e)),
    ops-part,
@@ -384,7 +391,7 @@ H12 cfg root inter leaf s0 es b =
             × ((r : Reservation) → p.reservation ≡ Some r → (r.csr.names ≡ [ cfg.allowed ]) × (r.tbs.names ≡ [ cfg.allowed ]))
         go None r = absurd (grind only (of, r))
         go (Some x) r =
-          let iN = invn-run cfg s0 es (rw (bootstrap-is cfg root inter leaf s0 b) (λ j y f. absurd (grind only f), λ k z f. absurd (grind only f))) in
+          let iN = invn-run cfg s0 es (rw (bootstrap-is cfg root inter leaf ider s0 b) (λ j y f. absurd (grind only f), λ k z f. absurd (grind only f))) in
           let nx = named-order cfg x (iN.0 p.order.ix x r) in
           let pn : p.request.csr.names ≡ x.names = names_eqb-sound p.request.csr.names x.names (grind only (of, r)) in
           (pn ∙ nx.0, nx.1, λ rr er. let w = reservation-names cfg p rr q er in (w.0 ∙ pn ∙ nx.0, w.1 ∙ pn ∙ nx.0))
@@ -399,14 +406,14 @@ H12 cfg root inter leaf s0 es b =
             g None rr = absurd (grind only (h, q, rr))
             g (Some r) rr =
               let tt : t.tbs ≡ r.tbs = tbs_eqb-sound t.tbs r.tbs (grind only (h, q, rr)) in
-              let io = invo-run cfg s0 es (λ j y f. absurd (grind only (bootstrap-is cfg root inter leaf s0 b, f))) in
-              let w = op-names t.op.ix p q (io t.op.ix p q) (allops-reached q12 q12-new q12-self cfg root inter leaf s0 es b t.op.ix p q) in
+              let io = invo-run cfg s0 es (λ j y f. absurd (grind only (bootstrap-is cfg root inter leaf ider s0 b, f))) in
+              let w = op-names t.op.ix p q (io t.op.ix p q) (allops-reached q12 q12-new q12-self cfg root inter leaf ider s0 es b t.op.ix p q) in
               ap (λ x. x.names) tt ∙ (w.2 r rr).1
 
 -- H1 for every `OperationId`, created or not, through the twin's `counters` (§A.3's five counters
 -- and `acks`).
-pub H1-counters : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
-  → bootstrap cfg root inter leaf ≡ Some s0
+pub H1-counters : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
   → (o : OpId)
   → ((counters (run cfg s0 es) o).commits ≤ (counters (run cfg s0 es) o).signatures)
     × ((counters (run cfg s0 es) o).signatures ≤ (counters (run cfg s0 es) o).successes)
@@ -414,7 +421,7 @@ pub H1-counters : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es :
     × ((counters (run cfg s0 es) o).actions ≤ (counters (run cfg s0 es) o).emitted)
     × ((counters (run cfg s0 es) o).emitted ≤ 1)
     × ((counters (run cfg s0 es) o).acks ≤ (counters (run cfg s0 es) o).actions)
-H1-counters cfg root inter leaf s0 es b o = go (get_elem? (run cfg s0 es).ops o.ix) refl
+H1-counters cfg root inter leaf ider s0 es b o = go (get_elem? (run cfg s0 es).ops o.ix) refl
   where
     go : (y : Option Op) → get_elem? (run cfg s0 es).ops o.ix ≡ y
       → ((counters (run cfg s0 es) o).commits ≤ (counters (run cfg s0 es) o).signatures)
@@ -424,7 +431,7 @@ H1-counters cfg root inter leaf s0 es b o = go (get_elem? (run cfg s0 es).ops o.
         × ((counters (run cfg s0 es) o).emitted ≤ 1)
         × ((counters (run cfg s0 es) o).acks ≤ (counters (run cfg s0 es) o).actions)
     go None r =
-      let inv = inv1-reached cfg root inter leaf s0 es b in
+      let inv = inv1-reached cfg root inter leaf ider s0 es b in
       let cases : (o.ix < length (run cfg s0 es).ops) ⊎ (length (run cfg s0 es).ops ≤ o.ix) = omega in
       elim cases [
           inl lt ↦ absurd (grind only (r, (has_some (run cfg s0 es).ops o.ix lt).1))
@@ -432,5 +439,5 @@ H1-counters cfg root inter leaf s0 es b o = go (get_elem? (run cfg s0 es).ops o.
             let z = inv.1 o.ix ge in
             (grind only (r), grind only (r, z.2), grind only (r, z.0, z.2), grind only (r, z.0), grind only (r), grind only (r)) ]
     go (Some p) r =
-      let k = (inv1-reached cfg root inter leaf s0 es b).0 o.ix p r in
+      let k = (inv1-reached cfg root inter leaf ider s0 es b).0 o.ix p r in
       (grind only (r, k.4), grind only (r, k.5), grind only (r, k.2), grind only (r, k.0), grind only (r, k.1), grind only (r, k.3))

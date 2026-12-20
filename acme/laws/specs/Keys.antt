@@ -10,11 +10,12 @@ from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.Bool use eqb-eq-true_iff
 from native.List use get_elem?, get_elem?-eq-none, set, lengths
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other
+from Rattle.cat_acme_laws.specs.Prep use prepare-cases
 from Rattle.cat_acme_twin.specs.State use Account, Config, Csr, CsrError, State, bytes_eqb, key_in
 from Rattle.cat_acme_twin.specs.Op use SignerInput, op_step, signer_step, OpInput
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, account_keys,
-    account_of_key, bootstrap, bootstrap_state, challenge_result, dispatch, expire, known_keys,
+    account_of_key, bootstrap, bootstrap_state, challenge_result, dispatch, expire, prepare, known_keys,
     request, run, step
 
 -- ---- Lists
@@ -193,7 +194,7 @@ inv11-dispatch cfg s (SignerIn i) now inv = inv11-frame s (signer_step s i).0 gr
 
 pub inv11-all : (cfg : Config) (s : State) (es : List Event) → Inv11 s → Inv11 (run cfg s es)
 inv11-all cfg s [] inv = inv
-inv11-all cfg s (e ∷ es) inv = inv11-all cfg (step cfg s e.input e.now).0 es (inv11-dispatch cfg (expire e.now s) e.input e.now inv)
+inv11-all cfg s (e ∷ es) inv = inv11-all cfg (step cfg s e.input e.now).0 es (inv11-dispatch cfg (prepare e.now s e.input) e.input e.now (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q inv | inr q ↦ rw q inv ]))
 
 -- The issuer and leaf keys never change.
 pub keys-fixed : (cfg : Config) (s : State) (es : List Event)
@@ -205,8 +206,8 @@ keys-fixed cfg s (e ∷ es) =
   let lk : (step cfg s e.input e.now).0.leaf_keys ≡ s.leaf_keys = grind_qf in
   (r.0 ∙ ik, r.1 ∙ lk)
 
-pub inv11-bootstrap : (root inter leaf : List ℕ) → Inv11 (bootstrap_state root inter leaf)
-inv11-bootstrap root inter leaf =
+pub inv11-bootstrap : (root inter leaf ider : List ℕ) → Inv11 (bootstrap_state root inter leaf ider)
+inv11-bootstrap root inter leaf ider =
   (λ i a e. absurd (grind only e), λ i j a b e f g. absurd (grind only e), λ i k e. absurd (grind only e),
    λ i j a k e f. absurd (grind only e))
 

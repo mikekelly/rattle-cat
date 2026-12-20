@@ -8,9 +8,10 @@ from RattleGenerated.Prelude use
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.Bool use leb-eq-true_iff
 from native.List use get_elem?
-from Rattle.cat_acme_twin.specs.State use Authz, AuthzId, Config, Order, State
+from Rattle.cat_acme_twin.specs.State use Authz, AuthzId, Challenge, Config, Order, State
+from Rattle.cat_acme_twin.specs.Op use SignerInput, signer_step
 from Rattle.cat_acme_twin.specs.Acme use
-    Input, any_due, authz_due, dispatch, expire, expire_authz, expire_authzs, expire_order,
+    ChallengeResult, Input, OpIn, Request, SignerIn, any_due, expire_challenge, expire_challenges, authz_due, dispatch, expire, expire_authz, expire_authzs, expire_order,
     expire_orders, step
 
 pub authz-twice : (t1 t2 : ℕ) (z : Authz) → t1 ≤ t2 → expire_authz t2 (expire_authz t1 z) ≡ expire_authz t2 z
@@ -53,14 +54,43 @@ pub orders-twice : (t1 t2 : ℕ) (zs : List Authz) (os : List Order) → t1 ≤ 
 orders-twice t1 t2 zs [] h = refl
 orders-twice t1 t2 zs (o ∷ os) h = grind (order-twice t1 t2 zs o h, orders-twice t1 t2 zs os h)
 
+pub challenge-twice : (t1 t2 : ℕ) (zs : List Authz) (c : Challenge) → t1 ≤ t2
+  → expire_challenge t2 (expire_authzs t1 zs) (expire_challenge t1 zs c) ≡ expire_challenge t2 zs c
+challenge-twice t1 t2 zs c h = go (get_elem? zs c.authz.ix) refl
+  where
+    go : (y : Option Authz) → get_elem? zs c.authz.ix ≡ y
+      → expire_challenge t2 (expire_authzs t1 zs) (expire_challenge t1 zs c) ≡ expire_challenge t2 zs c
+    go None r = grind (r, authzs-at t1 zs c.authz.ix)
+    go (Some z) r = grind (r, h, authzs-at t1 zs c.authz.ix)
+
+pub challenges-twice : (t1 t2 : ℕ) (zs : List Authz) (cs : List Challenge) → t1 ≤ t2
+  → expire_challenges t2 (expire_authzs t1 zs) (expire_challenges t1 zs cs) ≡ expire_challenges t2 zs cs
+challenges-twice t1 t2 zs [] h = refl
+challenges-twice t1 t2 zs (c ∷ cs) h = grind (challenge-twice t1 t2 zs c h, challenges-twice t1 t2 zs cs h)
+
 -- Expiry is idempotent and monotone.
 pub expire-twice : (t1 t2 : ℕ) (s : State) → t1 ≤ t2 → expire t2 (expire t1 s) ≡ expire t2 s
-expire-twice t1 t2 s h = grind (orders-twice t1 t2 s.authzs s.orders h, authzs-twice t1 t2 s.authzs h)
+expire-twice t1 t2 s h =
+  grind (orders-twice t1 t2 s.authzs s.orders h, authzs-twice t1 t2 s.authzs h, challenges-twice t1 t2 s.authzs s.challenges h)
 
 pub expire-idem : (t : ℕ) (s : State) → expire t (expire t s) ≡ expire t s
 expire-idem t s = expire-twice t t s (omega)
 
--- RETRY: a step at t2 from the state expired at t1 ≤ t2 is the step at t2 from the state itself.
-pub RETRY : (cfg : Config) (s : State) (i : Input) (t1 t2 : ℕ) → t1 ≤ t2
+abbrev pub is_signer : Input → Bool
+is_signer (Request q c) = false
+is_signer (ChallengeResult c n v) = false
+is_signer (OpIn i) = false
+is_signer (SignerIn i) = true
+
+-- RETRY: an A input (every input but the signer's, which are not timed transitions) evaluated at
+-- t2 from the state expired at t1 ≤ t2 is the step at t2 from the state itself.
+pub RETRY : (cfg : Config) (s : State) (i : Input) (t1 t2 : ℕ) → is_signer i ≡ false → t1 ≤ t2
   → step cfg (expire t1 s) i t2 ≡ step cfg s i t2
-RETRY cfg s i t1 t2 h = ap (λ x. dispatch cfg x i t2) (expire-twice t1 t2 s h)
+RETRY cfg s (Request q c) t1 t2 a h = ap (λ x. dispatch cfg x (Request q c) t2) (expire-twice t1 t2 s h)
+RETRY cfg s (ChallengeResult c n v) t1 t2 a h = ap (λ x. dispatch cfg x (ChallengeResult c n v) t2) (expire-twice t1 t2 s h)
+RETRY cfg s (OpIn i) t1 t2 a h = ap (λ x. dispatch cfg x (OpIn i) t2) (expire-twice t1 t2 s h)
+RETRY cfg s (SignerIn i) t1 t2 a h = absurd (grind only a)
+
+-- The signer's inputs are not timed: their step does not depend on `now` and applies no expiry.
+pub signer-untimed : (cfg : Config) (s : State) (i : SignerInput) (now : ℕ) → step cfg s (SignerIn i) now ≡ signer_step s i
+signer-untimed cfg s i now = refl

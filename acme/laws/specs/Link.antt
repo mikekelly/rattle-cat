@@ -10,6 +10,7 @@ from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.Bool use eqb-eq-true_iff
 from native.List use get_elem?, get_elem?-eq-none, set, lengths
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_laws.specs.Prep use prepare-cases
 from Rattle.cat_acme_twin.specs.State use
     AccountId, Authz, AuthzId, CertId, Challenge, ChallengeId, Committed, Config, Csr, CsrError, Op, OpId, Order, OrderId, OrderInvalid, OrderPending,
     OrderProcessing, OrderReady, OrderStatus, OrderValid, SignRecord, State, Tbs, op_at, order_at,
@@ -20,7 +21,7 @@ from Rattle.cat_acme_twin.specs.Op use
     SignFailed, SignUncertain, FoundSignature, NotSigned
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, bootstrap,
-    bootstrap_state, challenge_result, dispatch, expire, expire_order, expire_orders, map_order, order_open,
+    bootstrap_state, challenge_result, dispatch, expire, prepare, expire_order, expire_orders, map_order, order_open,
     order_after_valid, order_after_invalid, challenge_applies, Valid, Invalid, chal_is_processing,
     authz_is_pending, accept_finalize, order_is_ready, finalize, finalize_csr, account_request,
     key_request, Operation, same_account, NewAccount, NewOrder, GetAccount, GetOrders, GetOrder,
@@ -371,9 +372,9 @@ invl-acct cfg s a NewAccount c now inv =
     (keeps-request cfg s (account_request cfg s a (NewAccount) c now).0 (grind (lengths)) (λ j h. grind (at_front))
        (λ j x h e. grind (last-any, none-any)))
     grind_qf grind_qf grind_qf inv
-invl-acct cfg s a (NewOrder ns) c now inv =
-  invl-keeps s (account_request cfg s a (NewOrder ns) c now).0
-    (keeps-request cfg s (account_request cfg s a (NewOrder ns) c now).0 (grind (lengths)) (λ j h. grind (at_front))
+invl-acct cfg s a (NewOrder ns tok) c now inv =
+  invl-keeps s (account_request cfg s a (NewOrder ns tok) c now).0
+    (keeps-request cfg s (account_request cfg s a (NewOrder ns tok) c now).0 (grind (lengths)) (λ j h. grind (at_front))
        (λ j x h e. grind (last-any, none-any)))
     grind_qf grind_qf grind_qf inv
 invl-acct cfg s a (GetAccount b) c now inv =
@@ -611,10 +612,10 @@ invl-dispatch cfg s (SignerIn i) now inv = invl-signer s i inv
 pub invl-all : (cfg : Config) (s : State) (es : List Event) → InvL s → InvL (run cfg s es)
 invl-all cfg s [] inv = inv
 invl-all cfg s (e ∷ es) inv =
-  invl-all cfg (step cfg s e.input e.now).0 es (invl-dispatch cfg (expire e.now s) e.input e.now (invl-expire e.now s inv))
+  invl-all cfg (step cfg s e.input e.now).0 es (invl-dispatch cfg (prepare e.now s e.input) e.input e.now (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q inv | inr q ↦ rw q (invl-expire e.now s inv) ]))
 
-pub invl-bootstrap : (root inter leaf : List ℕ) → InvL (bootstrap_state root inter leaf)
-invl-bootstrap root inter leaf = (λ i p e. absurd (grind only e), λ j x e. absurd (grind only e), λ j x e. absurd (grind only e))
+pub invl-bootstrap : (root inter leaf ider : List ℕ) → InvL (bootstrap_state root inter leaf ider)
+invl-bootstrap root inter leaf ider = (λ i p e. absurd (grind only e), λ j x e. absurd (grind only e), λ j x e. absurd (grind only e))
 
 -- A finalize reply `200 Order o` from the operation sub-machine names an order that is `valid` in
 -- the post-state (the commit is in the same transition).

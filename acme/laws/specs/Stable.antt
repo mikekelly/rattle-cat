@@ -17,7 +17,7 @@ from Rattle.cat_acme_twin.specs.State use
 from Rattle.cat_acme_twin.specs.Op use
     OpInput, PolicyLost, PolicyResult, Reconcile, SignCompleted, SignExecuted, SignNotExecuted, SignerInput,
     op_step, signer_step
-from Rattle.cat_acme_twin.specs.Acme use
+from Rattle.cat_acme_twin.specs.Acme use prepare,
     AcmeRequest, ChallengeResult, Input, OpIn, Request, SignerIn, Validity, challenge_result, dispatch,
     expire, request, step, map_order, challenge_applies, Valid, Invalid, chal_is_processing, authz_is_pending,
     order_after_valid, order_after_invalid, expire_orders, expire_order
@@ -242,3 +242,26 @@ dispatch-ops-len cfg s (Request q c) now = grind (lengths)
 dispatch-ops-len cfg s (ChallengeResult c n v) now = let fo : (challenge_result s c n v now).0.ops ≡ s.ops = grind_qf in grind only (fo)
 dispatch-ops-len cfg s (OpIn i) now = omega only (op-len cfg s i now)
 dispatch-ops-len cfg s (SignerIn i) now = let fo : (signer_step s i).0.ops ≡ s.ops = grind_qf in grind only (fo)
+
+-- ---- The prepared state (expired for A's inputs, untouched for the signer's)
+
+pub prepare-frame : (now : ℕ) (s : State) (i : Input)
+  → ((prepare now s i).ops ≡ s.ops) × ((prepare now s i).store ≡ s.store)
+    × ((prepare now s i).issued ≡ s.issued) × ((prepare now s i).records ≡ s.records)
+prepare-frame now s (Request q c) = (refl, refl, refl, refl)
+prepare-frame now s (ChallengeResult c n v) = (refl, refl, refl, refl)
+prepare-frame now s (OpIn i) = (refl, refl, refl, refl)
+prepare-frame now s (SignerIn i) = (refl, refl, refl, refl)
+
+pub prepare-len : (now : ℕ) (s : State) (i : Input) → length (prepare now s i).orders ≡ length s.orders
+prepare-len now s (Request q c) = expire-len now s.authzs s.orders
+prepare-len now s (ChallengeResult c n v) = expire-len now s.authzs s.orders
+prepare-len now s (OpIn i) = expire-len now s.authzs s.orders
+prepare-len now s (SignerIn i) = refl
+
+pub vkeep-prepare : (now : ℕ) (s : State) (i : Input) (j : ℕ) (x' x : Order) → get_elem? (prepare now s i).orders j ≡ Some x'
+  → get_elem? s.orders j ≡ Some x → vkeep x x' ≡ true
+vkeep-prepare now s (Request q c) j x' x e f = vkeep-expire now s j x' x e f
+vkeep-prepare now s (ChallengeResult c n v) j x' x e f = vkeep-expire now s j x' x e f
+vkeep-prepare now s (OpIn i) j x' x e f = vkeep-expire now s j x' x e f
+vkeep-prepare now s (SignerIn i) j x' x e f = grind only (e, f, vkeep-refl x)

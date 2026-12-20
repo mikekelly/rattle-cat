@@ -16,7 +16,7 @@ from Rattle.cat_acme_twin.specs.Op use
     OpInput, PolicyLost, PolicyResult, Reconcile, SignCompleted, SignExecuted, SignNotExecuted, op_step
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, bootstrap, bootstrap_state,
-    dispatch, expire, request, run, step
+    dispatch, expire, prepare, request, run, step
 from Rattle.cat_acme_laws.specs.Inv1 use bootstrap-is, chal-frame, input_op, op-len, op-other, req-old
 from Rattle.cat_acme_laws.specs.Deny use signer-ops
 from Rattle.cat_acme_laws.specs.Keys use last-any, none-any
@@ -41,7 +41,7 @@ allops-step Q nw sf cfg s (Request q c) now inv j p e =
       inl lt ↦ inv j p (sym (req-old cfg (expire now s) q c now j lt) ∙ e)
     | inr ge ↦ nw cfg (expire now s) q c now j p ge e ]
 allops-step Q nw sf cfg s (ChallengeResult c n v) now inv j p e = inv j p (rw (← (chal-frame (expire now s) c n v now).0) e)
-allops-step Q nw sf cfg s (SignerIn i) now inv j p e = inv j p (rw (← signer-ops (expire now s) i) e)
+allops-step Q nw sf cfg s (SignerIn i) now inv j p e = inv j p (rw (← signer-ops s i) e)
 allops-step Q nw sf cfg s (OpIn i) now inv j p' e' = go (eqb (input_op i).ix j) refl
   where
     go : (b : Bool) → eqb (input_op i).ix j ≡ b → Q cfg p' ≡ true
@@ -62,10 +62,10 @@ allops-run Q nw sf cfg s [] inv = inv
 allops-run Q nw sf cfg s (e ∷ es) inv = allops-run Q nw sf cfg (step cfg s e.input e.now).0 es (allops-step Q nw sf cfg s e.input e.now inv)
 
 pub allops-reached : (Q : Config → Op → Bool) → NewOk Q → SelfOk Q
-  → (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event) → bootstrap cfg root inter leaf ≡ Some s0
+  → (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event) → bootstrap cfg root inter leaf ider ≡ Some s0
   → AllOps Q cfg (run cfg s0 es)
-allops-reached Q nw sf cfg root inter leaf s0 es b =
-  allops-run Q nw sf cfg s0 es (λ j p e. absurd (grind only (bootstrap-is cfg root inter leaf s0 b, e)))
+allops-reached Q nw sf cfg root inter leaf ider s0 es b =
+  allops-run Q nw sf cfg s0 es (λ j p e. absurd (grind only (bootstrap-is cfg root inter leaf ider s0 b, e)))
 
 -- ---- H4's stage facts: an operation that the signer has executed (by the accepted
 -- `SignExecuted`) has acks = 1.

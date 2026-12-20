@@ -8,13 +8,14 @@ from RattleGenerated.Prelude use
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?, set, lengths
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, has_some
+from Rattle.cat_acme_laws.specs.Prep use prepare-cases
 from Rattle.cat_acme_twin.specs.State use
     Config, Csr, CsrError, Intermediate, IssuerId, Issued, NextSerial, Root, State, Token, issuer_eqb, Acme
 from Rattle.cat_acme_twin.specs.Op use
     Effect, EvaluatePolicy, OpInput, Sign, ValidateChallenge, op_step, signer_step, SignerInput
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, bootstrap, bootstrap_state,
-    challenge_result, dispatch, expire, request, run, step
+    challenge_result, dispatch, expire, prepare, request, run, step
 from Rattle.cat_acme_laws.specs.Keys use last-any, none-any
 from Rattle.cat_acme_laws.specs.Inv1 use bootstrap-is, input_op
 from Rattle.cat_acme_laws.specs.Sound use issuer_eqb-sound
@@ -115,19 +116,19 @@ invs-dispatch cfg s (SignerIn i) now inv =
 
 pub invs-all : (cfg : Config) (s : State) (es : List Event) → InvS s → InvS (run cfg s es)
 invs-all cfg s [] inv = inv
-invs-all cfg s (e ∷ es) inv = invs-all cfg (step cfg s e.input e.now).0 es (invs-dispatch cfg (expire e.now s) e.input e.now inv)
+invs-all cfg s (e ∷ es) inv = invs-all cfg (step cfg s e.input e.now).0 es (invs-dispatch cfg (prepare e.now s e.input) e.input e.now (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q inv | inr q ↦ rw q inv ]))
 
-pub invs-bootstrap : (root inter leaf : List ℕ) → InvS (bootstrap_state root inter leaf)
-invs-bootstrap root inter leaf = (pa, pb)
+pub invs-bootstrap : (root inter leaf ider : List ℕ) → InvS (bootstrap_state root inter leaf ider)
+invs-bootstrap root inter leaf ider = (pa, pb)
   where
-    pa : (i : ℕ) (e : Issued) → get_elem? (bootstrap_state root inter leaf).issued i ≡ Some e
-      → e.serial.value < next_of (bootstrap_state root inter leaf).next_serial e.issuer
+    pa : (i : ℕ) (e : Issued) → get_elem? (bootstrap_state root inter leaf ider).issued i ≡ Some e
+      → e.serial.value < next_of (bootstrap_state root inter leaf ider).next_serial e.issuer
     pa zero e q = grind only q
     pa (suc zero) e q = grind only q
     pa (suc (suc zero)) e q = grind only q
     pa (suc (suc (suc i))) e q = absurd (grind only q)
-    pb : (i j : ℕ) (e f : Issued) → get_elem? (bootstrap_state root inter leaf).issued i ≡ Some e
-      → get_elem? (bootstrap_state root inter leaf).issued j ≡ Some f → same_serial e f ≡ true → i ≡ j
+    pb : (i j : ℕ) (e f : Issued) → get_elem? (bootstrap_state root inter leaf ider).issued i ≡ Some e
+      → get_elem? (bootstrap_state root inter leaf ider).issued j ≡ Some f → same_serial e f ≡ true → i ≡ j
     pb zero zero e f qe qf s = refl
     pb zero (suc zero) e f qe qf s = absurd (grind only (qe, qf, s))
     pb zero (suc (suc zero)) e f qe qf s = absurd (grind only (qe, qf, s))
@@ -143,7 +144,7 @@ invs-bootstrap root inter leaf = (pa, pb)
 abbrev pub sign_of : List Effect → Option Token
 sign_of [] = None
 sign_of (Sign t ∷ es) = Some t
-sign_of (ValidateChallenge c n ∷ es) = sign_of es
+sign_of (ValidateChallenge c n tk k ∷ es) = sign_of es
 sign_of (EvaluatePolicy o ∷ es) = sign_of es
 
 -- Every `Sign` is the only effect of a step that appends exactly one fresh ACME serial, the

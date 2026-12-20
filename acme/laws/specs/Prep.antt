@@ -1,0 +1,12 @@
+-- The state a step starts from: expired at `now` for A's inputs, as it is for the signer's.
+
+from RattleGenerated.Prelude use ℕ, ◌≡◌, ◌⊎◌, inl, inr
+from std.Path use refl
+from Rattle.cat_acme_twin.specs.State use State
+from Rattle.cat_acme_twin.specs.Acme use ChallengeResult, Input, OpIn, Request, SignerIn, expire, prepare
+
+pub prepare-cases : (now : ℕ) (s : State) (i : Input) → (prepare now s i ≡ s) ⊎ (prepare now s i ≡ expire now s)
+prepare-cases now s (Request q c) = inr refl
+prepare-cases now s (ChallengeResult c n v) = inr refl
+prepare-cases now s (OpIn i) = inr refl
+prepare-cases now s (SignerIn i) = inl refl

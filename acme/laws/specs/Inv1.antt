@@ -19,7 +19,8 @@ from Rattle.cat_acme_twin.specs.Op use
     token_for, without
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, bootstrap,
-    bootstrap_state, challenge_result, dispatch, expire, request, run, step
+    bootstrap_state, challenge_result, dispatch, expire, prepare, request, run, step
+from Rattle.cat_acme_laws.specs.Prep use prepare-cases
 from Rattle.cat_acme_laws.specs.Counts use
     actions-append, drops, drops-append, entry-successes, invoked-actions, not_invoked-drops,
     successes-append, token_for-toks, toks, toks-without, toks-append
@@ -296,15 +297,16 @@ inv1-dispatch cfg s (OpIn i) now inv = inv1-op cfg s i now inv
 inv1-dispatch cfg s (SignerIn i) now inv = inv1-signer s i inv
 
 pub inv1-step : (cfg : Config) (s : State) (i : Input) (now : ℕ) → Inv1 s → Inv1 (step cfg s i now).0
-inv1-step cfg s i now inv = inv1-dispatch cfg (expire now s) i now (inv1-frame s (expire now s) refl refl refl refl inv)
+inv1-step cfg s i now inv = inv1-dispatch cfg (prepare now s i) i now
+  (elim (prepare-cases now s i) [ inl e ↦ rw e inv | inr e ↦ rw e (inv1-frame s (expire now s) refl refl refl refl inv) ])
 
 pub inv1-all : (cfg : Config) (s : State) (es : List Event) → Inv1 s → Inv1 (run cfg s es)
 inv1-all cfg s [] inv = inv
 inv1-all cfg s (e ∷ es) inv = inv1-all cfg (step cfg s e.input e.now).0 es (inv1-step cfg s e.input e.now inv)
 
-pub bootstrap-is : (cfg : Config) (root inter leaf : List ℕ) (s0 : State)
-  → bootstrap cfg root inter leaf ≡ Some s0 → s0 ≡ bootstrap_state root inter leaf
-bootstrap-is cfg root inter leaf s0 e = grind_qf only (e)
+pub bootstrap-is : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State)
+  → bootstrap cfg root inter leaf ider ≡ Some s0 → s0 ≡ bootstrap_state root inter leaf ider
+bootstrap-is cfg root inter leaf ider s0 e = grind_qf only (e)
 
-pub inv1-bootstrap : (root inter leaf : List ℕ) → Inv1 (bootstrap_state root inter leaf)
-inv1-bootstrap root inter leaf = (λ i p e. absurd (grind only e), λ j h. (refl, refl, refl, refl))
+pub inv1-bootstrap : (root inter leaf ider : List ℕ) → Inv1 (bootstrap_state root inter leaf ider)
+inv1-bootstrap root inter leaf ider = (λ i p e. absurd (grind only e), λ j h. (refl, refl, refl, refl))

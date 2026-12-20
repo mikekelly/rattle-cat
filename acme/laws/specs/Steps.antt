@@ -17,14 +17,14 @@ from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ByAccount, ChallengeResult, Finalize, Input, NewAccountKey, OpIn, Request, Operation,
     NewAccount, NewOrder, GetAccount, GetOrders, GetOrder, GetAuthz, GetChallenge, RespondChallenge,
     GetCert, OtherOperation, account_known, chal_is_processing, authz_pending_at,
-    SignerIn, Validity, expire, open_stage, order_is_ready, owner_of_authz, owner_of_cert,
+    SignerIn, Validity, expire, prepare, open_stage, order_is_ready, owner_of_authz, owner_of_cert,
     owner_of_challenge, same_account, step
 from Rattle.cat_acme_laws.specs.Inv1 use input_op
 
 -- H3: an input that is stale changes nothing (but expiry at its own time) and emits nothing.
 pub H3-stale-no-op : (cfg : Config) (s : State) (i : Input) (now : ℕ) (r : StaleReason)
   → (step cfg s i now).2 ≡ Stale r
-  → ((step cfg s i now).0 ≡ expire now s) × ((step cfg s i now).1 ≡ [])
+  → ((step cfg s i now).0 ≡ prepare now s i) × ((step cfg s i now).1 ≡ [])
 H3-stale-no-op cfg s i now r e = (grind_qf only (e), grind_qf only (e))
 
 abbrev pub is_stale : Outcome → Bool
@@ -74,7 +74,7 @@ H9-owner-only cfg s q c now a r x hp he hn = grind (at_end, at_front, at_set_sam
 -- The resource an operation acts on, if any.
 abbrev pub subject : Operation → Option Resource
 subject NewAccount = None
-subject (NewOrder ns) = None
+subject (NewOrder ns tok) = None
 subject (GetAccount b) = Some (AccountR b)
 subject (GetOrders b) = Some (OrderListR b)
 subject (GetOrder o) = Some (OrderR o)

@@ -9,6 +9,7 @@ from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.Bool use eqb-eq-true_iff
 from native.List use get_elem?, set, lengths
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_laws.specs.Prep use prepare-cases
 from Rattle.cat_acme_twin.specs.State use
     ApproveAll, ChallengeId, Config, Csr, CsrError, Decision, DenyAll, Op, OpId, Policy, State
 from Rattle.cat_acme_twin.specs.Op use
@@ -16,7 +17,7 @@ from Rattle.cat_acme_twin.specs.Op use
     SignNotExecuted, SignerInput, op_step, signer_step
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, bootstrap,
-    bootstrap_state, challenge_result, dispatch, expire, request, run, step
+    bootstrap_state, challenge_result, dispatch, expire, prepare, request, run, step
 from Rattle.cat_acme_laws.specs.Inv1 use
     bootstrap-is, chal-frame, input_op, op-len, op-other, req-new, req-old
 
@@ -72,4 +73,4 @@ inv8-dispatch cfg s (SignerIn i) now inv = rw (signer-ops s i) inv
 
 pub inv8-all : (cfg : Config) (s : State) (es : List Event) → Inv8 cfg s → Inv8 cfg (run cfg s es)
 inv8-all cfg s [] inv = inv
-inv8-all cfg s (e ∷ es) inv = inv8-all cfg (step cfg s e.input e.now).0 es (inv8-dispatch cfg (expire e.now s) e.input e.now inv)
+inv8-all cfg s (e ∷ es) inv = inv8-all cfg (step cfg s e.input e.now).0 es (inv8-dispatch cfg (prepare e.now s e.input) e.input e.now (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q inv | inr q ↦ rw q inv ]))

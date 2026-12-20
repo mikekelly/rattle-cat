@@ -10,6 +10,7 @@ from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.Bool use eqb-eq-true_iff
 from native.List use get_elem?, set, lengths
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_laws.specs.Prep use prepare-cases
 from Rattle.cat_acme_twin.specs.State use
     AccountId, Authz, AuthzId, Challenge, ChallengeId, Config, Csr, CsrError, Op, Order, OrderId, State, names_eqb, order_at
 from Rattle.cat_acme_twin.specs.Op use
@@ -17,7 +18,7 @@ from Rattle.cat_acme_twin.specs.Op use
     op_step, signer_step
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, all_authzs_valid,
-    authz_is_valid, authz_is_pending, bootstrap, bootstrap_state, challenge_result, dispatch, expire,
+    authz_is_valid, authz_is_pending, bootstrap, bootstrap_state, challenge_result, dispatch, expire, prepare,
     expire_authz, expire_authzs, request, run, same_account, step, chal_is_processing, challenge_applies,
     Valid, Invalid
 from Rattle.cat_acme_laws.specs.Keys use last-any, none-any
@@ -205,7 +206,7 @@ invo-dispatch cfg s (SignerIn i) now =
 pub invo-run : (cfg : Config) (s : State) (es : List Event) → InvO s → InvO (run cfg s es)
 invo-run cfg s [] inv = inv
 invo-run cfg s (e ∷ es) inv =
-  invo-run cfg (step cfg s e.input e.now).0 es (invo-dispatch cfg (expire e.now s) e.input e.now (invo-expire e.now s inv))
+  invo-run cfg (step cfg s e.input e.now).0 es (invo-dispatch cfg (prepare e.now s e.input) e.input e.now (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q inv | inr q ↦ rw q (invo-expire e.now s inv) ]))
 
 -- ---- Each operation's CSR key is the CSR key list's entry at its index
 
@@ -243,4 +244,4 @@ invk-dispatch cfg s (OpIn i) now inv =
 
 pub invk-run : (cfg : Config) (s : State) (es : List Event) → InvK s → InvK (run cfg s es)
 invk-run cfg s [] inv = inv
-invk-run cfg s (e ∷ es) inv = invk-run cfg (step cfg s e.input e.now).0 es (invk-dispatch cfg (expire e.now s) e.input e.now inv)
+invk-run cfg s (e ∷ es) inv = invk-run cfg (step cfg s e.input e.now).0 es (invk-dispatch cfg (prepare e.now s e.input) e.input e.now (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q inv | inr q ↦ rw q inv ]))

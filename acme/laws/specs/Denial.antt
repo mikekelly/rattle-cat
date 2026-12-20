@@ -9,6 +9,7 @@ from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.Bool use eqb-eq-true_iff
 from native.List use get_elem?, set, lengths
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_laws.specs.Prep use prepare-cases
 from Rattle.cat_acme_twin.specs.State use
     AccountId, Approve, Authz, AuthzId, Challenge, ChallengeId, Config, Csr, CsrError, Decision, Denied, Deny, Op, OpId, Order, OrderId, Problem,
     State, op_at, order_at, stage_is, unauthorized, badCSR, malformed, badPublicKey, serverInternal,
@@ -18,7 +19,7 @@ from Rattle.cat_acme_twin.specs.Op use
     op_step, signer_step
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, accept_finalize, bootstrap,
-    bootstrap_state, challenge_result, dispatch, expire, order_open, request, run, step, map_order,
+    bootstrap_state, challenge_result, dispatch, expire, prepare, order_open, request, run, step, map_order,
     challenge_applies, Valid, Invalid, chal_is_processing, authz_is_pending
 from Rattle.cat_acme_laws.specs.Inv1 use bootstrap-is, input_op, op-len, req-old
 from Rattle.cat_acme_laws.specs.Keys use last-any, none-any
@@ -233,9 +234,12 @@ pub invd-run : (cfg : Config) (s : State) (es : List Event) → InvL s → AllOp
 invd-run cfg s [] il a8 inv = inv
 invd-run cfg s (e ∷ es) il a8 inv =
   invd-run cfg (step cfg s e.input e.now).0 es
-    (invl-dispatch cfg (expire e.now s) e.input e.now (invl-expire e.now s il))
+    (invl-dispatch cfg (prepare e.now s e.input) e.input e.now (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q il | inr q ↦ rw q (invl-expire e.now s il) ]))
     (allops-step q8 q8-new q8-self cfg s e.input e.now a8)
-    (invd-dispatch cfg (expire e.now s) e.input e.now (invl-expire e.now s il) a8 (invd-expire e.now s inv))
+    (invd-dispatch cfg (prepare e.now s e.input) e.input e.now
+      (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q il | inr q ↦ rw q (invl-expire e.now s il) ])
+      (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q a8 | inr q ↦ rw q a8 ])
+      (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q inv | inr q ↦ rw q (invd-expire e.now s inv) ]))
 
 pub denied-sound : (s : State) (x : Order) → denied_ok s x ≡ true → x.error ≡ Some unauthorized
   → (o : OpId) × (x.op ≡ Some o) × (p : Op) × (get_elem? s.ops o.ix ≡ Some p) × (p.decision ≡ Some Deny)
