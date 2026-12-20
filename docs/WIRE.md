@@ -1,0 +1,194 @@
+# F's wire format (stage 3, F-M3)
+
+Owner: the A/F lead (worker S3). Written 20 December 2026 for F-R2 S1 ("freeze the wire contracts").
+It fixes the bytes that `cat_wire` (routes, rendering) and `cat_dispatch` (`finish`, the one
+finalization path) put on the wire, over E's HTTP/1.1 engines. Where it differs from PLAN.md §R or
+a frozen rattle-http document, the frozen text wins and the difference is listed under
+"Deviations and open items". Every example below is a line of `memrun`'s `show` (tests/memrun.py
+checks the shapes; `Date` is shown as `DATE`, the nonces are fixture values).
+
+BASE is the CA's origin, `https://cat.test:PORT` (memrun: `https://cat.test:41000`). The request
+authority (`Host`) is `cat.test:PORT`.
+
+## Routes
+
+A request target is origin-form; the dispatcher routes on its exact bytes (`cat_wire::route`).
+Indices are decimal without leading zeros, below 10^9 (`0` itself is allowed for an index).
+
+| Target | Methods | Endpoint |
+|---|---|---|
+| `/directory` | GET, HEAD (HEAD answers the GET representation; E writes the head only) | directory |
+| `/acme/new-nonce` | HEAD → 200, GET → 204 | newNonce |
+| `/acme/new-account` | POST (`jwk`) | R1 |
+| `/acme/new-order` | POST (`kid`) | R2 |
+| `/acme/acct/{a}` | POST-as-GET | R3 |
+| `/acme/acct/{a}/orders`, `…/orders?cursor=N` | POST-as-GET | R4 |
+| `/acme/order/{o}` | POST-as-GET | R5 |
+| `/acme/authz/{z}` | POST-as-GET | R6 |
+| `/acme/chall/{c}` | POST-as-GET (R7) or POST of any JSON object (R8) | challenge |
+| `/acme/order/{o}/finalize` | POST `{"csr":…}` | R10 |
+| `/acme/cert/{k}` | POST-as-GET | R9 |
+
+- The directory and newNonce refuse other methods with `405`, `Allow: GET, HEAD` and a
+  `malformed` problem (D-A2: no POST-as-GET there). Every ACME resource refuses GET and HEAD with
+  `405`, `Allow: POST` (ACME.md row 1).
+- **Query strings.** Only the orders list takes one, and only `cursor=N` with N decimal, no
+  leading zero and N > 0; any other query on that path, or a malformed N, is `400 malformed`
+  before `authenticate` (its nonce is not consumed). A query on any other path is `404`. N's
+  range (N < the visible orders' count) is checked only after A's R4 authorized the requester
+  (an out-of-range N is then `400 malformed`), so no other account's count is disclosed.
+- **The authenticated URL.** The URL that `authenticate` compares with the JWS `url` (ACME.md row
+  9) is BASE followed by the request target's exact bytes, query included.
+- An unknown path is `404 malformed` "no such resource", with a nonce.
+
+## Responses
+
+Every response leaves through `cat_dispatch::finish` (except the directory's), which writes the
+fields in this order; rendering (`cat_wire::render`) decides only the typed head (`Head`: status,
+media type, `Location`, `Link` up/next, `Allow`, `WWW-Authenticate`, `Cache-Control`), which has no
+member that can name `Replay-Nonce`:
+
+1. `Content-Type` (`application/json`, `application/problem+json`,
+   `application/pem-certificate-chain`; none on an empty representation)
+2. `Location` (newAccount, newOrder)
+3. `Link: <BASE/directory>;rel="index"` (every response)
+4. `Link: <AUTHZ>;rel="up"` (a challenge), `Link: <…?cursor=N>;rel="next"` (an orders page)
+5. `Allow` (405), `WWW-Authenticate: ACME` (401), `Cache-Control: no-store` (newNonce)
+6. `Replay-Nonce` — **exactly one, from one code path** (proved: `cat_dispatch::dispatch`
+   `one_nonce`, `one_nonce_lost`); never on the directory; a failed nonce draw drops the
+   response (`Dispatched::Dropped`), never a nonce-less reply
+7. `Content-Length` (not on 204), `Date` (the connection's IMF-fixdate), `Connection: close`
+
+These meet E's send predicates: one `Date`, `Connection: close` only, `Allow` on 405, an exact
+`Content-Length`, bodies ≤ 65,536 bytes (the largest is the certificate chain, about 19.6 kB).
+
+### Canonical examples
+
+```
+GET /directory
+200 OK | Content-Type: application/json | Link: <BASE/directory>;rel="index" | Content-Length: 158 | Date: DATE | Connection: close
+{"newNonce":"BASE/acme/new-nonce","newAccount":"BASE/acme/new-account","newOrder":"BASE/acme/new-order"}
+
+HEAD /acme/new-nonce
+200 OK | Link: <BASE/directory>;rel="index" | Cache-Control: no-store | Replay-Nonce: Og_I6k_SnXbOaSaHBpwQvw | Content-Length: 0 | Date: DATE | Connection: close
+
+GET /acme/new-nonce
+204 No Content | Link: <BASE/directory>;rel="index" | Cache-Control: no-store | Replay-Nonce: v-FojLuMSYUEOnMaTzVJHw | Date: DATE | Connection: close
+
+POST /acme/new-account (new key)            [a known key: 200 OK, same Location and body]
+201 Created | Content-Type: application/json | Location: BASE/acme/acct/0 | Link: <BASE/directory>;rel="index" | Replay-Nonce: … | Content-Length: 71 | …
+{"status":"valid","orders":"BASE/acme/acct/0/orders"}
+
+POST /acme/new-order
+201 Created | Content-Type: application/json | Location: BASE/acme/order/0 | Link: … | Replay-Nonce: … | …
+{"status":"pending","expires":"2025-12-20T17:00:15Z","identifiers":[{"type":"dns","value":"example.test"}],"authorizations":["BASE/acme/authz/0"],"finalize":"BASE/acme/order/0/finalize"}
+
+POST /acme/authz/0 (POST-as-GET)
+{"identifier":{"type":"dns","value":"example.test"},"status":"pending","expires":"2025-12-20T17:00:15Z","challenges":[{"type":"http-01","url":"BASE/acme/chall/0","status":"pending","token":"HA2w0448Dcqs8hpAl2e3ScTS6TW18Eh-wV4BT-xLcBw"}]}
+
+POST /acme/chall/0 ({})                      [validated within the dispatch: AlwaysValid]
+200 OK | Content-Type: application/json | Link: <BASE/directory>;rel="index" | Link: <BASE/acme/authz/0>;rel="up" | Replay-Nonce: … | …
+{"type":"http-01","url":"BASE/acme/chall/0","status":"valid","token":"HA2w0448Dcqs8hpAl2e3ScTS6TW18Eh-wV4BT-xLcBw","validated":"2025-12-20T16:00:17Z"}
+
+POST /acme/order/0/finalize                  [policy, signing and commit within the dispatch]
+200 OK | …
+{"status":"valid","expires":"2025-12-20T17:00:15Z","identifiers":[{"type":"dns","value":"example.test"}],"authorizations":["BASE/acme/authz/0"],"finalize":"BASE/acme/order/0/finalize","certificate":"BASE/acme/cert/0"}
+
+POST /acme/acct/0/orders (POST-as-GET)
+{"orders":["BASE/acme/order/0"]}
+
+POST /acme/cert/0 (POST-as-GET)
+200 OK | Content-Type: application/pem-certificate-chain | … | Content-Length: 19596 | …
+-----BEGIN CERTIFICATE-----\n(leaf)…-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\n(intermediate)…-----END CERTIFICATE-----\n
+```
+
+The order object has `certificate` only when `valid`, and `error` only when `invalid` with a
+stored error (denial: `unauthorized` "issuance policy denied"; lost policy, signing or
+preparation failure: `serverInternal` "internal error"; expiry stores none). The challenge has
+`validated` only when `valid`, and `error` exactly when stored (`unauthorized` "challenge
+validation failed"). Timestamps are RFC 3339 UTC, seconds, `Z`.
+
+### Problems
+
+`{"type":"urn:ietf:params:acme:error:NAME","detail":D}`, `application/problem+json`, with the fixed
+details of PLAN.md §R:
+
+| Source | Status, NAME, detail |
+|---|---|
+| row 1 (method) | 405 `malformed` "method not allowed", `Allow` |
+| row 2 | 415 `malformed` "expected application/jose+json" |
+| row 3 | 413 `malformed` "request too large" |
+| rows 4, 5 (malformed nonce), 8, 12, a malformed orders query, A's R1/R2/R11 | 400 `malformed` "malformed request" |
+| row 5 | 400 `badNonce` "bad or missing nonce" |
+| row 6 | 400 `badSignatureAlgorithm` "only ML-DSA-65 is supported", plus `"algorithms":["ML-DSA-65"]` |
+| row 7 | 400 `badPublicKey` "invalid account key" |
+| rows 9, 11 | 401 `unauthorized` "signature does not verify", `WWW-Authenticate: ACME` (see deviations) |
+| row 10 | 400 `accountDoesNotExist` "no such account" |
+| unknown resource (A) or path (F) | 404 `malformed` "no such resource" |
+| ownership (H9) | 403 `unauthorized` "the account does not own this resource" |
+| denial (P2) | 403 `unauthorized` "issuance policy denied" |
+| finalize too early or late | 403 `orderNotReady` "the order is not ready" |
+| CSR | 400 `badCSR` "CSR refused: " + `malformed`, `unsupported_profile`, `name_mismatch`, `key_prohibited`, `bad_signature`, `der_mismatch` |
+| reserved or disallowed name | 400 `rejectedIdentifier` "this server issues only for example.test" |
+| new-account key in another role | 400 `badPublicKey` "this key is in use for another purpose" |
+| internal (capacity, lost policy, signing, preparation, overflow, CSR log full, the log) | 500 `serverInternal` "internal error" |
+
+## Requests (what the client sends)
+
+- Fields: `Host: cat.test:PORT`, `User-Agent: cat-memrun/1` (RFC 8555 §6.1; `enroll` will send
+  its own product token), `Content-Type: application/jose+json` (POST), `Content-Length`,
+  `Connection: close`; one request per connection.
+- **Nonces.** 16 bytes from the nonce source (`OsNonces` live, `FixtureNonces` in fixtures),
+  `Replay-Nonce` carries them as base64url without padding, 22 characters (canonical: the
+  trailing bits are zero). The client always uses the nonce of the latest response; a missing
+  one is fetched with `HEAD /acme/new-nonce`.
+- **JWS.** C's flattened JSON serialization (F-M5). Until C lands, stage 3 uses the test-only
+  `cat_jose_fixture` envelope (not JSON; never linked into `ca` or `enroll`), whose header carries
+  the nonce's 16 raw bytes; the I1 log entries are genuine.
+- **Payloads** (ACME.md row 12; PLAN.md §R). POST-as-GET: the empty payload. newAccount: `{}` or
+  `{"termsOfServiceAgreed":true|false}`. newOrder: exactly
+  `{"identifiers":[{"type":"dns","value":NAME}]}`. Challenge response: any JSON object (`{}`).
+  finalize: exactly `{"csr":B64URL(DER)}`. Stage 3 uses the fixture's decoders (`o`+NAME,
+  `f`+DER, `{`…); the F-local JSON reader is listed below.
+- **Challenge token.** 32 bytes (two nonce-source draws), base64url, 43 characters. The **key
+  authorization** (`token "." b64url(SHA-256(JWK thumbprint input))`) needs C's thumbprint and
+  SHA-256: the simulated validation policy (`Validation::AlwaysValid`/`AlwaysInvalid`, D-A1)
+  ignores it in phase 1; computing it is F-M5's.
+
+## Pagination (CR-2)
+
+The account's orders that are not `invalid`, in creation order, 16 per page. Tested
+(tests/memrun.py `pages_16`, `pages_17`, `pages_256`): 16 owned orders → one page, no `next`;
+17 → 16 URLs and `Link: <BASE/acme/acct/0/orders?cursor=16>;rel="next"`, then 1 URL and no
+`next`; 256 → 16 pages, the last at `cursor=240`, and a 257th order is `500 serverInternal`
+(`max_orders`); `?cursor=0`, `?cursor=016`, `?cursor=x`, `?cursor=17` with 17 orders and
+`?cursor=256` with 256 are `400 malformed`; another account's page is `403` whatever its cursor.
+
+## Injection points (`--inject POINT`)
+
+Each fires once, on the operation named, and is then disarmed. Expected counters
+(emitted/actions/successes/signatures/commits/acks of the finalize's operation) are ACME.md's;
+tests/memrun.py checks each, with the transition count.
+
+| Point | Operation | Fault | Reply | Counters |
+|---|---|---|---|---|
+| `before_authenticate` | finalize | dropped after HTTP parse, no response | none (I/O error); the same nonce then succeeds | 0, no transition |
+| `after_nonce_invalidate` | finalize | rows 4–5 only (nonce consumed), dropped | none; the old nonce then `badNonce` with a fresh one; that succeeds | 0, no transition |
+| `before_reservation` | finalize | `PolicyLost` | 500 | 0/0/0/0/0, no serial |
+| `after_reservation` | finalize | `SignerDrop`, `SignNotExecuted` | 500 | 1/0/0/0/0, serial burned (A and B) |
+| `after_signing` | finalize | signed, `SignExecuted`, `SignCompleted(Uncertain)` | 500, order `processing` | 1/1/1/0/0, acks 1 |
+| `response_delivery` | finalize | reply produced after commit, not written | none; recovery by HEAD newNonce, order, cert | 1/1/1/1/1 |
+| `challenge_validation` | challenge ack | `ChallengeResult(Invalid)` | 200, challenge `invalid` | authz and order `invalid` |
+
+## Deviations and open items
+
+- **Rows 9 and 11 share one detail.** `cat_auth::Refusal` maps C's `WrongUrl` and `BadSignature`
+  to one `Unauthorized`, so the URL mismatch reads "signature does not verify" instead of PLAN
+  §R's "URL mismatch". Distinguishing them needs a variant in `cat_auth` (S2's crate).
+- **PEM.** The chain is written by an **interim** F-local encoder (`cat_wire::text::pem_certificate`,
+  RFC 7468 strict: 64-character lines, LF); C's strict PEM replaces it at F-M5.
+- **JSON payloads.** The F-local JSON reader of the exact payload shapes is not yet an instance
+  of `cat_auth::Payloads`; stage 3 decodes the fixture's payloads. To be replaced by C's bounded
+  JSON at F-M5 in any case.
+- **Key authorization**: above (F-M5).
+- **Status codes and reasons** are RFC 9110's; `413` is "Content Too Large".

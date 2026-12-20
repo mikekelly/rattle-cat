@@ -140,6 +140,39 @@ SCENARIOS = {
     ]),
 }
 
+# Pagination of the orders list (PLAN.md §R, CR-2): 16 owned orders are one page; 17 are two, the
+# first with `Link: <…?cursor=16>;rel="next"`; 256 are 16 pages, the last at cursor=240. Malformed
+# and out-of-range cursors are 400 malformed, checked after the owner is authorized.
+def orders(n):
+    return [("new-order example.test", f"201 nonce=yes location={BASE}/acme/order/{i} status=pending") for i in range(n)]
+
+
+START = [("nonce", "200 nonce=yes"), ("new-account", f"201 nonce=yes location={BASE}/acme/acct/0")]
+SCENARIOS["pages_16"] = ("approve valid none", START + orders(16) + [
+    ("orders 0", "200 nonce=yes count=16 next=no"),
+    ("orders 0 16", "400 malformed nonce=yes detail=malformed request"),
+])
+SCENARIOS["pages_17"] = ("approve valid none", START + orders(17) + [
+    ("orders 0", "200 nonce=yes count=16 next=yes"),
+    ("show", f"200 OK | Content-Type: application/json | Link: <{BASE}/directory>;rel=\"index\" | Link: <{BASE}/acme/acct/0/orders?cursor=16>;rel=\"next\" | Replay-Nonce: *"),
+    ("orders 0 16", "200 nonce=yes count=1 next=no"),
+    ("orders 0 17", "400 malformed nonce=yes detail=malformed request"),
+    ("orders 0 016", "400 malformed nonce=yes detail=malformed request"),
+    ("orders 0 0", "400 malformed nonce=yes detail=malformed request"),
+    ("orders 0 x", "400 malformed nonce=yes detail=malformed request"),
+    ("as 1", "as 1"),
+    ("new-account", f"201 nonce=yes location={BASE}/acme/acct/1"),
+    ("orders 0 16", "403 unauthorized nonce=yes detail=the account does not own this resource"),
+    ("orders 0 99", "403 unauthorized nonce=yes detail=the account does not own this resource"),
+])
+SCENARIOS["pages_256"] = ("approve valid none", START + orders(256) + [
+    ("orders 0", "200 nonce=yes count=16 next=yes"),
+    ("orders 0 224", "200 nonce=yes count=16 next=yes"),
+    ("orders 0 240", "200 nonce=yes count=16 next=no"),
+    ("orders 0 256", "400 malformed nonce=yes detail=malformed request"),
+    ("new-order example.test", "500 serverInternal nonce=yes detail=internal error"),
+])
+
 
 def run(binary, config, script):
     lines = [f"config {config} {T0}"] + [cmd for cmd, _ in script]
@@ -154,7 +187,7 @@ def main():
     for name, (config, script) in SCENARIOS.items():
         code, out = run(binary, config, script)
         if code != 0 or len(out) != len(script) + 1 or not out[0].startswith("ok "):
-            print(f"FAIL {name}: exit {code}, output {out}")
+            print(f"FAIL {name}: exit {code}, {len(out)} lines for {len(script)} commands, last {out[-3:]}")
             sys.exit(1)
         bound = {}
         for (cmd, want), got in zip(script, out[1:]):

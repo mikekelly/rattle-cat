@@ -24,6 +24,8 @@
 //! - `validate run|other`: the last downloaded chain through B's `validate_server` for
 //!   `example.test`, under this run's root or another bootstrap's: `valid` or `refused KIND`.
 //! - `der K`: `der K FINGERPRINT` of the CA's committed DER (SHAKE-256, 32 bytes, hex).
+//! - `show`: the last delivered response on one line (`STATUS REASON | NAME: VALUE | … | BODY`,
+//!   the body's newlines as `\\n`, the `Date` value as `DATE`), for docs/WIRE.md's examples.
 
 use cat_dispatch::{Ca, Clock, Dispatched, Inject, Validation};
 use cat_jose_api::{Jose, SignKey};
@@ -70,6 +72,7 @@ struct World {
     pe: FixtureEntropy,
     nonce: Option<Vec<u8>>,
     last: Option<Request>,
+    shown: Vec<u8>,
     chain: Vec<Vec<u8>>,
     root_der: Vec<u8>,
     other_root: Vec<u8>,
@@ -265,6 +268,34 @@ fn fingerprint(out: &mut Vec<u8>, der: &[u8]) {
     hex(out, &h);
 }
 
+/// The last delivered response, on one line: `STATUS REASON | NAME: VALUE | … | BODY`, with
+/// newlines in the body as `\n` and the Date field's value as `DATE`.
+fn show(r: &Response) -> Vec<u8> {
+    let mut out = Vec::new();
+    cat_wire::text::push_decimal(&mut out, r.status as u64);
+    out.push(b' ');
+    out.extend_from_slice(r.reason.as_slice());
+    for f in r.fields.as_slice() {
+        out.extend_from_slice(b" | ");
+        out.extend_from_slice(f.name.as_slice());
+        out.extend_from_slice(b": ");
+        if f.name.eq_ignore_ascii_case(b"date") {
+            out.extend_from_slice(b"DATE");
+        } else {
+            out.extend_from_slice(f.value.as_slice());
+        }
+    }
+    out.extend_from_slice(b" | ");
+    for &c in r.body.as_slice() {
+        if c == b'\n' {
+            out.extend_from_slice(b"\\n");
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn status_word(out: &mut Vec<u8>, n: u16) {
     cat_wire::text::push_decimal(out, n as u64);
 }
@@ -290,6 +321,8 @@ impl World {
             _ => SignKey::Jwk,
         };
         let rnd = self.pe.draw()?;
+        // A fresh client log per JWS (the client's own I1 log; never full).
+        self.plog = sig::new_log(&mut self.ids);
         let body = match self.jose.sign_jws(&mut self.plog, &p.account, nonce.as_slice(), url.as_slice(), &key, payload, rnd) {
             Ok(b) => b,
             Err(_) => return None,
@@ -377,6 +410,7 @@ impl World {
                 None
             }
             Ok(r) => {
+                self.shown = show(&r);
                 status_word(out, r.status);
                 if let Some(t) = json_str(r.body.as_slice(), b"type") {
                     if let Some(name) = t.strip_prefix(b"urn:ietf:params:acme:error:") {
@@ -434,6 +468,10 @@ impl World {
             let m = if cmd == b"nonce" { Method::Head } else { Method::Get };
             let req = self.get_request(m, b"/acme/new-nonce");
             let _ = self.send(req, out);
+            return true;
+        }
+        if cmd == b"show" {
+            out.extend_from_slice(self.shown.as_slice());
             return true;
         }
         if cmd == b"replay" {
@@ -525,6 +563,7 @@ impl World {
             let der = if cmd == b"finalize" {
                 let name = match arg(2) { Some(n) => n, None => return false };
                 let rnd = match self.pe.draw() { Some(r) => r, None => return false };
+                self.plog = sig::new_log(&mut self.ids);
                 match pki_api::build_csr(&mut self.plog, &self.parties[self.current].tls, name, rnd) {
                     Ok(d) => d,
                     Err(_) => return false,
@@ -698,6 +737,7 @@ fn start(words: &[&[u8]], out: &mut Vec<u8>) -> Option<World> {
         pe,
         nonce: None,
         last: None,
+        shown: Vec::new(),
         chain: Vec::new(),
         root_der: boot.root_der,
         other_root: other_boot.root_der,
