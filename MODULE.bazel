@@ -36,6 +36,35 @@ local_path_override(
     path = "../rattle-http1",
 )
 
+# D2's TLS engines (F-M6, the HTTPS adapter `cat_https`): rattle-tls at acb9b6e (CR-6, handed to
+# F), its own transitive pins restated below (rattle-tls MODULE.bazel at acb9b6e).
+bazel_dep(name = "rattle_tls")
+local_path_override(
+    module_name = "rattle_tls",
+    path = "../rattle-tls",
+)
+
+bazel_dep(name = "rattle_x25519mlkem768")
+git_override(
+    module_name = "rattle_x25519mlkem768",
+    commit = "0d2f618c121f35fc06f8be172bfea60168e63bb7",
+    remote = "https://github.com/mikekelly/rattle-x25519mlkem768.git",
+)
+
+bazel_dep(name = "rattle_mlkem")
+git_override(
+    module_name = "rattle_mlkem",
+    commit = "da3d2c75fd55c10c835331e4d2ad5212e61929d0",
+    remote = "https://github.com/mikekelly/rattle-mlkem.git",
+)
+
+bazel_dep(name = "rattle_x25519")
+git_override(
+    module_name = "rattle_x25519",
+    commit = "49998022bca3ce25831544485374f5f0ecf722de",
+    remote = "https://github.com/mikekelly/rattle-x25519.git",
+)
+
 # The pin set, restated for the whole graph: rattle-mldsa pins an older rattle-sha3 (4a6ba8d) and
 # builds with this one, as rattle-http/shared and rattle-pki do.
 bazel_dep(name = "rattle_mldsa")
