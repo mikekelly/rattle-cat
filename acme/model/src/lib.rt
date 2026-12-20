@@ -8,16 +8,16 @@
 //! - `acme::transition` refines the twin's `step` on every timed A input (`Request`,
 //!   `ChallengeResult`, `OpIn`) whose values a `u64`/`usize` represents; the twin's overflow rows
 //!   are part of `step`, so there is no further condition. `op::op_transition` is `op_step`.
-//! - The twin's fourth input, `SignerIn`, is refined separately by the stand-in signer
-//!   (`standin::signer_run`, `standin::signer_drop`: `step` on `SignerIn (SignerRun t r)` and
-//!   `SignerIn (SignerDrop t)` with t the model of the authorization they consume), and
-//!   `standin::signer_disabled` gives `step` on a signer input for an op with no outstanding
-//!   token.
+//! - The twin's fourth input, `SignerIn`, is refined separately by the signer's state update
+//!   (`signer::record_signer_run`, `signer::record_signer_drop`: `step` on `SignerIn (SignerRun t
+//!   r)` and `SignerIn (SignerDrop t)` with t the model of the authorization they consume), which
+//!   F's production signer calls and the test stand-in (`standin`, for A's driver) wraps;
+//!   `signer::signer_disabled` gives `step` on a signer input for an op with no outstanding token.
 //!
 //! The `State`'s fields are private: outside this crate a state changes only through these
 //! functions. `SignAuthorization` is linear (no `Drop`, no `Clone`, private fields): only
-//! `op_transition` (row P1) makes one, inside its `Sign` effect, and only the stand-in signer
-//! takes it apart, by move; the twin's signer inputs carry the whole token, so an authorization
+//! `op_transition` (row P1) makes one, inside its `Sign` effect, and only the signer's state update
+//! (`signer`) takes it apart, by move; the twin's signer inputs carry the whole token, so an authorization
 //! is accepted only by a state that has exactly that token (operation and TBS) outstanding.
 
 #![targets("x86_64-linux")]
@@ -27,6 +27,7 @@ use core::marker::Model;
 pub mod op;
 pub mod fixture;
 pub mod view;
+pub mod signer;
 pub mod standin;
 pub mod acme;
 
@@ -553,8 +554,8 @@ impl Model for Token {
 }
 
 /// `Sign(SignAuthorization)`'s token: linear (no `Drop`, no `Clone`), with private fields, so
-/// only this crate makes one (`op::op_transition`, row P1) and only the stand-in signer
-/// (`standin::signer_run`, `standin::signer_drop`) takes one apart, by move. Its model is the
+/// only this crate makes one (`op::op_transition`, row P1) and only the signer's state update
+/// (`signer::record_signer_run`, `signer::record_signer_drop`) takes one apart, by move. Its model is the
 /// twin's `Token`, the same value that P1 appends to the state's `tokens`, and the twin's signer
 /// inputs carry it whole.
 pub struct SignAuthorization {
@@ -582,6 +583,14 @@ impl SignAuthorization {
         ensures { result ≡ self.now.tbs.serial.value }
     {
         self.tbs.serial.value
+    }
+
+    /// The abstract TBS it authorizes (read only: the signer checks its preparation against it).
+    #[total]
+    pub fn tbs(&self) -> &Tbs
+        ensures { result.now ≡ self.now.tbs }
+    {
+        &self.tbs
     }
 }
 

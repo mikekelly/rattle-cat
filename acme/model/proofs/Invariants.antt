@@ -4,7 +4,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.cat_acme.crate.given use
     op-copy-given, op-copy_names-given, op-bytes_eq-given, op-names_eq-given, op-invoked-given,
     op-not_invoked-given, op-failed_record-given, op-ok_record-given,
-    standin-has_token-given, standin-drop_token-given, standin-signer_disabled-given, view-actions-given, view-successes-given, acme-copy_ids-given,
+    signer-has_token-given, signer-drop_token-given, signer-signer_disabled-given, view-actions-given, view-successes-given, acme-copy_ids-given,
     acme-any_due-given, acme-expire_orders-given, acme-expire_authzs-given,
     acme-expire_challenges-given, acme-account_of_key-given, acme-key_in-given,
     acme-account_key_in-given, acme-all_authzs_valid-given, acme-all_valid-given,
@@ -67,19 +67,19 @@ op-ok_record = record {
   loop-r = λ now. ok_record now.o now.t.now now.records.now ≡ ok_record now.o now.t.now now.r-iterator;
 }
 
-abbrev pub standin-has_token {𝓁} : standin-has_token-given {𝓁, _}
-standin-has_token = record {
+abbrev pub signer-has_token {𝓁} : signer-has_token-given {𝓁, _}
+signer-has_token = record {
   loop-u = λ now. has_token now.t.now now.tokens.now ≡ has_token now.t.now now.u-iterator;
 }
 
 -- What is kept so far, then what is kept of the rest, is what is kept of the whole.
-abbrev pub standin-drop_token {𝓁} : standin-drop_token-given {𝓁, _}
-standin-drop_token = record {
+abbrev pub signer-drop_token {𝓁} : signer-drop_token-given {𝓁, _}
+signer-drop_token = record {
   loop-u = λ now. now.out ++ drop_token now.t.now now.u-iterator ≡ drop_token now.t.now now.tokens.now;
 }
 
-abbrev pub standin-signer_disabled {𝓁} : standin-signer_disabled-given {𝓁, _}
-standin-signer_disabled = record {
+abbrev pub signer-signer_disabled {𝓁} : signer-signer_disabled-given {𝓁, _}
+signer-signer_disabled = record {
   loop-u = λ now. no_token_of now.o now.s.now.tokens ≡ no_token_of now.o now.u-iterator;
 }
 

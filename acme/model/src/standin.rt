@@ -1,63 +1,13 @@
-//! The stand-in signer: a test fixture for A's driver, never linked into `ca`. F's production
-//! signer is a different crate with the same obligation (INTERFACES.md I4, "The signer"): consume
-//! the `SignAuthorization` by move, and change the signer's history and records exactly as the
-//! twin's `signer_step` does. These functions are that obligation met for the fixture, and each
-//! is proved equal to the twin's `step` on the matching `SignerIn` input.
-//!
-//! The twin's signer inputs carry the whole token (operation and TBS; Op.antt rev 3): an
-//! authorization is accepted only by a state with exactly that token outstanding, so one moved in
-//! from another state, with a different TBS for the same operation, is stale (`NoToken`).
+//! The stand-in signer: a test fixture for A's driver (`acmecli`), never linked into `ca`. It
+//! takes the signer's result as an input instead of signing, and records it through the
+//! production API (`signer::record_signer_run`, `signer::record_signer_drop`), with the same
+//! contracts: the twin's `signer_step` and `step` on the matching `SignerIn` input. F's
+//! production signer (`cat_signer`) calls the production API itself after its one signing call.
 
-use crate::op::{copy_tbs, tbs_eq};
-use crate::{HistEntry, OpId, Outcome, SignAuthorization, SignRecord, SignerResult, StaleReason, State, Token};
+use crate::signer;
+use crate::{OpId, Outcome, SignAuthorization, SignerResult, State};
 
-/// Exactly this token: same operation and same TBS (Op.antt `token_is`).
-#[total]
-fn token_is(t: &Token, u: &Token) -> bool
-    ensures { result ≡ specs.op.token_is t.now u.now }
-{
-    u.op.ix == t.op.ix && tbs_eq(&u.tbs, &t.tbs)
-}
-
-#[total]
-fn has_token(t: &Token, tokens: &[Token]) -> bool
-    ensures { result ≡ specs.op.has_token t.now tokens.now }
-{
-    for u in tokens {
-        if token_is(t, u) {
-            return true;
-        }
-    }
-    false
-}
-
-#[total]
-fn drop_token(t: &Token, tokens: &[Token]) -> Vec<Token>
-    ensures { result ≡ specs.op.drop_token t.now tokens.now }
-{
-    let mut out = Vec::new();
-    for u in tokens {
-        if !token_is(t, u) {
-            out.push(Token { op: u.op, tbs: copy_tbs(&u.tbs) });
-        }
-    }
-    out
-}
-
-#[total]
-fn run_record(o: OpId, t: Token, r: SignerResult) -> SignRecord
-    ensures { result ≡ specs.op.run_record o t r }
-{
-    let Token { op: _, tbs } = t;
-    match r {
-        SignerResult::Produced(sig) => SignRecord { op: o, tbs, sig, ok: true },
-        SignerResult::SignerError => SignRecord { op: o, tbs, sig: Vec::new(), ok: false },
-    }
-}
-
-/// The signer runs the authorization it is handed, by move: exactly the twin's `signer_step s
-/// (SignerRun auth r)`, which is the twin's `step` on that `SignerIn` input at any time (signer
-/// inputs are not timed). The authorization is used up here, accepted or not.
+/// `signer::record_signer_run`: exactly the twin's `signer_step s (SignerRun auth r)`.
 #[total]
 pub fn signer_run(s: &mut State, auth: SignAuthorization, r: SignerResult) -> Outcome
     ensures { specs.op.signer_step s.old (specs.op.SignerRun auth r) ≡ (s.new, [], result) }
@@ -66,20 +16,10 @@ pub fn signer_run(s: &mut State, auth: SignAuthorization, r: SignerResult) -> Ou
         → specs.acme.step cfg s.old (specs.acme.SignerIn (specs.op.SignerRun auth r)) now ≡ (s.new, [], result)
     }
 {
-    let SignAuthorization { op, tbs } = auth;
-    let t = Token { op, tbs };
-    if !has_token(&t, &s.tokens) {
-        return Outcome::Stale(StaleReason::NoToken);
-    }
-    let kept = drop_token(&t, &s.tokens);
-    s.tokens = kept;
-    s.history.push(HistEntry::Invoked(op));
-    s.records.push(run_record(op, t, r));
-    Outcome::Applied
+    signer::record_signer_run(s, auth, r)
 }
 
-/// The signer drops the authorization it is handed unexecuted, by move: exactly the twin's
-/// `signer_step s (SignerDrop auth)`, and `step` on that `SignerIn` input.
+/// `signer::record_signer_drop`: exactly the twin's `signer_step s (SignerDrop auth)`.
 #[total]
 pub fn signer_drop(s: &mut State, auth: SignAuthorization) -> Outcome
     ensures { specs.op.signer_step s.old (specs.op.SignerDrop auth) ≡ (s.new, [], result) }
@@ -88,20 +28,12 @@ pub fn signer_drop(s: &mut State, auth: SignAuthorization) -> Outcome
         → specs.acme.step cfg s.old (specs.acme.SignerIn (specs.op.SignerDrop auth)) now ≡ (s.new, [], result)
     }
 {
-    let SignAuthorization { op, tbs } = auth;
-    let t = Token { op, tbs };
-    if !has_token(&t, &s.tokens) {
-        return Outcome::Stale(StaleReason::NoToken);
-    }
-    let kept = drop_token(&t, &s.tokens);
-    s.tokens = kept;
-    s.history.push(HistEntry::NotInvoked(op));
-    Outcome::Applied
+    signer::record_signer_drop(s, auth)
 }
 
-/// Whether no token of op o is outstanding. If so, every signer input for o, whatever token it
-/// carries, is the twin's `Stale NoToken` with the state unchanged: this is the driver's answer
-/// to a signer input for an op whose authorization it does not hold.
+/// `signer::signer_disabled`: if true, every signer input for op o is the twin's `Stale NoToken`
+/// with the state unchanged (the driver's answer to a signer input for an op whose authorization
+/// it does not hold).
 #[total]
 pub fn signer_disabled(s: &State, o: OpId) -> bool
     ensures {
@@ -113,10 +45,5 @@ pub fn signer_disabled(s: &State, o: OpId) -> bool
              ≡ (s.now, [], specs.st.Stale specs.st.NoToken))
     }
 {
-    for u in &s.tokens {
-        if u.op.ix == o.ix {
-            return false;
-        }
-    }
-    true
+    signer::signer_disabled(s, o)
 }
