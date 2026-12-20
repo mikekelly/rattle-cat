@@ -808,6 +808,7 @@ impl Client {
             result ≡ true → specs.fetching self.old ≡ false → self.new.phase ≡ types.Downloading
             → (a : List ℕ) × (f : List ℕ) × (r.object ≡ specs.OOrder types.Valid a f (Some self.new.cert))
         }
+        ensures certkept { result ≡ true → self.old.phase ≡ types.Downloading → self.new.cert ≡ self.old.cert }
         // (5) Denial: `403 unauthorized` on finalize stops the client, and so does an `invalid`
         // order.
         ensures denied {

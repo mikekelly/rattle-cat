@@ -11,10 +11,10 @@ from std.Path use ap, refl, subst, sym, ◌∙◌
 from Rattle.cat_client.types use
     Phase, Start, Register, Ordering, Authorizing, Answering, AwaitingAuthz, Finalizing,
     AwaitingOrder, Downloading, Recovering, Downloaded, Installed, Stopped,
-    Kind, NewNonce, GetOrder, GetCert, Finalize, Processing
+    Kind, NewNonce, GetOrder, GetCert, Finalize, Processing, Valid
 from Rattle.cat_client.specs.Model use
     C, Act, ASend, AInstall, AWait, AStop, Req, Inst, Obj, OOrder, PNoBody, PEmpty, kind_of,
-    url_of, nonce_of, payload_of, url_ph, payload_ph, fetching, kind_at, is_rec, sends_finalize, is_finalize, is_finalizing, moves, lose, Rest
+    url_of, nonce_of, payload_of, url_ph, payload_ph, fetching, kind_at, is_rec, posts, is_rest, sends_finalize, is_finalize, is_finalizing, moves, lose, Rest
 
 -- Whether an action sends a request.
 abbrev pub is_send : Act → Bool
@@ -51,7 +51,10 @@ ReplyStep s o acted s2 =
        × ((s2.order ≡ s.order) ⊎ (s.phase ≡ Ordering))
        × (fetching s ≡ false → s.phase ≡ AwaitingOrder → s2.phase ≡ AwaitingOrder
           → (a : List ℕ) × (f : List ℕ) × (c : Option (List ℕ)) × (o ≡ OOrder Processing a f c))
-       × (s.lost ≡ true → fetching s2 ≡ false))
+       × (s.lost ≡ true → fetching s2 ≡ false)
+       × (s.phase ≡ Downloading → s2.cert ≡ s.cert)
+       × (fetching s ≡ false → s2.phase ≡ Downloading
+          → (a : List ℕ) × (f : List ℕ) × (o ≡ OOrder Valid a f (Some s2.cert))))
   × Rest s2.phase s2.inflight
   × (s2.dir_nonce ≡ s.dir_nonce)
 
@@ -534,184 +537,476 @@ stopped-final (e ∷ es) s s2 st sp sf =
   let ih = stopped-final es s s2 st2 sp sf in
   (rw (k.1, ih.0) refl, rw (k.2, ih.1) refl, ih.2)
 
--- ---- (2) continued: exact recovery once `Recovered`
+
+-- ---- (2) continued: exact recovery once `Recovered`, with the certificate's URL
+
+-- The certificate request, for the URL c.
+abbrev pub IsCertAt : List ℕ → Req → Type 0
+IsCertAt c q = IsCert q × (q.url ≡ c)
 
 -- The complete recovery sequence (THEOREM.md `Recovered(D)`), pieces as above but ending
--- exactly with the certificate request.
-abbrev pub MoreFull : List ℕ → List Req → Type 0
-MoreFull o [] = ⊥
-MoreFull o (q ∷ qs) = (IsOrder o q × MoreFull o qs) ⊎ (IsCert q × (qs ≡ []))
+-- exactly with the certificate request, to c.
+abbrev pub MoreFull : List ℕ → List ℕ → List Req → Type 0
+MoreFull o c [] = ⊥
+MoreFull o c (q ∷ qs) = (IsOrder o q × MoreFull o c qs) ⊎ (IsCertAt c q × (qs ≡ []))
 
-abbrev pub OrdersFull : List ℕ → List Req → Type 0
-OrdersFull o [] = ⊥
-OrdersFull o (q ∷ qs) = IsOrder o q × MoreFull o qs
+abbrev pub OrdersFull : List ℕ → List ℕ → List Req → Type 0
+OrdersFull o c [] = ⊥
+OrdersFull o c (q ∷ qs) = IsOrder o q × MoreFull o c qs
 
-abbrev pub RecoveryFull : List ℕ → List ℕ → List Req → Type 0
-RecoveryFull o dn [] = ⊥
-RecoveryFull o dn (q ∷ qs) = IsNonce dn q × OrdersFull o qs
+abbrev pub RecoveryFull : List ℕ → List ℕ → List ℕ → List Req → Type 0
+RecoveryFull o dn c [] = ⊥
+RecoveryFull o dn c (q ∷ qs) = IsNonce dn q × OrdersFull o c qs
 
-abbrev pub CertFull : List Req → Type 0
-CertFull [] = ⊥
-CertFull (q ∷ qs) = IsCert q × (qs ≡ [])
+abbrev pub CertFull : List ℕ → List Req → Type 0
+CertFull c [] = ⊥
+CertFull c (q ∷ qs) = IsCertAt c q × (qs ≡ [])
 
--- What a client in phase p must still send to reach `Downloaded`.
-abbrev pub Full : List ℕ → List ℕ → Phase → Bool → List Req → Type 0
-Full o dn Recovering false qs = RecoveryFull o dn qs
-Full o dn Recovering true qs = OrdersFull o qs
-Full o dn AwaitingOrder false qs = OrdersFull o qs
-Full o dn AwaitingOrder true qs = MoreFull o qs
-Full o dn Downloading false qs = CertFull qs
-Full o dn Downloading true qs = qs ≡ []
-Full o dn Downloaded b qs = qs ≡ []
-Full o dn Start b qs = ⊥
-Full o dn Register b qs = ⊥
-Full o dn Ordering b qs = ⊥
-Full o dn Authorizing b qs = ⊥
-Full o dn Answering b qs = ⊥
-Full o dn AwaitingAuthz b qs = ⊥
-Full o dn Finalizing b qs = ⊥
-Full o dn Installed b qs = ⊥
-Full o dn Stopped b qs = ⊥
+-- What a client in phase p, whose certificate URL is sc, must still send to reach `Downloaded`
+-- with the certificate URL c.
+abbrev pub Full : List ℕ → List ℕ → List ℕ → Phase → Bool → List ℕ → List Req → Type 0
+Full o dn c Recovering false sc qs = RecoveryFull o dn c qs
+Full o dn c Recovering true sc qs = OrdersFull o c qs
+Full o dn c AwaitingOrder false sc qs = OrdersFull o c qs
+Full o dn c AwaitingOrder true sc qs = MoreFull o c qs
+Full o dn c Downloading false sc qs = CertFull c qs × (sc ≡ c)
+Full o dn c Downloading true sc qs = (qs ≡ []) × (sc ≡ c)
+Full o dn c Downloaded b sc qs = (qs ≡ []) × (sc ≡ c)
+Full o dn c Start b sc qs = ⊥
+Full o dn c Register b sc qs = ⊥
+Full o dn c Ordering b sc qs = ⊥
+Full o dn c Authorizing b sc qs = ⊥
+Full o dn c Answering b sc qs = ⊥
+Full o dn c AwaitingAuthz b sc qs = ⊥
+Full o dn c Finalizing b sc qs = ⊥
+Full o dn c Installed b sc qs = ⊥
+Full o dn c Stopped b sc qs = ⊥
 
-pub ended-full : (o dn : List ℕ) (p : Phase) (b : Bool) (qs : List Req) → Ended p → Full o dn p b qs → ⊥
-ended-full o dn p b qs k l = elim k [
-    inl e ↦ subst (λ x. Full o dn x b qs) e l
-  | inr e ↦ subst (λ x. Full o dn x b qs) e l ]
+pub ended-full : (o dn c : List ℕ) (p : Phase) (b : Bool) (sc : List ℕ) (qs : List Req) → Ended p → Full o dn c p b sc qs → ⊥
+ended-full o dn c p b sc qs k l = elim k [
+    inl e ↦ subst (λ x. Full o dn c x b sc qs) e l
+  | inr e ↦ subst (λ x. Full o dn c x b sc qs) e l ]
 
-pub orders-more-full : (o : List ℕ) (qs : List Req) → OrdersFull o qs → MoreFull o qs
-orders-more-full o [] l = l
-orders-more-full o (q ∷ qs) l = inl l
+pub orders-more-full : (o c : List ℕ) (qs : List Req) → OrdersFull o c qs → MoreFull o c qs
+orders-more-full o c [] l = l
+orders-more-full o c (q ∷ qs) l = inl l
 
-pub cert-more-full : (o : List ℕ) (qs : List Req) → CertFull qs → MoreFull o qs
-cert-more-full o [] l = l
-cert-more-full o (q ∷ qs) l = inr l
+pub cert-more-full : (o c : List ℕ) (qs : List Req) → CertFull c qs → MoreFull o c qs
+cert-more-full o c [] l = l
+cert-more-full o c (q ∷ qs) l = inr l
 
-pub send-full : (o dn : List ℕ) (s : C) (q : Req) (qs : List Req) (p : Phase) → s.phase ≡ p
+pub send-full : (o dn c : List ℕ) (s : C) (q : Req) (qs : List Req) (p : Phase) → s.phase ≡ p
   → is_rec p ≡ true → s.order ≡ o → s.dir_nonce ≡ dn → kind_of p ≡ Some q.kind → q.url ≡ url_ph s
-  → q.payload ≡ payload_ph s → Full o dn p true qs → Full o dn p false (q ∷ qs)
-send-full o dn s q qs Recovering e r so sd k u y l = (((cc k), rw e at u ∙ sd, rw e at y), l)
-send-full o dn s q qs AwaitingOrder e r so sd k u y l = (((cc k), rw e at u ∙ so, rw e at y), l)
-send-full o dn s q qs Downloading e r so sd k u y l = (((cc k), rw e at y), l)
-send-full o dn s q qs Start e r so sd k u y l = absurd (cc r)
-send-full o dn s q qs Register e r so sd k u y l = absurd (cc r)
-send-full o dn s q qs Ordering e r so sd k u y l = absurd (cc r)
-send-full o dn s q qs Authorizing e r so sd k u y l = absurd (cc r)
-send-full o dn s q qs Answering e r so sd k u y l = absurd (cc r)
-send-full o dn s q qs AwaitingAuthz e r so sd k u y l = absurd (cc r)
-send-full o dn s q qs Finalizing e r so sd k u y l = absurd (cc r)
-send-full o dn s q qs Downloaded e r so sd k u y l = absurd (cc k)
-send-full o dn s q qs Installed e r so sd k u y l = absurd (cc k)
-send-full o dn s q qs Stopped e r so sd k u y l = absurd (cc k)
+  → q.payload ≡ payload_ph s → Full o dn c p true s.cert qs → Full o dn c p false s.cert (q ∷ qs)
+send-full o dn c s q qs Recovering e r so sd k u y l = (((cc k), rw e at u ∙ sd, rw e at y), l)
+send-full o dn c s q qs AwaitingOrder e r so sd k u y l = (((cc k), rw e at u ∙ so, rw e at y), l)
+send-full o dn c s q qs Downloading e r so sd k u y l = (((((cc k), rw e at y), rw e at u ∙ l.1), l.0), l.1)
+send-full o dn c s q qs Start e r so sd k u y l = absurd (cc r)
+send-full o dn c s q qs Register e r so sd k u y l = absurd (cc r)
+send-full o dn c s q qs Ordering e r so sd k u y l = absurd (cc r)
+send-full o dn c s q qs Authorizing e r so sd k u y l = absurd (cc r)
+send-full o dn c s q qs Answering e r so sd k u y l = absurd (cc r)
+send-full o dn c s q qs AwaitingAuthz e r so sd k u y l = absurd (cc r)
+send-full o dn c s q qs Finalizing e r so sd k u y l = absurd (cc r)
+send-full o dn c s q qs Downloaded e r so sd k u y l = absurd (cc k)
+send-full o dn c s q qs Installed e r so sd k u y l = absurd (cc k)
+send-full o dn c s q qs Stopped e r so sd k u y l = absurd (cc k)
 
-pub reply-full : (o dn : List ℕ) (p p2 : Phase) (qs : List Req) → moves p p2 ≡ true → is_rec p ≡ true
-  → Full o dn p2 false qs → Full o dn p true qs
-reply-full o dn Start p2 qs mv r l = absurd (cc r)
-reply-full o dn Register p2 qs mv r l = absurd (cc r)
-reply-full o dn Ordering p2 qs mv r l = absurd (cc r)
-reply-full o dn Authorizing p2 qs mv r l = absurd (cc r)
-reply-full o dn Answering p2 qs mv r l = absurd (cc r)
-reply-full o dn AwaitingAuthz p2 qs mv r l = absurd (cc r)
-reply-full o dn Finalizing p2 qs mv r l = absurd (cc r)
-reply-full o dn AwaitingOrder Start qs mv r l = absurd (cc mv)
-reply-full o dn AwaitingOrder Register qs mv r l = absurd (cc mv)
-reply-full o dn AwaitingOrder Ordering qs mv r l = absurd (cc mv)
-reply-full o dn AwaitingOrder Authorizing qs mv r l = absurd (cc mv)
-reply-full o dn AwaitingOrder Answering qs mv r l = absurd (cc mv)
-reply-full o dn AwaitingOrder AwaitingAuthz qs mv r l = absurd (cc mv)
-reply-full o dn AwaitingOrder Finalizing qs mv r l = absurd (cc mv)
-reply-full o dn AwaitingOrder AwaitingOrder qs mv r l = orders-more-full o qs l
-reply-full o dn AwaitingOrder Downloading qs mv r l = cert-more-full o qs l
-reply-full o dn AwaitingOrder Recovering qs mv r l = absurd (cc mv)
-reply-full o dn AwaitingOrder Downloaded qs mv r l = absurd (cc mv)
-reply-full o dn AwaitingOrder Installed qs mv r l = absurd (cc mv)
-reply-full o dn AwaitingOrder Stopped qs mv r l = absurd l
-reply-full o dn Downloading Start qs mv r l = absurd (cc mv)
-reply-full o dn Downloading Register qs mv r l = absurd (cc mv)
-reply-full o dn Downloading Ordering qs mv r l = absurd (cc mv)
-reply-full o dn Downloading Authorizing qs mv r l = absurd (cc mv)
-reply-full o dn Downloading Answering qs mv r l = absurd (cc mv)
-reply-full o dn Downloading AwaitingAuthz qs mv r l = absurd (cc mv)
-reply-full o dn Downloading Finalizing qs mv r l = absurd (cc mv)
-reply-full o dn Downloading AwaitingOrder qs mv r l = absurd (cc mv)
-reply-full o dn Downloading Downloading qs mv r l = absurd (cc mv)
-reply-full o dn Downloading Recovering qs mv r l = absurd (cc mv)
-reply-full o dn Downloading Downloaded qs mv r l = l
-reply-full o dn Downloading Installed qs mv r l = absurd (cc mv)
-reply-full o dn Downloading Stopped qs mv r l = absurd l
-reply-full o dn Recovering Start qs mv r l = absurd (cc mv)
-reply-full o dn Recovering Register qs mv r l = absurd (cc mv)
-reply-full o dn Recovering Ordering qs mv r l = absurd (cc mv)
-reply-full o dn Recovering Authorizing qs mv r l = absurd (cc mv)
-reply-full o dn Recovering Answering qs mv r l = absurd (cc mv)
-reply-full o dn Recovering AwaitingAuthz qs mv r l = absurd (cc mv)
-reply-full o dn Recovering Finalizing qs mv r l = absurd (cc mv)
-reply-full o dn Recovering AwaitingOrder qs mv r l = l
-reply-full o dn Recovering Downloading qs mv r l = absurd (cc mv)
-reply-full o dn Recovering Recovering qs mv r l = absurd (cc mv)
-reply-full o dn Recovering Downloaded qs mv r l = absurd (cc mv)
-reply-full o dn Recovering Installed qs mv r l = absurd (cc mv)
-reply-full o dn Recovering Stopped qs mv r l = absurd l
-reply-full o dn Downloaded p2 qs mv r l = absurd (cc mv)
-reply-full o dn Installed p2 qs mv r l = absurd (cc mv)
-reply-full o dn Stopped p2 qs mv r l = absurd (cc mv)
+pub reply-full : (o dn c : List ℕ) (p p2 : Phase) (sc sc2 : List ℕ) (qs : List Req) → moves p p2 ≡ true → is_rec p ≡ true
+  → (p ≡ Downloading → sc2 ≡ sc) → Full o dn c p2 false sc2 qs → Full o dn c p true sc qs
+reply-full o dn c Start p2 sc sc2 qs mv r ck l = absurd (cc r)
+reply-full o dn c Register p2 sc sc2 qs mv r ck l = absurd (cc r)
+reply-full o dn c Ordering p2 sc sc2 qs mv r ck l = absurd (cc r)
+reply-full o dn c Authorizing p2 sc sc2 qs mv r ck l = absurd (cc r)
+reply-full o dn c Answering p2 sc sc2 qs mv r ck l = absurd (cc r)
+reply-full o dn c AwaitingAuthz p2 sc sc2 qs mv r ck l = absurd (cc r)
+reply-full o dn c Finalizing p2 sc sc2 qs mv r ck l = absurd (cc r)
+reply-full o dn c AwaitingOrder Start sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c AwaitingOrder Register sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c AwaitingOrder Ordering sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c AwaitingOrder Authorizing sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c AwaitingOrder Answering sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c AwaitingOrder AwaitingAuthz sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c AwaitingOrder Finalizing sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c AwaitingOrder AwaitingOrder sc sc2 qs mv r ck l = orders-more-full o c qs l
+reply-full o dn c AwaitingOrder Downloading sc sc2 qs mv r ck l = cert-more-full o c qs l.0
+reply-full o dn c AwaitingOrder Recovering sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c AwaitingOrder Downloaded sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c AwaitingOrder Installed sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c AwaitingOrder Stopped sc sc2 qs mv r ck l = absurd l
+reply-full o dn c Downloading Start sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Downloading Register sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Downloading Ordering sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Downloading Authorizing sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Downloading Answering sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Downloading AwaitingAuthz sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Downloading Finalizing sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Downloading AwaitingOrder sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Downloading Downloading sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Downloading Recovering sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Downloading Downloaded sc sc2 qs mv r ck l = (l.0, sym (ck refl) ∙ l.1)
+reply-full o dn c Downloading Installed sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Downloading Stopped sc sc2 qs mv r ck l = absurd l
+reply-full o dn c Recovering Start sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Recovering Register sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Recovering Ordering sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Recovering Authorizing sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Recovering Answering sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Recovering AwaitingAuthz sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Recovering Finalizing sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Recovering AwaitingOrder sc sc2 qs mv r ck l = l
+reply-full o dn c Recovering Downloading sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Recovering Recovering sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Recovering Downloaded sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Recovering Installed sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Recovering Stopped sc sc2 qs mv r ck l = absurd l
+reply-full o dn c Downloaded p2 sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Installed p2 sc sc2 qs mv r ck l = absurd (cc mv)
+reply-full o dn c Stopped p2 sc sc2 qs mv r ck l = absurd (cc mv)
 
--- A step that leaves the client unchanged, or ends it, in `Full`.
-pub full-same-or-stop : (o dn : List ℕ) (s m : C)
+pub full-same-or-stop : (o dn c : List ℕ) (s m : C)
   → ((m ≡ s) ⊎ (Ended m.phase × (m.order ≡ s.order) × (m.dir_nonce ≡ s.dir_nonce) × (m.lost ≡ s.lost)))
-  → (qs : List Req) → Full o dn m.phase m.inflight qs → Full o dn s.phase s.inflight qs
-full-same-or-stop o dn s m k qs l = elim k [
-    inl e ↦ subst (λ (c : C). Full o dn c.phase c.inflight qs) e l
-  | inr st ↦ absurd (ended-full o dn m.phase m.inflight qs st.0 l) ]
+  → (qs : List Req) → Full o dn c m.phase m.inflight m.cert qs → Full o dn c s.phase s.inflight s.cert qs
+full-same-or-stop o dn c s m k qs l = elim k [
+    inl e ↦ subst (λ (x : C). Full o dn c x.phase x.inflight x.cert qs) e l
+  | inr st ↦ absurd (ended-full o dn c m.phase m.inflight m.cert qs st.0 l) ]
 
-pub full-next : (o dn : List ℕ) (s : C) (a : Act) (m : C) → NextStep s a m → is_send a ≡ false
-  → (qs : List Req) → Full o dn m.phase m.inflight qs → Full o dn s.phase s.inflight qs
-full-next o dn s a m st ns qs l =
+pub full-next : (o dn c : List ℕ) (s : C) (a : Act) (m : C) → NextStep s a m → is_send a ≡ false
+  → (qs : List Req) → Full o dn c m.phase m.inflight m.cert qs → Full o dn c s.phase s.inflight s.cert qs
+full-next o dn c s a m st ns qs l =
   let minf : m.inflight ≡ s.inflight = st.2 ∙ ap (λ b. s.inflight || b) ns ∙ or-false s.inflight in
   elim st.9 [
-    inl same ↦ subst (λ x. Full o dn x s.inflight qs) same (subst (λ b. Full o dn m.phase b qs) minf l)
+    inl same ↦ subst (λ x. Full o dn c x s.inflight s.cert qs) same
+                 (subst (λ z. Full o dn c m.phase s.inflight z qs) st.8 (subst (λ b. Full o dn c m.phase b m.cert qs) minf l))
   | inr k ↦ elim k [
-      inl di ↦ absurd (ended-full o dn m.phase m.inflight qs (inl di.1) l)
-    | inr sp ↦ absurd (ended-full o dn m.phase m.inflight qs (inr sp) l) ] ]
+      inl di ↦ absurd (ended-full o dn c m.phase m.inflight m.cert qs (inl di.1) l)
+    | inr sp ↦ absurd (ended-full o dn c m.phase m.inflight m.cert qs (inr sp) l) ] ]
 
-pub full-step : (o dn : List ℕ) (s : C) (e : Ev) (m : C) → Step s e m → RecInv o dn s
-  → (qs : List Req) → Full o dn m.phase m.inflight qs → Full o dn s.phase s.inflight (out e ++ qs)
-full-step o dn s (ENext (ASend q)) m st inv qs l =
+pub full-step : (o dn c : List ℕ) (s : C) (e : Ev) (m : C) → Step s e m → RecInv o dn s
+  → (qs : List Req) → Full o dn c m.phase m.inflight m.cert qs → Full o dn c s.phase s.inflight s.cert (out e ++ qs)
+full-step o dn c s (ENext (ASend q)) m st inv qs l =
   let f = st.1 q refl in
   let minf : m.inflight ≡ true = st.2 ∙ ap (λ b. b || true) f.0 in
   let k : kind_of s.phase ≡ Some q.kind = sym (cond-false (fetching s) (Some NewNonce) (kind_of s.phase) inv.4) ∙ f.1 in
   let u : q.url ≡ url_ph s = f.2 ∙ cond-false (fetching s) s.dir_nonce (url_ph s) inv.4 in
   let y : q.payload ≡ payload_ph s = f.4 ∙ cond-false (fetching s) PNoBody (payload_ph s) inv.4 in
-  let l2 : Full o dn s.phase true qs = subst (λ x. Full o dn x true qs) f.5 (subst (λ b. Full o dn m.phase b qs) minf l) in
-  subst (λ b. Full o dn s.phase b (q ∷ qs)) (sym f.0) (send-full o dn s q qs s.phase refl inv.0 inv.1 inv.2 k u y l2)
-full-step o dn s (ENext (AInstall i)) m st inv qs l = full-next o dn s (AInstall i) m st refl qs l
-full-step o dn s (ENext AWait) m st inv qs l = full-next o dn s AWait m st refl qs l
-full-step o dn s (ENext (AStop h)) m st inv qs l = full-next o dn s (AStop h) m st refl qs l
-full-step o dn s (EReply ob false) m st inv qs l = elim (st.1 refl) [
-    inl e ↦ full-same-or-stop o dn s m (inl e) qs l
-  | inr e ↦ full-same-or-stop o dn s m (rec-lose o dn s m inv e) qs l ]
-full-step o dn s (EReply ob true) m st inv qs l =
+  let l2 : Full o dn c s.phase true s.cert qs =
+    subst (λ x. Full o dn c x true s.cert qs) f.5
+      (subst (λ z. Full o dn c m.phase true z qs) st.8 (subst (λ b. Full o dn c m.phase b m.cert qs) minf l)) in
+  subst (λ b. Full o dn c s.phase b s.cert (q ∷ qs)) (sym f.0) (send-full o dn c s q qs s.phase refl inv.0 inv.1 inv.2 k u y l2)
+full-step o dn c s (ENext (AInstall i)) m st inv qs l = full-next o dn c s (AInstall i) m st refl qs l
+full-step o dn c s (ENext AWait) m st inv qs l = full-next o dn c s AWait m st refl qs l
+full-step o dn c s (ENext (AStop h)) m st inv qs l = full-next o dn c s (AStop h) m st refl qs l
+full-step o dn c s (EReply ob false) m st inv qs l = elim (st.1 refl) [
+    inl e ↦ full-same-or-stop o dn c s m (inl e) qs l
+  | inr e ↦ full-same-or-stop o dn c s m (rec-lose o dn s m inv e) qs l ]
+full-step o dn c s (EReply ob true) m st inv qs l =
   let f = st.2 refl in
   let mv : moves s.phase m.phase ≡ true = elim f.3 [ inl x ↦ x.1 | inr x ↦ absurd (cc (x.0, inv.4)) ] in
-  let l2 : Full o dn m.phase false qs = subst (λ b. Full o dn m.phase b qs) f.1 l in
-  subst (λ b. Full o dn s.phase b qs) (sym f.0) (reply-full o dn s.phase m.phase qs mv inv.0 l2)
-full-step o dn s ELost m st inv qs l = full-same-or-stop o dn s m (rec-lose o dn s m inv st.0) qs l
+  let l2 : Full o dn c m.phase false m.cert qs = subst (λ b. Full o dn c m.phase b m.cert qs) f.1 l in
+  subst (λ b. Full o dn c s.phase b s.cert qs) (sym f.0) (reply-full o dn c s.phase m.phase s.cert m.cert qs mv inv.0 f.7 l2)
+full-step o dn c s ELost m st inv qs l = full-same-or-stop o dn c s m (rec-lose o dn s m inv st.0) qs l
 
--- Every run after the loss that ends in `Downloaded` sent exactly what `Full` says.
+-- Every run after the loss that ends in `Downloaded` sent exactly what `Full` says, for the
+-- final certificate URL.
 pub full-run : (o dn : List ℕ) (es : List Ev) (s s2 : C) → Steps s es s2 → RecInv o dn s
-  → s2.phase ≡ Downloaded → Full o dn s.phase s.inflight (sent es)
-full-run o dn [] s s2 st inv d = subst (λ x. Full o dn x s.inflight []) (sym (ap (λ (c : C). c.phase) st ∙ d)) refl
+  → s2.phase ≡ Downloaded → Full o dn s2.cert s.phase s.inflight s.cert (sent es)
+full-run o dn [] s s2 st inv d =
+  let p : s.phase ≡ Downloaded = ap (λ (x : C). x.phase) st ∙ d in
+  subst (λ x. Full o dn s2.cert x s.inflight s.cert []) (sym p) (refl, ap (λ (x : C). x.cert) st)
 full-run o dn (e ∷ es) s s2 st inv d =
   let m = st.0 in
   let k = rec-step o dn s e m st.1 inv in
-  full-step o dn s e m st.1 inv (sent es) (full-run o dn es m s2 st.2 k.0 d)
+  full-step o dn s2.cert s e m st.1 inv (sent es) (full-run o dn es m s2 st.2 k.0 d)
+
+-- ---- Where the certificate URL came from
+
+-- e is in es.
+abbrev pub In : Ev → List Ev → Type 0
+In x [] = ⊥
+In x (y ∷ ys) = (x ≡ y) ⊎ In x ys
+
+abbrev pub is_dl : Phase → Bool
+is_dl p = elim p [
+    Start ↦ false
+  | Register ↦ false
+  | Ordering ↦ false
+  | Authorizing ↦ false
+  | Answering ↦ false
+  | AwaitingAuthz ↦ false
+  | Finalizing ↦ false
+  | AwaitingOrder ↦ false
+  | Downloading ↦ true
+  | Recovering ↦ false
+  | Downloaded ↦ true
+  | Installed ↦ false
+  | Stopped ↦ false ]
+
+-- The run's certificate URL c was named by an acted-on reply whose body was a `valid` order, or
+-- the client is already downloading it.
+abbrev pub Src : List ℕ → Phase → List ℕ → List Ev → Type 0
+Src c p sc es = ((is_dl p ≡ true) × (sc ≡ c))
+  ⊎ ((a : List ℕ) × (f : List ℕ) × In (EReply (OOrder Valid a f (Some c)) true) es)
+
+pub src-later : (c : List ℕ) (p : Phase) (sc : List ℕ) (e : Ev) (es : List Ev)
+  → ((a : List ℕ) × (f : List ℕ) × In (EReply (OOrder Valid a f (Some c)) true) es)
+  → Src c p sc (e ∷ es)
+src-later c p sc e es k = inr (k.0, k.1, inr k.2)
+
+-- Only `Downloading` moves into `Downloaded`.
+pub moves-dl : (p p2 : Phase) → moves p p2 ≡ true → is_dl p2 ≡ true → (p ≡ Downloading) ⊎ (p2 ≡ Downloading)
+moves-dl Start Start mv d = absurd (cc mv)
+moves-dl Start Register mv d = absurd (cc d)
+moves-dl Start Ordering mv d = absurd (cc mv)
+moves-dl Start Authorizing mv d = absurd (cc mv)
+moves-dl Start Answering mv d = absurd (cc mv)
+moves-dl Start AwaitingAuthz mv d = absurd (cc mv)
+moves-dl Start Finalizing mv d = absurd (cc mv)
+moves-dl Start AwaitingOrder mv d = absurd (cc mv)
+moves-dl Start Downloading mv d = absurd (cc mv)
+moves-dl Start Recovering mv d = absurd (cc mv)
+moves-dl Start Downloaded mv d = absurd (cc mv)
+moves-dl Start Installed mv d = absurd (cc mv)
+moves-dl Start Stopped mv d = absurd (cc d)
+moves-dl Register Start mv d = absurd (cc mv)
+moves-dl Register Register mv d = absurd (cc d)
+moves-dl Register Ordering mv d = absurd (cc d)
+moves-dl Register Authorizing mv d = absurd (cc mv)
+moves-dl Register Answering mv d = absurd (cc mv)
+moves-dl Register AwaitingAuthz mv d = absurd (cc mv)
+moves-dl Register Finalizing mv d = absurd (cc mv)
+moves-dl Register AwaitingOrder mv d = absurd (cc mv)
+moves-dl Register Downloading mv d = absurd (cc mv)
+moves-dl Register Recovering mv d = absurd (cc mv)
+moves-dl Register Downloaded mv d = absurd (cc mv)
+moves-dl Register Installed mv d = absurd (cc mv)
+moves-dl Register Stopped mv d = absurd (cc d)
+moves-dl Ordering Start mv d = absurd (cc mv)
+moves-dl Ordering Register mv d = absurd (cc mv)
+moves-dl Ordering Ordering mv d = absurd (cc d)
+moves-dl Ordering Authorizing mv d = absurd (cc d)
+moves-dl Ordering Answering mv d = absurd (cc mv)
+moves-dl Ordering AwaitingAuthz mv d = absurd (cc mv)
+moves-dl Ordering Finalizing mv d = absurd (cc mv)
+moves-dl Ordering AwaitingOrder mv d = absurd (cc mv)
+moves-dl Ordering Downloading mv d = absurd (cc mv)
+moves-dl Ordering Recovering mv d = absurd (cc mv)
+moves-dl Ordering Downloaded mv d = absurd (cc mv)
+moves-dl Ordering Installed mv d = absurd (cc mv)
+moves-dl Ordering Stopped mv d = absurd (cc d)
+moves-dl Authorizing Start mv d = absurd (cc mv)
+moves-dl Authorizing Register mv d = absurd (cc mv)
+moves-dl Authorizing Ordering mv d = absurd (cc mv)
+moves-dl Authorizing Authorizing mv d = absurd (cc d)
+moves-dl Authorizing Answering mv d = absurd (cc d)
+moves-dl Authorizing AwaitingAuthz mv d = absurd (cc mv)
+moves-dl Authorizing Finalizing mv d = absurd (cc d)
+moves-dl Authorizing AwaitingOrder mv d = absurd (cc mv)
+moves-dl Authorizing Downloading mv d = absurd (cc mv)
+moves-dl Authorizing Recovering mv d = absurd (cc mv)
+moves-dl Authorizing Downloaded mv d = absurd (cc mv)
+moves-dl Authorizing Installed mv d = absurd (cc mv)
+moves-dl Authorizing Stopped mv d = absurd (cc d)
+moves-dl Answering Start mv d = absurd (cc mv)
+moves-dl Answering Register mv d = absurd (cc mv)
+moves-dl Answering Ordering mv d = absurd (cc mv)
+moves-dl Answering Authorizing mv d = absurd (cc mv)
+moves-dl Answering Answering mv d = absurd (cc d)
+moves-dl Answering AwaitingAuthz mv d = absurd (cc d)
+moves-dl Answering Finalizing mv d = absurd (cc mv)
+moves-dl Answering AwaitingOrder mv d = absurd (cc mv)
+moves-dl Answering Downloading mv d = absurd (cc mv)
+moves-dl Answering Recovering mv d = absurd (cc mv)
+moves-dl Answering Downloaded mv d = absurd (cc mv)
+moves-dl Answering Installed mv d = absurd (cc mv)
+moves-dl Answering Stopped mv d = absurd (cc d)
+moves-dl AwaitingAuthz Start mv d = absurd (cc mv)
+moves-dl AwaitingAuthz Register mv d = absurd (cc mv)
+moves-dl AwaitingAuthz Ordering mv d = absurd (cc mv)
+moves-dl AwaitingAuthz Authorizing mv d = absurd (cc mv)
+moves-dl AwaitingAuthz Answering mv d = absurd (cc mv)
+moves-dl AwaitingAuthz AwaitingAuthz mv d = absurd (cc d)
+moves-dl AwaitingAuthz Finalizing mv d = absurd (cc d)
+moves-dl AwaitingAuthz AwaitingOrder mv d = absurd (cc mv)
+moves-dl AwaitingAuthz Downloading mv d = absurd (cc mv)
+moves-dl AwaitingAuthz Recovering mv d = absurd (cc mv)
+moves-dl AwaitingAuthz Downloaded mv d = absurd (cc mv)
+moves-dl AwaitingAuthz Installed mv d = absurd (cc mv)
+moves-dl AwaitingAuthz Stopped mv d = absurd (cc d)
+moves-dl Finalizing Start mv d = absurd (cc mv)
+moves-dl Finalizing Register mv d = absurd (cc mv)
+moves-dl Finalizing Ordering mv d = absurd (cc mv)
+moves-dl Finalizing Authorizing mv d = absurd (cc mv)
+moves-dl Finalizing Answering mv d = absurd (cc mv)
+moves-dl Finalizing AwaitingAuthz mv d = absurd (cc mv)
+moves-dl Finalizing Finalizing mv d = absurd (cc mv)
+moves-dl Finalizing AwaitingOrder mv d = absurd (cc d)
+moves-dl Finalizing Downloading mv d = inr refl
+moves-dl Finalizing Recovering mv d = absurd (cc mv)
+moves-dl Finalizing Downloaded mv d = absurd (cc mv)
+moves-dl Finalizing Installed mv d = absurd (cc mv)
+moves-dl Finalizing Stopped mv d = absurd (cc d)
+moves-dl AwaitingOrder Start mv d = absurd (cc mv)
+moves-dl AwaitingOrder Register mv d = absurd (cc mv)
+moves-dl AwaitingOrder Ordering mv d = absurd (cc mv)
+moves-dl AwaitingOrder Authorizing mv d = absurd (cc mv)
+moves-dl AwaitingOrder Answering mv d = absurd (cc mv)
+moves-dl AwaitingOrder AwaitingAuthz mv d = absurd (cc mv)
+moves-dl AwaitingOrder Finalizing mv d = absurd (cc mv)
+moves-dl AwaitingOrder AwaitingOrder mv d = absurd (cc d)
+moves-dl AwaitingOrder Downloading mv d = inr refl
+moves-dl AwaitingOrder Recovering mv d = absurd (cc mv)
+moves-dl AwaitingOrder Downloaded mv d = absurd (cc mv)
+moves-dl AwaitingOrder Installed mv d = absurd (cc mv)
+moves-dl AwaitingOrder Stopped mv d = absurd (cc d)
+moves-dl Downloading Start mv d = absurd (cc mv)
+moves-dl Downloading Register mv d = absurd (cc mv)
+moves-dl Downloading Ordering mv d = absurd (cc mv)
+moves-dl Downloading Authorizing mv d = absurd (cc mv)
+moves-dl Downloading Answering mv d = absurd (cc mv)
+moves-dl Downloading AwaitingAuthz mv d = absurd (cc mv)
+moves-dl Downloading Finalizing mv d = absurd (cc mv)
+moves-dl Downloading AwaitingOrder mv d = absurd (cc mv)
+moves-dl Downloading Downloading mv d = absurd (cc mv)
+moves-dl Downloading Recovering mv d = absurd (cc mv)
+moves-dl Downloading Downloaded mv d = inl refl
+moves-dl Downloading Installed mv d = absurd (cc mv)
+moves-dl Downloading Stopped mv d = absurd (cc d)
+moves-dl Recovering Start mv d = absurd (cc mv)
+moves-dl Recovering Register mv d = absurd (cc mv)
+moves-dl Recovering Ordering mv d = absurd (cc mv)
+moves-dl Recovering Authorizing mv d = absurd (cc mv)
+moves-dl Recovering Answering mv d = absurd (cc mv)
+moves-dl Recovering AwaitingAuthz mv d = absurd (cc mv)
+moves-dl Recovering Finalizing mv d = absurd (cc mv)
+moves-dl Recovering AwaitingOrder mv d = absurd (cc d)
+moves-dl Recovering Downloading mv d = absurd (cc mv)
+moves-dl Recovering Recovering mv d = absurd (cc mv)
+moves-dl Recovering Downloaded mv d = absurd (cc mv)
+moves-dl Recovering Installed mv d = absurd (cc mv)
+moves-dl Recovering Stopped mv d = absurd (cc d)
+moves-dl Downloaded Start mv d = absurd (cc mv)
+moves-dl Downloaded Register mv d = absurd (cc mv)
+moves-dl Downloaded Ordering mv d = absurd (cc mv)
+moves-dl Downloaded Authorizing mv d = absurd (cc mv)
+moves-dl Downloaded Answering mv d = absurd (cc mv)
+moves-dl Downloaded AwaitingAuthz mv d = absurd (cc mv)
+moves-dl Downloaded Finalizing mv d = absurd (cc mv)
+moves-dl Downloaded AwaitingOrder mv d = absurd (cc mv)
+moves-dl Downloaded Downloading mv d = absurd (cc mv)
+moves-dl Downloaded Recovering mv d = absurd (cc mv)
+moves-dl Downloaded Downloaded mv d = absurd (cc mv)
+moves-dl Downloaded Installed mv d = absurd (cc mv)
+moves-dl Downloaded Stopped mv d = absurd (cc mv)
+moves-dl Installed Start mv d = absurd (cc mv)
+moves-dl Installed Register mv d = absurd (cc mv)
+moves-dl Installed Ordering mv d = absurd (cc mv)
+moves-dl Installed Authorizing mv d = absurd (cc mv)
+moves-dl Installed Answering mv d = absurd (cc mv)
+moves-dl Installed AwaitingAuthz mv d = absurd (cc mv)
+moves-dl Installed Finalizing mv d = absurd (cc mv)
+moves-dl Installed AwaitingOrder mv d = absurd (cc mv)
+moves-dl Installed Downloading mv d = absurd (cc mv)
+moves-dl Installed Recovering mv d = absurd (cc mv)
+moves-dl Installed Downloaded mv d = absurd (cc mv)
+moves-dl Installed Installed mv d = absurd (cc mv)
+moves-dl Installed Stopped mv d = absurd (cc mv)
+moves-dl Stopped Start mv d = absurd (cc mv)
+moves-dl Stopped Register mv d = absurd (cc mv)
+moves-dl Stopped Ordering mv d = absurd (cc mv)
+moves-dl Stopped Authorizing mv d = absurd (cc mv)
+moves-dl Stopped Answering mv d = absurd (cc mv)
+moves-dl Stopped AwaitingAuthz mv d = absurd (cc mv)
+moves-dl Stopped Finalizing mv d = absurd (cc mv)
+moves-dl Stopped AwaitingOrder mv d = absurd (cc mv)
+moves-dl Stopped Downloading mv d = absurd (cc mv)
+moves-dl Stopped Recovering mv d = absurd (cc mv)
+moves-dl Stopped Downloaded mv d = absurd (cc mv)
+moves-dl Stopped Installed mv d = absurd (cc mv)
+moves-dl Stopped Stopped mv d = absurd (cc mv)
+
+pub fetch-posts : (x : C) → fetching x ≡ true → posts x.phase ≡ true
+fetch-posts x h = elim (bcases (posts x.phase)) [ inl t ↦ t | inr f ↦ absurd (cc (rw f at h)) ]
+
+pub lose-dl : (s : C) → is_dl (lose s).phase ≡ true → lose s ≡ s
+lose-dl s d = elim (bcases s.inflight) [
+    inl t ↦ elim (bcases (is_finalizing s.phase && s.fin)) [
+        inl t2 ↦ absurd (cc (rw (t, t2) at d))
+      | inr f2 ↦ absurd (cc (rw (t, f2) at d)) ]
+  | inr f ↦ rw f refl ]
+
+pub posts-dl : (p : Phase) → is_dl p ≡ true → posts p ≡ true → p ≡ Downloading
+posts-dl Start d q = absurd (cc d)
+posts-dl Register d q = absurd (cc d)
+posts-dl Ordering d q = absurd (cc d)
+posts-dl Authorizing d q = absurd (cc d)
+posts-dl Answering d q = absurd (cc d)
+posts-dl AwaitingAuthz d q = absurd (cc d)
+posts-dl Finalizing d q = absurd (cc d)
+posts-dl AwaitingOrder d q = absurd (cc d)
+posts-dl Downloading d q = refl
+posts-dl Recovering d q = absurd (cc d)
+posts-dl Downloaded d q = absurd (cc q)
+posts-dl Installed d q = absurd (cc d)
+posts-dl Stopped d q = absurd (cc d)
+
+pub src-step : (c : List ℕ) (s : C) (e : Ev) (m : C) (es : List Ev) → Step s e m
+  → Src c m.phase m.cert es → Src c s.phase s.cert (e ∷ es)
+src-step c s (ENext a) m es st k = elim k [
+    inr g ↦ src-later c s.phase s.cert (ENext a) es g
+  | inl h ↦ elim st.9 [
+      inl same ↦ inl (rw same at h.0, sym st.8 ∙ h.1)
+    | inr x ↦ elim x [
+        inl di ↦ absurd (cc (rw di.1 at h.0))
+      | inr sp ↦ absurd (cc (rw sp at h.0)) ] ] ]
+src-step c s (EReply ob false) m es st k = elim k [
+    inr g ↦ src-later c s.phase s.cert (EReply ob false) es g
+  | inl h ↦ elim (st.1 refl) [
+      inl e ↦ inl (subst (λ (x : C). (is_dl x.phase ≡ true) × (x.cert ≡ c)) e h)
+    | inr e ↦
+        let h2 : (is_dl (lose s).phase ≡ true) × ((lose s).cert ≡ c) = subst (λ (x : C). (is_dl x.phase ≡ true) × (x.cert ≡ c)) e h in
+        let same : lose s ≡ s = lose-dl s h2.0 in
+        inl (subst (λ (x : C). (is_dl x.phase ≡ true) × (x.cert ≡ c)) same h2) ] ]
+src-step c s (EReply ob true) m es st k = elim k [
+    inr g ↦ src-later c s.phase s.cert (EReply ob true) es g
+  | inl h ↦
+      let f = st.2 refl in
+      elim f.3 [
+        inl x ↦ elim (moves-dl s.phase m.phase x.1 h.0) [
+            inl dn ↦ inl (rw dn refl, sym (f.7 dn) ∙ h.1)
+          | inr md ↦
+              let cert = f.8 x.0 md in
+              inr (cert.0, cert.1, inl (ap (λ z. EReply (OOrder Valid cert.0 cert.1 (Some z)) true) (sym h.1) ∙ ap (λ ob2. EReply ob2 true) (sym cert.2))) ]
+      | inr x ↦ elim x.1 [
+          inl same ↦
+            let sd : is_dl s.phase ≡ true = rw (sym same) h.0 in
+            let dn : s.phase ≡ Downloading = posts-dl s.phase sd (fetch-posts s x.0) in
+            inl (sd, sym (f.7 dn) ∙ h.1)
+        | inr sp ↦ absurd (cc (rw sp at h.0)) ] ] ]
+src-step c s ELost m es st k = elim k [
+    inr g ↦ src-later c s.phase s.cert ELost es g
+  | inl h ↦
+      let h2 : (is_dl (lose s).phase ≡ true) × ((lose s).cert ≡ c) = subst (λ (x : C). (is_dl x.phase ≡ true) × (x.cert ≡ c)) st.0 h in
+      inl (subst (λ (x : C). (is_dl x.phase ≡ true) × (x.cert ≡ c)) (lose-dl s h2.0) h2) ]
+
+pub src-run : (es : List Ev) (s s2 : C) → Steps s es s2 → s2.phase ≡ Downloaded → Src s2.cert s.phase s.cert es
+src-run [] s s2 st d = inl (rw (ap (λ (x : C). x.phase) st ∙ d) refl, ap (λ (x : C). x.cert) st)
+src-run (e ∷ es) s s2 st d = src-step s2.cert s e st.0 es st.1 (src-run es st.0 s2 st.2 d)
 
 -- **(2), exact, conditional on `Recovered`.** If the run after the lost finalize reply ends in
 -- `Downloaded` (so `recovered()`: `lost` and `Downloaded`), it sent exactly the whole recovery
 -- sequence: HEAD newNonce, POST-as-GET of the order one or more times, then one POST-as-GET of
--- the certificate, last.
+-- the final certificate URL c, last; and c is the `certificate` of a `valid` order in a reply
+-- that the client acted on in that run.
 pub t5-recovered : (s : C) (es : List Ev) (s2 : C) → s.phase ≡ Finalizing → s.inflight ≡ true → s.fin ≡ true
-  → Steps (lose s) es s2 → s2.phase ≡ Downloaded → RecoveryFull s.order s.dir_nonce (sent es)
+  → Steps (lose s) es s2 → s2.phase ≡ Downloaded
+  → RecoveryFull s.order s.dir_nonce s2.cert (sent es)
+    × ((a : List ℕ) × (f : List ℕ) × In (EReply (OOrder Valid a f (Some s2.cert)) true) es)
 t5-recovered s es s2 p t fi st d =
   let k = lose-finalizing s p t fi in
   let l = full-run s.order s.dir_nonce es (lose s) s2 st (rw k.0 refl, k.2, k.4, k.3, rw k.0 refl) d in
-  subst (λ b. Full s.order s.dir_nonce Recovering b (sent es)) k.1 (subst (λ x. Full s.order s.dir_nonce x (lose s).inflight (sent es)) k.0 l)
+  let full : RecoveryFull s.order s.dir_nonce s2.cert (sent es) =
+    subst (λ b. Full s.order s.dir_nonce s2.cert Recovering b (lose s).cert (sent es)) k.1
+      (subst (λ x. Full s.order s.dir_nonce s2.cert x (lose s).inflight (lose s).cert (sent es)) k.0 l) in
+  let src = src-run es (lose s) s2 st d in
+  (full, elim src [ inl h ↦ absurd (cc (rw k.0 at h.0)) | inr g ↦ g ])
