@@ -10,16 +10,17 @@ from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?
 from Rattle.cat_acme_twin.specs.State use
     Account, Config, DenyAll, Ok200, Op, OpId, Order, OrderId, OrderR, Reply, State, Uncertain, bytes_eqb,
-    key_in, order_at, stage_is
+    key_in, order_at, stage_is, Issued, Intermediate, Token, Acme, issuer_eqb, IssuerId, Root
 from Rattle.cat_acme_twin.specs.Op use
-    NotSigned, OpInput, Reconcile, actions, invoked, not_invoked, op_step, successes
-from Rattle.cat_acme_twin.specs.Acme use Event, OpIn, bootstrap, bootstrap_state, expire, run, step
+    NotSigned, OpInput, Reconcile, Sign, actions, invoked, not_invoked, op_step, successes
+from Rattle.cat_acme_twin.specs.Acme use Event, Input, OpIn, bootstrap, bootstrap_state, expire, run, step
 from Rattle.cat_acme_laws.specs.Link use links, InvL, invl-all, invl-bootstrap, invl-expire, invl-op, is_valid, reply-valid
 from Rattle.cat_acme_laws.specs.Sound use Committed5, valid_ok-sound
 from Rattle.cat_acme_laws.specs.Ops use AllOps, allops-reached, q4, q4-new, q4-self
-from Rattle.cat_acme_laws.specs.Counts use drops, invoked-actions, not_invoked-drops
+from Rattle.cat_acme_laws.specs.Counts use toks, drops, invoked-actions, not_invoked-drops
 from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
 from Rattle.cat_acme_laws.specs.Steps use is_stale
+from Rattle.cat_acme_laws.specs.Serials use InvS, invs-all, invs-bootstrap, next_of, sign-step, sign_of
 from Rattle.cat_acme_laws.specs.Keys use Inv11, inv11-all, inv11-bootstrap, issuer_leaf, keys-fixed
 from Rattle.cat_acme_laws.specs.Deny use Inv8, approves, inv8-all
 from Rattle.cat_acme_laws.specs.Inv1 use Inv1, OpOk, bootstrap-is, inv1-all, inv1-bootstrap, oid
@@ -196,3 +197,51 @@ H4-P10-stale cfg root inter leaf s0 es b o now = go (get_elem? (run cfg s0 es).o
         g true u =
           let n : not_invoked (oid o.ix) (run cfg s0 es).history ≡ false = H4-no-not-signed cfg root inter leaf s0 es b o.ix p r u in
           grind_qf only (r, u, n)
+
+pub invs-reached : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0 → InvS (run cfg s0 es)
+invs-reached cfg root inter leaf s0 es b =
+  invs-all cfg s0 es (rw (bootstrap-is cfg root inter leaf s0 b) (invs-bootstrap root inter leaf))
+
+pub issuer_eqb-refl : (a : IssuerId) → issuer_eqb a a ≡ true
+issuer_eqb-refl Root = refl
+issuer_eqb-refl Intermediate = refl
+
+-- H2: at every state reached, `(issuer, serial)` is unique across bootstrap and ACME issuance ...
+pub H2-unique : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0
+  → (i j : ℕ) (e f : Issued) → get_elem? (run cfg s0 es).issued i ≡ Some e → get_elem? (run cfg s0 es).issued j ≡ Some f
+  → e.issuer ≡ f.issuer → e.serial ≡ f.serial → i ≡ j
+H2-unique cfg root inter leaf s0 es b i j e f qe qf ie se =
+  (invs-reached cfg root inter leaf s0 es b).1 i j e f qe qf (grind (ie, se, issuer_eqb-refl e.issuer))
+
+-- ... every `Sign` effect of a step from a state reached is its only effect, and the step appends
+-- exactly one `(Intermediate, serial, Acme op)` to `issued`, for the token's operation and the
+-- token's TBS serial, which no earlier intermediate entry has (fresh) ...
+pub H2-sign-fresh : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0
+  → (i : Input) (now : ℕ) (t : Token) → sign_of (step cfg (run cfg s0 es) i now).1 ≡ Some t
+  → ((step cfg (run cfg s0 es) i now).1 ≡ [ Sign t ])
+    × ((step cfg (run cfg s0 es) i now).0.issued
+       ≡ (run cfg s0 es).issued ++ [ record { issuer = Intermediate; serial = t.tbs.serial; origin = Acme t.op } ])
+    × ((k : ℕ) (e : Issued) → get_elem? (run cfg s0 es).issued k ≡ Some e → e.issuer ≡ Intermediate
+       → e.serial.value < t.tbs.serial.value)
+H2-sign-fresh cfg root inter leaf s0 es b i now t h =
+  let w = sign-step cfg (run cfg s0 es) i now t h in
+  let inv = invs-reached cfg root inter leaf s0 es b in
+  (w.0, w.1, λ k e q ie. grind only (inv.0 k e q, ie, w.2))
+
+-- ... and each operation's token is created at most once and consumed at most once: the tokens
+-- outstanding for it plus its `Invoked` and `NotInvoked` entries are at most one, ever.
+pub H2-tokens : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0
+  → (o : OpId) → actions o (run cfg s0 es).history + drops o (run cfg s0 es).history + toks o (run cfg s0 es).tokens ≤ 1
+H2-tokens cfg root inter leaf s0 es b o =
+  let inv = inv1-reached cfg root inter leaf s0 es b in
+  let cases : (o.ix < length (run cfg s0 es).ops) ⊎ (length (run cfg s0 es).ops ≤ o.ix) = omega in
+  elim cases [
+      inl lt ↦
+        let f = has_some (run cfg s0 es).ops o.ix lt in
+        let k = inv.0 o.ix f.0 f.1 in
+        omega only (k.0, k.1)
+    | inr ge ↦ let z = inv.1 o.ix ge in omega only (z.0, z.1, z.3) ]
