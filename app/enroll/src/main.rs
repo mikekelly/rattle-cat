@@ -29,7 +29,7 @@
 //
 // F-CR7 (D2): the CA and the origin each serve one connection until it is ruled.
 
-use cat_client::{Action as CAction, Client as AcmeClient, Directory, Halt, Kind, Object, Problem as CProblem, Reply, Status};
+use cat_client::{Action as CAction, Client as AcmeClient, Directory, Halt, Kind};
 use cat_https::conn::ServerCredential;
 use cat_https_net::{
     classify, client_link, fingerprint_record, header, hex, http_record, now_secs, origin_with_health, parse_args, path,
@@ -101,112 +101,8 @@ struct Evidence {
     fingerprints: Vec<String>,
     health: Option<String>,
     seq: u32,
-    anchor_spki: String,
-}
-
-fn json_str<'a>(body: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
-    let mut pat = Vec::new();
-    pat.push(b'"');
-    pat.extend_from_slice(key);
-    pat.extend_from_slice(b"\":\"");
-    let n = pat.len();
-    let mut i = 0;
-    while i + n <= body.len() {
-        if &body[i..i + n] == pat.as_slice() {
-            let start = i + n;
-            let mut j = start;
-            while j < body.len() && body[j] != b'"' {
-                j += 1;
-            }
-            return Some(&body[start..j]);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn count(body: &[u8], pat: &[u8]) -> usize {
-    let mut n = 0;
-    let mut i = 0;
-    while i + pat.len() <= body.len() {
-        if &body[i..i + pat.len()] == pat {
-            n += 1;
-        }
-        i += 1;
-    }
-    n
-}
-
-fn json_first<'a>(body: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
-    let mut pat = Vec::new();
-    pat.push(b'"');
-    pat.extend_from_slice(key);
-    pat.extend_from_slice(b"\":[\"");
-    let n = pat.len();
-    let mut i = 0;
-    while i + n <= body.len() {
-        if &body[i..i + n] == pat.as_slice() {
-            let start = i + n;
-            let mut j = start;
-            while j < body.len() && body[j] != b'"' {
-                j += 1;
-            }
-            return Some(&body[start..j]);
-        }
-        i += 1;
-    }
-    None
-}
-
-fn status_of(t: Option<&[u8]>) -> Option<Status> {
-    match t {
-        Some(b"pending") => Some(Status::Pending),
-        Some(b"ready") => Some(Status::Ready),
-        Some(b"processing") => Some(Status::Processing),
-        Some(b"valid") => Some(Status::Valid),
-        Some(b"invalid") => Some(Status::Invalid),
-        _ => None,
-    }
-}
-
-/// The client's view of a response (the wire decoding, as memrun's; Tested): status, problem,
-/// the `Replay-Nonce`'s bytes, `Location`, and the object the body holds.
-fn decode_reply(r: &Response) -> Reply {
-    let body = r.body.as_slice();
-    let problem = match json_str(body, b"type") {
-        Some(b"urn:ietf:params:acme:error:badNonce") => CProblem::BadNonce,
-        Some(b"urn:ietf:params:acme:error:unauthorized") => CProblem::Unauthorized,
-        Some(t) if t.starts_with(b"urn:ietf:params:acme:error:") => CProblem::OtherProblem,
-        _ => CProblem::NoProblem,
-    };
-    // C's JWS carries the `Replay-Nonce` text itself (WIRE.md, F-M5).
-    let nonce = header(r, b"Replay-Nonce").map(|v| v.to_vec());
-    let location = header(r, b"Location").map(|v| v.to_vec());
-    let pem = match header(r, b"Content-Type") {
-        Some(ct) => ct == b"application/pem-certificate-chain",
-        None => false,
-    };
-    let object = if pem {
-        Object::ChainBody(body.to_vec())
-    } else if count(body, b"\"identifiers\":") > 0 && count(body, b"\"finalize\":") > 0 {
-        match (status_of(json_str(body, b"status")), json_first(body, b"authorizations"), json_str(body, b"finalize")) {
-            (Some(st), Some(a), Some(f)) => Object::OrderObject(st, a.to_vec(), f.to_vec(), json_str(body, b"certificate").map(|v| v.to_vec())),
-            _ => Object::Nothing,
-        }
-    } else if count(body, b"\"challenges\":") > 0 {
-        match status_of(json_str(body, b"status")) {
-            Some(st) => Object::AuthzObject(st, json_str(body, b"url").map(|v| v.to_vec())),
-            None => Object::Nothing,
-        }
-    } else if body.starts_with(b"{\"type\":\"http-01\"") {
-        match status_of(json_str(body, b"status")) {
-            Some(st) => Object::ChallengeObject(st),
-            None => Object::Nothing,
-        }
-    } else {
-        Object::Nothing
-    };
-    Reply { status: r.status, problem, nonce, location, object }
+    /// The run's anchor (the only one), to check each validated peer's anchor identity.
+    anchor: Option<pki_validate::TrustAnchor>,
 }
 
 /// What one CA exchange gave: the response (if delivered), and the connection.
@@ -367,7 +263,7 @@ fn acme(ids: &mut LogIds, port: u16, root: &[u8], boot: &[u8], ev: &mut Evidence
                 if ex.link.conn.facts().is_some() {
                     seen.ca_handshake = true;
                 }
-                ev.records.record_peer(&ex.link, "ca", "client", "cat.test", Some(ev.anchor_spki.as_str()));
+                ev.records.record_peer(&ex.link, "ca", "client", ev.anchor.as_ref());
                 let loc = ex.response.as_ref().and_then(|r| header(r, b"Location").map(|v| v.to_vec()));
                 if ex.sent {
                     if let Some(cl) = classify(method, target.as_slice(), pag, loc.as_deref()) {
@@ -382,17 +278,30 @@ fn acme(ids: &mut LogIds, port: u16, root: &[u8], boot: &[u8], ev: &mut Evidence
                 let peer = ex.link.conn.facts().and_then(|f| f.peer().as_ref());
                 match (ex.response, peer) {
                     (Some(r), Some(p)) if ex.sent => {
-                        seen.ca_http = true;
+                        // E's client success: it delivered this response.
+                        if ex.link.conn.http_delivered() {
+                            seen.ca_http = true;
+                        }
                         if matches!(kind, Kind::GetCert) && r.status == 200 {
                             last_cert_body = Some(r.body.clone());
                         }
-                        let reply = decode_reply(&r);
-                        let mut rlog = sig::new_log(ids);
-                        let took = c.on_reply(p, reply, &pem, &mut rlog, now_secs());
+                        // S6's typed reply decoder (C's bounded JSON parser; CR-9 #4): no usable
+                        // reply is a lost one.
+                        match cat_client::decode_reply(kind, r.status, header(&r, b"Content-Type"), header(&r, b"Replay-Nonce"),
+                            header(&r, b"Location"), r.body.as_slice()) {
+                            Some(reply) => {
+                                let mut rlog = sig::new_log(ids);
+                                let took = c.on_reply(p, reply, &pem, &mut rlog, now_secs());
+                                eprintln!("enroll: {} -> {} (acted on: {})", String::from_utf8_lossy(target.as_slice()), r.status, took);
+                            }
+                            None => {
+                                eprintln!("enroll: {} -> {} (no usable reply: lost)", String::from_utf8_lossy(target.as_slice()), r.status);
+                                c.on_lost();
+                            }
+                        }
                         if c.recovered() {
                             out.recovered = true;
                         }
-                        eprintln!("enroll: {} -> {} (acted on: {})", String::from_utf8_lossy(target.as_slice()), r.status, took);
                     }
                     _ => {
                         eprintln!("enroll: {} -> lost (sent {}, handshake {}, alert {:?}, broken {:?})", String::from_utf8_lossy(target.as_slice()),
@@ -488,10 +397,21 @@ fn origin_and_health(ids: &mut LogIds, dir: &str, root: &[u8], leaf: Vec<u8>, in
         if l.conn.facts().is_some() {
             seen.origin_server = true;
         }
-        ev.records.record(l, "origin", "server", "example.test");
-        if Some(l.id) == health_conn && !l.conn.sent().is_empty() {
-            if let Some(c) = classify(Method::Get, b"/health", false, None) {
-                ev.responses.push(http_record(hseq, l.id, "origin", &c, Some(200), None, Some(("sent", None))));
+        ev.records.record(l, "origin", "server");
+        // The origin's own record of what it served (CR-9 #13): the request E actually
+        // dispatched and the response the handler produced, credited only when E wrote all of
+        // it (`http_responded`, E's server success).
+        if let Some(sv) = l.served.as_ref() {
+            if l.conn.http_responded() {
+                seen.origin_http = true;
+                if Some(l.id) == health_conn {
+                    if let Some(c) = classify(sv.method, sv.target.as_slice(), false, None) {
+                        let mut rec = http_record(hseq, l.id, "origin", &c, Some(sv.status), None, Some(("sent", None)));
+                        rec.pop();
+                        rec.push_str(&format!(",\"body_sha256\":\"{}\"}}", sv.body_sha256));
+                        ev.responses.push(rec);
+                    }
+                }
             }
         }
     }
@@ -516,7 +436,6 @@ fn origin_and_health(ids: &mut LogIds, dir: &str, root: &[u8], leaf: Vec<u8>, in
             ev.deliveries.push(http_record(hseq, f.link.id, "origin", &c, st, None, None));
         }
         if let Some(r) = f.response.as_ref() {
-            seen.origin_http = true;
             healthy = r.status == 200 && r.body.as_slice() == b"rattle-cat ok\n";
             ev.health = Some(format!(
                 "{{\"conn_id\":\"c{}\",\"status\":{},\"body_sha256\":\"{}\",\"accepted\":{}}}",
@@ -526,7 +445,7 @@ fn origin_and_health(ids: &mut LogIds, dir: &str, root: &[u8], leaf: Vec<u8>, in
                 if healthy { "true" } else { "false" }
             ));
         }
-        ev.records.record_peer(&f.link, "origin", "client", "example.test", Some(ev.anchor_spki.as_str()));
+        ev.records.record_peer(&f.link, "origin", "client", ev.anchor.as_ref());
     }
     seen.health_ok = healthy;
     healthy
@@ -553,8 +472,8 @@ fn main() -> u8 {
         Ok(b) => b,
         Err(_) => return 1,
     };
-    let anchor_spki = match anchor_from_root(root.as_slice()) {
-        Some(a) => sha256_hex(a.spki()),
+    let anchor = match anchor_from_root(root.as_slice()) {
+        Some(a) => Some(a),
         None => return 1,
     };
     let mut ids = match LogIds::take() {
@@ -568,7 +487,7 @@ fn main() -> u8 {
         fingerprints: Vec::new(),
         health: None,
         seq: 0,
-        anchor_spki,
+        anchor,
     };
     let mut seen = Seen { acme_client: false, build_csr: false, downloaded: false, health_pinned: false, health_ok: false, ca_handshake: false, ca_http: false, socket: false, origin_server: false, origin_client: false, origin_http: false };
 

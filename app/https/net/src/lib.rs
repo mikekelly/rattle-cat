@@ -96,11 +96,41 @@ pub struct Link {
     pub started: u64,
     /// The connection's IMF-fixdate (E's `Server::open` date), for the server's responses.
     pub date: Vec<u8>,
+    /// The socket's endpoints: (client port, server port), both on 127.0.0.1.
+    pub tuple: (u16, u16),
+    /// The driver's per-connection timeout ended it.
+    pub timed_out: bool,
+    /// The server closed it unwritten under the `response_delivery` injection.
+    pub injected_loss: bool,
+    /// What the server's application actually served on it: the dispatched request's
+    /// method, target and Host, and the produced response's status and body SHA-256.
+    pub served: Option<Served>,
+}
+
+/// One served exchange, as the server's application saw it.
+#[derive(Clone)]
+pub struct Served {
+    pub method: http1_types::Method,
+    pub target: Vec<u8>,
+    pub host: Vec<u8>,
+    pub status: u16,
+    pub body_sha256: String,
 }
 
 impl Link {
-    pub fn new(sock: TcpStream, conn: Conn, id: u32, now: u64) -> Link {
-        Link { sock, conn, id, net_eof: false, started: now, date: cat_https::conn::imf_date(now) }
+    pub fn new(sock: TcpStream, conn: Conn, tuple: (u16, u16), now: u64) -> Link {
+        Link {
+            sock,
+            conn,
+            id: tuple.0 as u32,
+            net_eof: false,
+            started: now,
+            date: cat_https::conn::imf_date(now),
+            tuple,
+            timed_out: false,
+            injected_loss: false,
+            served: None,
+        }
     }
 
     /// One round of the transport: write what TLS exposes (a short write is
@@ -168,20 +198,28 @@ impl Link {
 
 /// A server connection on a freshly accepted socket, if the credential still has a
 /// configuration for it (F-CR7) and entropy is available. `auth` is E's `host ":" port`.
-/// The connection's id in the observation records (`c` + this number): the client's ephemeral
-/// port, which both ends see (the server as its peer's port, the client as its own), so that
-/// the CA's server-side records and enroll's client-side records of one connection correlate
-/// (B5). 0 if the port cannot be read.
-fn conn_number(sock: &TcpStream, server: bool) -> u32 {
-    let a = if server { sock.peer_addr() } else { sock.local_addr() };
-    match a {
-        Ok(addr) => addr.port() as u32,
-        Err(_) => 0,
+/// The socket's endpoints, (client port, server port), read from the socket itself: None (fail
+/// closed, no record) unless both addresses are 127.0.0.1 and both ports are non-zero. The
+/// client port also names the connection in the records (`c<port>`), as both ends see it.
+fn endpoints(sock: &TcpStream, server: bool) -> Option<(u16, u16)> {
+    let local = sock.local_addr().ok()?;
+    let peer = sock.peer_addr().ok()?;
+    let lo = Ipv4Addr::new(127, 0, 0, 1);
+    let ok = |a: &SocketAddr| match a {
+        SocketAddr::V4(v) => *v.ip() == lo && v.port() != 0,
+        _ => false,
+    };
+    if !ok(&local) || !ok(&peer) {
+        return None;
     }
+    if server { Some((peer.port(), local.port())) } else { Some((local.port(), peer.port())) }
 }
 
 pub fn server_link(sock: TcpStream, cred: &mut ServerCredential, ids: &mut rattle_http_shared::sig::LogIds, auth: &[u8], now: u64) -> Result<Link, &'static str> {
-    let id = conn_number(&sock, true);
+    let tuple = match endpoints(&sock, true) {
+        Some(t) => t,
+        None => return Err("endpoints"),
+    };
     let cfg = match cred.for_connection() {
         Some(c) => c,
         None => return Err("no_server_config"),
@@ -193,7 +231,7 @@ pub fn server_link(sock: TcpStream, cred: &mut ServerCredential, ids: &mut rattl
     let log = rattle_http_shared::sig::new_log(ids);
     let link_date = cat_https::conn::imf_date(now);
     match Conn::server(cfg, log, e, auth, link_date.as_slice(), now) {
-        Some(c) => Ok(Link::new(sock, c, id, now)),
+        Some(c) => Ok(Link::new(sock, c, tuple, now)),
         None => Err("http_open"),
     }
 }
@@ -204,13 +242,16 @@ pub fn client_link(port: u16, cfg: tls_engine::ClientConfig, ids: &mut rattle_ht
         Ok(s) => s,
         Err(_) => return Err("connect"),
     };
-    let id = conn_number(&sock, false);
+    let tuple = match endpoints(&sock, false) {
+        Some(t) => t,
+        None => return Err("endpoints"),
+    };
     let e = match client_entropy() {
         Some(e) => e,
         None => return Err("entropy"),
     };
     let log = rattle_http_shared::sig::new_log(ids);
-    Ok(Link::new(sock, Conn::client(cfg, log, e, auth, now), id, now))
+    Ok(Link::new(sock, Conn::client(cfg, log, e, auth, now), tuple, now))
 }
 
 // ---- Files
@@ -303,12 +344,29 @@ pub fn alert_name(a: u8) -> &'static str {
 }
 
 /// The schema-v2 TLS records of one finished connection, as seen by `observer`: a `handshakes`
-/// record if the handshake completed, a `failures` record if TLS failed, a `closures` record
-/// otherwise. `server_role` is `ca` or `origin`; `sni` the expected name.
+/// record if the handshake completed (its SNI and ALPN are D's facts), a `failures` record if TLS
+/// failed (or the adapter broke it off), a `closures` record otherwise (its `ending` from D's
+/// write/read sides and the driver's own timeout / injected-loss marks). Every record carries
+/// the socket's `tuple`.
+/// D-T9 (b)'s closure ending for a connection the adapter stopped (S4's schema spelling).
+pub const BROKEN_ADAPTER: &str = "broken_adapter";
+
 pub struct TlsRecords {
     pub handshakes: Vec<String>,
     pub failures: Vec<String>,
     pub closures: Vec<String>,
+}
+
+fn tuple_json(j: &mut Json, t: (u16, u16)) {
+    j.key("tuple");
+    j.raw(&format!(
+        "{{\"client_ip\":\"127.0.0.1\",\"client_port\":{},\"server_ip\":\"127.0.0.1\",\"server_port\":{}}}",
+        t.0, t.1
+    ));
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
 }
 
 impl TlsRecords {
@@ -316,14 +374,17 @@ impl TlsRecords {
         TlsRecords { handshakes: Vec::new(), failures: Vec::new(), closures: Vec::new() }
     }
 
-    pub fn record(&mut self, link: &Link, server_role: &str, observer: &str, sni: &str) {
-        self.record_peer(link, server_role, observer, sni, None)
+    /// A server's records (no validated peer).
+    pub fn record(&mut self, link: &Link, server_role: &str, observer: &str) {
+        self.record_peer(link, server_role, observer, None)
     }
 
-    /// As `record`; a client passes the anchor's SPKI SHA-256 to record the validated peer.
-    pub fn record_peer(&mut self, link: &Link, server_role: &str, observer: &str, sni: &str, anchor_spki_sha256: Option<&str>) {
+    /// A client passes its configured anchor: the validated peer is reported only if the
+    /// peer's anchor identity (SHA-384 of the anchor's SPKI, B's `ValidatedPeer::anchor`) is that
+    /// anchor's, with the anchor SPKI's SHA-256.
+    pub fn record_peer(&mut self, link: &Link, server_role: &str, observer: &str, anchor: Option<&pki_validate::TrustAnchor>) {
         let c = &link.conn;
-        let conn_id = format!("c{}", link.id % 100000);
+        let conn_id = format!("c{}", link.tuple.0);
         let after = c.facts().is_some();
         if let Some(f) = c.facts() {
             let mut j = Json::new();
@@ -332,39 +393,49 @@ impl TlsRecords {
             j.key("server_role"); j.str(server_role); j.raw(",");
             j.key("observer"); j.str(observer); j.raw(",");
             j.key("source"); j.str("handshake"); j.raw(",");
-            j.key("sni"); j.str(sni); j.raw(",");
+            j.key("sni"); j.str(&text(f.sni())); j.raw(",");
             j.key("version"); j.str(&hex4(f.version())); j.raw(",");
             j.key("cipher_suite"); j.str(&hex4(f.suite())); j.raw(",");
             j.key("group"); j.str(&hex4(f.group())); j.raw(",");
             j.key("cv_scheme"); j.str(&hex4(f.cv_scheme())); j.raw(",");
             j.key("cert_sig_scheme"); j.str(&hex4(f.cert_scheme())); j.raw(",");
-            j.key("alpn"); j.str("http/1.1");
-            if let (Some(a), Some(p)) = (anchor_spki_sha256, f.peer().as_ref()) {
-                j.raw(",");
-                j.key("peer");
-                j.raw("{");
-                j.key("expected"); j.str(sni); j.raw(",");
-                j.key("leaf_sha256"); j.str(&sha256_hex(p.leaf_der())); j.raw(",");
-                j.key("anchor_spki_sha256"); j.str(a);
-                j.raw("}");
+            j.key("alpn"); j.str(&text(f.alpn())); j.raw(",");
+            tuple_json(&mut j, link.tuple);
+            if let (Some(a), Some(p)) = (anchor, f.peer().as_ref()) {
+                let mut id = [0u8; 48];
+                sha2::sha384(a.spki(), &mut id);
+                if p.anchor() == &id {
+                    j.raw(",");
+                    j.key("peer");
+                    j.raw("{");
+                    j.key("expected"); j.str(&text(p.identity())); j.raw(",");
+                    j.key("leaf_sha256"); j.str(&sha256_hex(p.leaf_der())); j.raw(",");
+                    j.key("anchor_spki_sha256"); j.str(&sha256_hex(a.spki()));
+                    j.raw("}");
+                }
             }
             j.raw("}");
             self.handshakes.push(j.out);
         }
-        if let Some(a) = c.alert() {
-            // D2 does not yet export who decided a failure or its category (F-CR9): the alert
-            // value and the transport are all this records. 0 is EOF before the handshake.
-            let other = if observer == "client" { "server" } else { "client" };
-            let ve = c.validation_error();
-            let (decided_by, category, alert) = if let Some(_) = ve {
+        let other = if observer == "client" { "server" } else { "client" };
+        let failure: Option<(&str, &str, &str)> = if let Some(a) = c.alert() {
+            // D2: Fail(a) is our alert iff a NetWrite follows in the same step; with none sent,
+            // a is the peer's alert, 0 for EOF before the handshake, or 80 for a local failure.
+            Some(if c.validation_error().is_some() {
                 (observer, "certificate", alert_name(a))
-            } else if a == 0 {
-                (if observer == "client" { "server" } else { "client" }, "transport_eof", "no_alert_sent")
             } else if c.alert_sent() {
                 (observer, "local", alert_name(a))
+            } else if a == 0 {
+                (other, "transport_eof", "no_alert_sent")
+            } else if a == 80 {
+                (observer, "local", "no_alert_sent")
             } else {
-                (if observer == "client" { "server" } else { "client" }, "peer_alert", alert_name(a))
-            };
+                (other, "peer_alert", alert_name(a))
+            })
+        } else {
+            None
+        };
+        if let Some((decided_by, category, alert)) = failure {
             let mut j = Json::new();
             j.raw("{");
             j.key("conn_id"); j.str(&conn_id); j.raw(",");
@@ -374,24 +445,44 @@ impl TlsRecords {
             j.key("decided_by"); j.str(decided_by); j.raw(",");
             j.key("category"); j.str(category); j.raw(",");
             j.key("alert"); j.str(alert); j.raw(",");
-            j.key("after_handshake"); j.bool(after);
-            if let Some(v) = ve {
+            j.key("after_handshake"); j.bool(after); j.raw(",");
+            tuple_json(&mut j, link.tuple);
+            if let Some(v) = c.validation_error() {
                 j.raw(",");
                 j.key("validation_error"); j.str(v);
             }
             j.raw("}");
-            let _ = other;
             self.failures.push(j.out);
         } else {
+            let sent = c.close_notify_sent();
+            let received = c.close_notify_received();
+            // PROFILE rev 6 D-T9: (a) injected loss, (b) timeout and broken adapter.
+            let ending = if link.injected_loss {
+                "injected_loss"
+            } else if link.timed_out {
+                "timeout"
+            } else if c.broken().is_some() {
+                BROKEN_ADAPTER
+            } else if sent && received {
+                "orderly"
+            } else if !received {
+                "truncated"
+            } else {
+                // The peer's close_notify arrived but ours was not sent before the transport
+                // ended: not orderly, and not a truncation of what we read.
+                BROKEN_ADAPTER
+            };
             let mut j = Json::new();
             j.raw("{");
             j.key("conn_id"); j.str(&conn_id); j.raw(",");
             j.key("server_role"); j.str(server_role); j.raw(",");
             j.key("observer"); j.str(observer); j.raw(",");
             j.key("source"); j.str("handshake"); j.raw(",");
-            j.key("close_notify_sent"); j.bool(c.close_notify_sent()); j.raw(",");
-            j.key("close_notify_received"); j.bool(c.close_notify_received()); j.raw(",");
-            j.key("after_handshake"); j.bool(after);
+            j.key("close_notify_sent"); j.bool(sent); j.raw(",");
+            j.key("close_notify_received"); j.bool(received); j.raw(",");
+            j.key("after_handshake"); j.bool(after); j.raw(",");
+            j.key("ending"); j.str(ending); j.raw(",");
+            tuple_json(&mut j, link.tuple);
             j.raw("}");
             self.closures.push(j.out);
         }
@@ -515,11 +606,23 @@ impl HttpsServer {
                 moved = true;
                 self.dispatched += 1;
                 match answer(&req, l.date.as_slice()) {
-                    Some(resp) => l.conn.respond(&resp, now),
+                    Some(resp) => {
+                        l.served = Some(Served {
+                            method: req.method,
+                            target: req.target.clone(),
+                            host: request_host(&req).unwrap_or_default(),
+                            status: resp.status,
+                            body_sha256: sha256_hex(resp.body.as_slice()),
+                        });
+                        l.conn.respond(&resp, now);
+                    }
                     None => finished = true,
                 }
             }
-            if l.done() || now > l.started + timeout_s {
+            if l.done() {
+                finished = true;
+            } else if now > l.started + timeout_s {
+                l.timed_out = true;
                 finished = true;
             }
         }
@@ -573,8 +676,15 @@ impl Fetch {
         moved
     }
 
-    pub fn done(&self, now: u64, timeout_s: u64) -> bool {
-        self.link.done() || now > self.link.started + timeout_s
+    pub fn done(&mut self, now: u64, timeout_s: u64) -> bool {
+        if self.link.done() {
+            return true;
+        }
+        if now > self.link.started + timeout_s {
+            self.link.timed_out = true;
+            return true;
+        }
+        false
     }
 }
 
@@ -955,4 +1065,14 @@ pub fn write_list(j: &mut Json, name: &str, records: &[String]) {
         j.raw(r.as_str());
     }
     j.raw("]");
+}
+
+/// The request's Host field value (the first; E has checked it equals the server's authority).
+pub fn request_host(r: &http1_types::Request) -> Option<Vec<u8>> {
+    for f in r.fields.iter() {
+        if f.name.len() == 4 && f.name.iter().zip(b"host".iter()).all(|(a, b)| a.to_ascii_lowercase() == *b) {
+            return Some(f.value.clone());
+        }
+    }
+    None
 }

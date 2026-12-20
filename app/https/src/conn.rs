@@ -695,6 +695,16 @@ impl Conn {
         }
     }
 
+    /// The server ends the exchange without its response (the CA's injected `response_delivery`
+    /// loss, PROFILE D-T9 (a)): E's output is never offered; our close_notify is sent, so the
+    /// connection still closes in order.
+    pub fn close_without_response(&mut self, now: u64) {
+        if let Side::SWriting(_) = &self.side {
+            self.side = Side::Gone;
+        }
+        self.app_close(now);
+    }
+
     /// Our close_notify, once.
     fn app_close(&mut self, now: u64) {
         if self.app_closed || self.tls_closed {

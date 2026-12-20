@@ -25,7 +25,7 @@
 // F-CR7 (D2): one `ServerConfig` serves one connection (`ServerCredential::for_connection`);
 // later connections are closed without TLS and counted (`refused_no_config`).
 
-use cat_dispatch::{cause_name, id_prefix, phase_name, resource_name, Ca, Clock, Dispatched, Inject, Path, Validation};
+use cat_dispatch::{cause_name, id_prefix, phase_name, resource_name, Ca, Clock, Dispatched, Inject, Validation};
 use cat_https::conn::ServerCredential;
 use cat_jose_c::CJose;
 use cat_nonce::OsNonces;
@@ -43,52 +43,52 @@ use tls_engine::ServerConfig;
 /// A connection that has not finished in this many seconds is dropped.
 const CONN_TIMEOUT_S: u64 = 60;
 
-/// The claims `ca` emits (rattle-cat README "Claims emitted in integration evidence", 28cfa94),
-/// the same in every scenario: (id, status, hypotheses). A constant table: never stronger than
-/// the README's rows.
-const T5_HYPOTHESES: &[&str] = &[
-    "A-ENT", "A-CLK", "A-RES", "A-KEY", "A-BOOT", "A-RUN", "H-WRAP-VERIFY", "H-WRAP-SIGN", "H-WRAP-KEYGEN",
-    "H-TAKEONCE", "H-MLDSA-VERIFY", "H-MLDSA-SIGN", "H-MLDSA-KEYGEN", "H-MLKEM", "H-SHA256", "H-AESGCM", "H-HKDF",
-    "C-EUF-CMA-MLDSA65", "C-EUF-CMA-MLDSA87", "C-IND-CCA-MLKEM768", "C-AEAD-AESGCM", "C-PRF-HMAC-SHA384", "C-CR-SHA2",
-    "C-TLS13-HANDSHAKE",
-];
-
-fn claims() -> Vec<(&'static str, &'static str, &'static [&'static str])> {
-    let mut v: Vec<(&'static str, &'static str, &'static [&'static str])> = vec![
-        ("T5", "reviewed", T5_HYPOTHESES),
-        ("T5-deny", "reviewed", T5_HYPOTHESES),
-        ("T5-lost", "reviewed", T5_HYPOTHESES),
-        ("I-1", "tested_only", &["H-WRAP-VERIFY"]),
-        ("I-2", "tested_only", &[]),
-        ("I-3", "proved_given", &["H-WRAP-VERIFY"]),
-        ("I-4", "tested_only", &["A-BOOT"]),
-        ("I-5", "proved", &[]),
-        ("I-6", "proved_given", &["H-WRAP-SIGN"]),
-        ("I-7", "tested_only", &["H-WRAP-VERIFY"]),
-        ("I-8", "reviewed", &["C-EUF-CMA-MLDSA65", "C-TLS13-HANDSHAKE", "C-AEAD-AESGCM", "A-KEY"]),
-        ("I-9", "reviewed", &["H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA65", "A-KEY"]),
-        ("I-R", "reviewed", &["H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA87", "A-KEY"]),
-        ("I-D", "reviewed", &[]),
-        ("I-L", "reviewed", &[]),
-    ];
-    for h in ["H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9", "H10", "H11", "H12"] {
-        v.push((h, "proved", &[]));
-    }
-    v.push(("RETRY", "tested_only", &[]));
-    v
+/// The claims `ca` emits: exactly acceptance/claims-matrix.json at c371b26 (rattle-cat README "Claims
+/// emitted in integration evidence", 7fda008; CR-9), the same in every scenario: (id, status, hypotheses,
+/// review). A constant table, generated from the matrix: never stronger than the README's rows.
+fn claims() -> Vec<(&'static str, &'static str, &'static [&'static str], Option<&'static str>)> {
+    vec![
+        ("T5", "reviewed", &["R-TLS-HIST", "R-APP", "A-ENT", "A-CLK", "A-RES", "A-KEY", "A-BOOT", "A-RUN", "H-WRAP-VERIFY", "H-WRAP-SIGN", "H-WRAP-KEYGEN", "H-TAKEONCE", "H-MLDSA-VERIFY", "H-MLDSA-SIGN", "H-MLDSA-KEYGEN", "H-MLKEM", "C-EUF-CMA-MLDSA65", "C-EUF-CMA-MLDSA87", "C-IND-CCA-MLKEM768", "C-AEAD-AESGCM", "C-PRF-HMAC-SHA384", "C-CR-SHA2", "C-TLS13-HANDSHAKE"], Some("astra-final-2026-12-20")),
+        ("T5-deny", "reviewed", &["R-TLS-HIST", "R-APP", "A-ENT", "A-CLK", "A-RES", "A-KEY", "A-BOOT", "A-RUN", "H-WRAP-VERIFY", "H-WRAP-SIGN", "H-WRAP-KEYGEN", "H-TAKEONCE", "H-MLDSA-VERIFY", "H-MLDSA-SIGN", "H-MLDSA-KEYGEN", "H-MLKEM", "C-EUF-CMA-MLDSA65", "C-EUF-CMA-MLDSA87", "C-IND-CCA-MLKEM768", "C-AEAD-AESGCM", "C-PRF-HMAC-SHA384", "C-CR-SHA2", "C-TLS13-HANDSHAKE"], Some("astra-final-2026-12-20")),
+        ("T5-lost", "reviewed", &["R-TLS-HIST", "R-APP", "A-ENT", "A-CLK", "A-RES", "A-KEY", "A-BOOT", "A-RUN", "H-WRAP-VERIFY", "H-WRAP-SIGN", "H-WRAP-KEYGEN", "H-TAKEONCE", "H-MLDSA-VERIFY", "H-MLDSA-SIGN", "H-MLDSA-KEYGEN", "H-MLKEM", "C-EUF-CMA-MLDSA65", "C-EUF-CMA-MLDSA87", "C-IND-CCA-MLKEM768", "C-AEAD-AESGCM", "C-PRF-HMAC-SHA384", "C-CR-SHA2", "C-TLS13-HANDSHAKE"], Some("astra-final-2026-12-20")),
+        ("I-1", "tested_only", &["A-BOOT", "H-WRAP-VERIFY", "R-TLS-HIST"], None),
+        ("I-2", "tested_only", &["R-APP"], None),
+        ("I-3", "proved_given", &["H-WRAP-VERIFY"], None),
+        ("I-4", "tested_only", &["A-BOOT", "R-TLS-HIST", "R-APP"], None),
+        ("I-5", "tested_only", &[], None),
+        ("I-6", "tested_only", &["H-WRAP-SIGN"], None),
+        ("I-7", "tested_only", &["H-WRAP-VERIFY"], None),
+        ("I-8", "reviewed", &["A-BOOT", "H-WRAP-VERIFY", "H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA65", "C-TLS13-HANDSHAKE", "C-AEAD-AESGCM", "A-KEY", "R-TLS-HIST", "R-APP"], Some("astra-final-2026-12-20")),
+        ("I-9", "reviewed", &["H-WRAP-VERIFY", "H-WRAP-SIGN", "H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA65", "A-KEY", "R-TLS-HIST"], Some("astra-final-2026-12-20")),
+        ("I-R", "reviewed", &["H-WRAP-SIGN", "H-WRAP-VERIFY", "H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA87", "A-KEY"], Some("astra-final-2026-12-20")),
+        ("I-D", "reviewed", &["A-BOOT", "H-WRAP-VERIFY", "H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA65", "C-TLS13-HANDSHAKE", "C-AEAD-AESGCM", "A-KEY", "R-TLS-HIST", "R-APP"], Some("astra-final-2026-12-20")),
+        ("I-L", "reviewed", &["A-BOOT", "H-WRAP-VERIFY", "H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA65", "C-TLS13-HANDSHAKE", "C-AEAD-AESGCM", "A-KEY", "R-TLS-HIST", "R-APP"], Some("astra-final-2026-12-20")),
+        ("H1", "proved", &[], None),
+        ("H2", "proved", &[], None),
+        ("H3", "proved", &[], None),
+        ("H4", "proved", &[], None),
+        ("H5", "proved", &[], None),
+        ("H6", "proved", &[], None),
+        ("H7", "proved", &[], None),
+        ("H8", "proved", &[], None),
+        ("H9", "proved", &[], None),
+        ("H10", "proved", &[], None),
+        ("H11", "proved", &[], None),
+        ("H12", "proved", &[], None),
+        ("RETRY", "tested_only", &[], None),
+    ]
 }
 
 fn claim_records() -> Vec<String> {
     let mut out = Vec::new();
-    for (id, status, hyps) in claims() {
+    for (id, status, hyps, review) in claims() {
         let mut j = Json::new();
         j.raw("{");
         j.key("id"); j.str(id); j.raw(",");
         j.key("status"); j.str(status);
-        // CR-8: every `reviewed` claim names its review (schema v2, fd09912); no other does.
-        if status == "reviewed" {
+        if let Some(r) = review {
             j.raw(",");
-            j.key("review"); j.str("astra-w0-r1-r2-theorem-rev3");
+            j.key("review"); j.str(r);
         }
         if !hyps.is_empty() {
             j.raw(",");
@@ -118,7 +118,10 @@ impl Clock for Wall {
 
 struct Seen {
     authenticated: bool,
-    finalize_decided: bool,
+    csr_verified: bool,
+    transitioned: bool,
+    signer: bool,
+    leaf: bool,
     socket: bool,
     handshake: bool,
     http: bool,
@@ -220,7 +223,7 @@ fn main() -> u8 {
     let mut committed = false;
     let mut seq: u32 = 0;
     let mut records = TlsRecords::new();
-    let mut seen = Seen { authenticated: false, finalize_decided: false, socket: false, handshake: false, http: false, dispatched: false, refused_no_config: 0 };
+    let mut seen = Seen { authenticated: false, csr_verified: false, transitioned: false, signer: false, leaf: false, socket: false, handshake: false, http: false, dispatched: false, refused_no_config: 0 };
     let mut link: Option<Link> = None;
     let mut next_id: u32 = 0;
     let stop = path(dir, "stop");
@@ -247,7 +250,6 @@ fn main() -> u8 {
                 seen.handshake = true;
             }
             if let Some(req) = l.conn.take_request() {
-                seen.http = true;
                 seen.dispatched = true;
                 moved = true;
                 let pag = matches!(req.method, Method::Post) && jws_payload_empty(req.body.as_slice());
@@ -259,20 +261,30 @@ fn main() -> u8 {
                     Dispatched::Faulted => (None, None, true),
                     Dispatched::Dropped => (None, None, true),
                 };
-                if let Some(p) = path {
-                    match p {
-                        Path::Refused(_) => seen.authenticated = true,
-                        Path::Decided => seen.authenticated = true,
-                        _ => {}
-                    }
+                // CR-9 #3: no item is credited from the Path tag (a refusal may never have called
+                // verify_jws); `authenticate`, `verify_jws` and `verify_csr` come only from the
+                // dispatcher's proved success observations.
+                let _ = path;
+                let x = ca.crossed();
+                if x.authenticated {
+                    seen.authenticated = true;
+                }
+                if x.csr_verified {
+                    seen.csr_verified = true;
+                }
+                if x.transitions > 0 {
+                    seen.transitioned = true;
+                }
+                if x.signer_runs > 0 {
+                    seen.signer = true;
+                }
+                if x.leaves > 0 {
+                    seen.leaf = true;
                 }
                 match resp {
                     Some(r) => {
                         let loc = header(&r, b"Location").map(|v| v.to_vec());
                         if let Some(c) = classify(req.method, req.target.as_slice(), pag, loc.as_deref()) {
-                            if c.operation == "finalize" {
-                                seen.finalize_decided = true;
-                            }
                             seq += 1;
                             let disp = if dropped { ("dropped", Some("response_delivery")) } else { ("sent", None) };
                             responses.push(http_record(seq, l.id, "ca", &c, Some(r.status), problem_of(r.body.as_slice()), Some(disp)));
@@ -286,7 +298,10 @@ fn main() -> u8 {
                             }
                         }
                         if dropped {
-                            finished = true;
+                            // D-T9 (a): the response is lost, the connection closes in order
+                            // (our close_notify, no response bytes).
+                            l.injected_loss = true;
+                            l.conn.close_without_response(now);
                         } else {
                             l.conn.respond(&r, now);
                         }
@@ -306,13 +321,20 @@ fn main() -> u8 {
                     }
                 }
             }
-            if l.done() || now > l.started + CONN_TIMEOUT_S {
+            if l.done() {
+                finished = true;
+            } else if now > l.started + CONN_TIMEOUT_S {
+                l.timed_out = true;
                 finished = true;
             }
         }
         if finished {
             if let Some(mut l) = link.take() {
-                records.record(&l, "ca", "server", "cat.test");
+                // E's server success: it wrote the whole response to a dispatched request.
+                if l.conn.http_responded() {
+                    seen.http = true;
+                }
+                records.record(&l, "ca", "server");
                 // F-CR7: the one configuration back from `Server::retire`, for the next connection.
                 cred.give_back(l.conn.retire_config());
             }
@@ -347,18 +369,23 @@ fn main() -> u8 {
     if seen.dispatched {
         items.push("ca:dispatch");
     }
+
+    // CR-9 #3: each from the dispatcher's proved per-dispatch success observation (`Ca::crossed`).
     if seen.authenticated {
         items.push("ca:authenticate");
         items.push("ca:verify_jws");
     }
-    if ca.transitions() > 0 {
+    if seen.transitioned {
         items.push("ca:transition");
     }
-    if seen.finalize_decided {
+    if seen.csr_verified {
         items.push("ca:verify_csr");
     }
-    if committed {
+
+    if seen.leaf {
         items.push("ca:issue_leaf");
+    }
+    if seen.signer {
         items.push("ca:signer");
     }
     for (i, it) in items.iter().enumerate() {
