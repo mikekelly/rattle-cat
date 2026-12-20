@@ -12,4 +12,5 @@ pub mod Denial
 pub mod Stable
 pub mod Request
 pub mod Orders
+pub mod Names
 pub mod Laws

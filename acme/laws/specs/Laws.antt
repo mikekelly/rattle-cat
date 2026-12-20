@@ -10,7 +10,7 @@ from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?
 from Rattle.cat_acme_twin.specs.State use
     Account, Config, DenyAll, Ok200, Op, OpId, Order, OrderId, OrderR, Reply, State, Uncertain, bytes_eqb,
-    Approve, ApprovedLeafProfile, Reservation, Decision, Deny, unauthorized, key_in, order_at, stage_is, Issued, Intermediate, Token, Acme, issuer_eqb, IssuerId, Root
+    Approve, ApprovedLeafProfile, Authz, Reservation, names_eqb, tbs_eqb, Decision, Deny, unauthorized, key_in, order_at, stage_is, Issued, Intermediate, Token, Acme, issuer_eqb, IssuerId, Root
 from Rattle.cat_acme_twin.specs.Op use
     reservation_of,
     NotSigned, OpInput, Reconcile, Sign, actions, invoked, not_invoked, op_step, successes
@@ -26,9 +26,11 @@ from Rattle.cat_acme_laws.specs.Denial use InvD, denied-sound, invd-run, q8
 from Rattle.cat_acme_laws.specs.Stable use
     OpKept, dispatch-len, dispatch-ops-len, expire-len, keep-issued, keep-ops, keep-records, keep-store, q6, q6-new,
     q6-self, vkeep, vkeep-dispatch, vkeep-expire
+from Rattle.cat_acme_laws.specs.Names use
+    InvN, InvT, az_named, invn-run, invt-run, named-order, q12, q12-new, q12-self, reservation-names, tok_ok
 from Rattle.cat_acme_laws.specs.Request use approve-is, built-is, q7, q7-new, q7-self, window_of
 from Rattle.cat_acme_laws.specs.Orders use InvK, InvO, invk-run, invo-run, order_facts
-from Rattle.cat_acme_laws.specs.Sound use bytes_eqb-sound, names_eqb-sound
+from Rattle.cat_acme_laws.specs.Sound use bytes_eqb-sound, names_eqb-sound, tbs_eqb-sound
 from Rattle.cat_acme_laws.specs.Keys use csr-unknown, Inv11, inv11-all, inv11-bootstrap, issuer_leaf, keys-fixed
 from Rattle.cat_acme_laws.specs.Deny use Inv8, approves, inv8-all
 from Rattle.cat_acme_laws.specs.Inv1 use Inv1, OpOk, bootstrap-is, inv1-all, inv1-bootstrap, oid
@@ -341,3 +343,62 @@ H7 cfg root inter leaf s0 es b i p e em =
       (x, r, names_eqb-sound p.request.csr.names x.names (grind only (r, of)),
        let a : x.account.ix ≡ p.request.account.ix = grind only (r, of) in grind only a,
        grind only (r, of), grind only (r, of))
+
+-- H12: at every state reached, every order names exactly `[cfg.allowed]` and every authorization
+-- `cfg.allowed`, which is not `cfg.reserved` (as bytes); every stored policy request's CSR, every
+-- reservation's CSR and TBS (`prepare_leaf`'s input) and every token's TBS name exactly
+-- `[cfg.allowed]`. So none names `cfg.reserved`.
+pub H12 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0
+  → ((j : ℕ) (x : Order) → get_elem? (run cfg s0 es).orders j ≡ Some x
+       → (x.names ≡ [ cfg.allowed ]) × (bytes_eqb cfg.allowed cfg.reserved ≡ false))
+    × ((k : ℕ) (z : Authz) → get_elem? (run cfg s0 es).authzs k ≡ Some z
+       → (z.name ≡ cfg.allowed) × (bytes_eqb cfg.allowed cfg.reserved ≡ false))
+    × ((i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p
+       → (p.request.csr.names ≡ [ cfg.allowed ]) × (bytes_eqb cfg.allowed cfg.reserved ≡ false)
+         × ((r : Reservation) → p.reservation ≡ Some r → (r.csr.names ≡ [ cfg.allowed ]) × (r.tbs.names ≡ [ cfg.allowed ])))
+    × ((k : ℕ) (t : Token) → get_elem? (run cfg s0 es).tokens k ≡ Some t → t.tbs.names ≡ [ cfg.allowed ])
+H12 cfg root inter leaf s0 es b =
+  let e0 = bootstrap-is cfg root inter leaf s0 b in
+  let iN : InvN cfg (run cfg s0 es) = invn-run cfg s0 es (rw e0 (λ j x f. absurd (grind only f), λ k z f. absurd (grind only f))) in
+  let io : InvO (run cfg s0 es) = invo-run cfg s0 es (λ j y f. absurd (grind only (e0, f))) in
+  let iT : InvT (run cfg s0 es) =
+        invt-run cfg s0 es (λ j y f. absurd (grind only (e0, f))) (λ k t f. absurd (grind only (e0, f))) in
+  let ops-part : (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p
+       → (p.request.csr.names ≡ [ cfg.allowed ]) × (bytes_eqb cfg.allowed cfg.reserved ≡ false)
+         × ((r : Reservation) → p.reservation ≡ Some r → (r.csr.names ≡ [ cfg.allowed ]) × (r.tbs.names ≡ [ cfg.allowed ])) =
+        λ i p e. op-names i p e (io i p e) (allops-reached q12 q12-new q12-self cfg root inter leaf s0 es b i p e) in
+  (λ j x e. named-order cfg x (iN.0 j x e),
+   λ k z e. (bytes_eqb-sound z.name cfg.allowed (grind only (iN.1 k z e)), grind only (iN.1 k z e)),
+   ops-part,
+   λ k t e. tok-names t (iT k t e))
+  where
+    op-names : (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → order_facts (run cfg s0 es) p ≡ true
+      → q12 cfg p ≡ true
+      → (p.request.csr.names ≡ [ cfg.allowed ]) × (bytes_eqb cfg.allowed cfg.reserved ≡ false)
+        × ((r : Reservation) → p.reservation ≡ Some r → (r.csr.names ≡ [ cfg.allowed ]) × (r.tbs.names ≡ [ cfg.allowed ]))
+    op-names i p e of q = go (order_at (run cfg s0 es) p.order) refl
+      where
+        go : (y : Option Order) → order_at (run cfg s0 es) p.order ≡ y
+          → (p.request.csr.names ≡ [ cfg.allowed ]) × (bytes_eqb cfg.allowed cfg.reserved ≡ false)
+            × ((r : Reservation) → p.reservation ≡ Some r → (r.csr.names ≡ [ cfg.allowed ]) × (r.tbs.names ≡ [ cfg.allowed ]))
+        go None r = absurd (grind only (of, r))
+        go (Some x) r =
+          let iN = invn-run cfg s0 es (rw (bootstrap-is cfg root inter leaf s0 b) (λ j y f. absurd (grind only f), λ k z f. absurd (grind only f))) in
+          let nx = named-order cfg x (iN.0 p.order.ix x r) in
+          let pn : p.request.csr.names ≡ x.names = names_eqb-sound p.request.csr.names x.names (grind only (of, r)) in
+          (pn ∙ nx.0, nx.1, λ rr er. let w = reservation-names cfg p rr q er in (w.0 ∙ pn ∙ nx.0, w.1 ∙ pn ∙ nx.0))
+    tok-names : (t : Token) → tok_ok (run cfg s0 es) t ≡ true → t.tbs.names ≡ [ cfg.allowed ]
+    tok-names t h = go (get_elem? (run cfg s0 es).ops t.op.ix) refl
+      where
+        go : (y : Option Op) → get_elem? (run cfg s0 es).ops t.op.ix ≡ y → t.tbs.names ≡ [ cfg.allowed ]
+        go None q = absurd (grind only (h, q))
+        go (Some p) q = g p.reservation refl
+          where
+            g : (y : Option Reservation) → p.reservation ≡ y → t.tbs.names ≡ [ cfg.allowed ]
+            g None rr = absurd (grind only (h, q, rr))
+            g (Some r) rr =
+              let tt : t.tbs ≡ r.tbs = tbs_eqb-sound t.tbs r.tbs (grind only (h, q, rr)) in
+              let io = invo-run cfg s0 es (λ j y f. absurd (grind only (bootstrap-is cfg root inter leaf s0 b, f))) in
+              let w = op-names t.op.ix p q (io t.op.ix p q) (allops-reached q12 q12-new q12-self cfg root inter leaf s0 es b t.op.ix p q) in
+              ap (λ x. x.names) tt ∙ (w.2 r rr).1
