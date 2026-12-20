@@ -1,0 +1,881 @@
+//! The whole transition (rattle-cat docs/PLAN.md §A.4): expiry (row X), the request rows R1–R11,
+//! `ChallengeResult` (row C) and the operation sub-machine (`op::op_transition`), proved to be
+//! the twin's `step` (acme/twin/specs/Acme.antt) on the whole twin `State`, for every input that
+//! a `u64` can carry out (`specs.cat.fits`); for the others it fails closed.
+//!
+//! Lists that expiry changes are rebuilt from copies, one element at a time, as the twin's
+//! `expire_*` map them; each request row mirrors its twin definition.
+
+use core::marker::Model;
+use crate::op::{bytes_eq, copy, copy_csr, copy_names, names_eq, op_transition, stage_code};
+use crate::{
+    Account, AccountId, Authz, AuthzId, AuthzStatus, CertId, Challenge, ChallengeId,
+    ChallengeStatus, Config, Csr, CsrError, CsrFault, Effect, HttpReply, Op, OpId, OpInput, Order,
+    OrderId, OrderStatus, Outcome, PolicyRequest, Problem, Profile, Resource, Stage, StaleReason,
+    State,
+};
+
+ghost { from native.List use get_elem? };
+
+// ---- Inputs (Acme.antt)
+
+#[derive(Drop)]
+pub enum Principal {
+    ByAccount(AccountId),
+    NewAccountKey(Vec<u8>),
+}
+
+impl Model for Principal {
+    ghost Value = { specs.acme.Principal };
+    ghost ByAccount = { λ a. specs.acme.ByAccount a };
+    ghost NewAccountKey = { λ k. specs.acme.NewAccountKey k };
+}
+
+#[derive(Drop)]
+pub enum Operation {
+    NewAccount,
+    NewOrder(Vec<Vec<u8>>, Vec<u8>),
+    GetAccount(AccountId),
+    GetOrders(AccountId),
+    GetOrder(OrderId),
+    GetAuthz(AuthzId),
+    GetChallenge(ChallengeId),
+    RespondChallenge(ChallengeId),
+    GetCert(CertId),
+    Finalize(OrderId, Vec<u8>),
+    OtherOperation,
+}
+
+impl Model for Operation {
+    ghost Value = { specs.acme.Operation };
+    ghost NewAccount = { specs.acme.NewAccount };
+    ghost NewOrder = { λ ns tok. specs.acme.NewOrder ns tok };
+    ghost GetAccount = { λ b. specs.acme.GetAccount b };
+    ghost GetOrders = { λ b. specs.acme.GetOrders b };
+    ghost GetOrder = { λ o. specs.acme.GetOrder o };
+    ghost GetAuthz = { λ z. specs.acme.GetAuthz z };
+    ghost GetChallenge = { λ c. specs.acme.GetChallenge c };
+    ghost RespondChallenge = { λ c. specs.acme.RespondChallenge c };
+    ghost GetCert = { λ k. specs.acme.GetCert k };
+    ghost Finalize = { λ o der. specs.acme.Finalize o der };
+    ghost OtherOperation = { specs.acme.OtherOperation };
+}
+
+#[derive(Drop)]
+pub struct AcmeRequest {
+    pub principal: Principal,
+    pub operation: Operation,
+}
+
+impl Model for AcmeRequest {
+    ghost Value = { specs.acme.AcmeRequest };
+    ghost AcmeRequest = { λ principal operation. record { principal = principal; operation = operation } };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Validity {
+    Valid,
+    Invalid,
+}
+
+impl Model for Validity {
+    ghost Value = { specs.acme.Validity };
+    ghost Valid = { specs.acme.Valid };
+    ghost Invalid = { specs.acme.Invalid };
+}
+
+/// The twin's `Input` but for the signer's, which go to the signer stand-in (`op::signer_run`,
+/// `op::signer_drop`) with their `SignAuthorization`: the twin's `step` on a `SignerIn` input is
+/// `signer_step` on the state as it is (Acme.antt `prepare`, `dispatch`).
+#[derive(Drop)]
+pub enum Input {
+    Request(AcmeRequest, Option<Result<Csr, CsrError>>),
+    ChallengeResult(ChallengeId, u64, Validity),
+    OpIn(OpInput),
+}
+
+impl Model for Input {
+    ghost Value = { specs.acme.Input };
+    ghost Request = { λ q csr. specs.acme.Request q csr };
+    ghost ChallengeResult = { λ c n v. specs.acme.ChallengeResult c n v };
+    ghost OpIn = { λ i. specs.acme.OpIn i };
+}
+
+// ---- Statuses (Acme.antt)
+
+#[total]
+fn order_open(st: OrderStatus) -> bool
+    ensures { result ≡ specs.acme.order_open st }
+{
+    match st {
+        OrderStatus::Pending => true,
+        OrderStatus::Ready => true,
+        OrderStatus::Processing => false,
+        OrderStatus::Valid => false,
+        OrderStatus::Invalid => false,
+    }
+}
+
+#[total]
+fn order_is_pending(st: OrderStatus) -> bool
+    ensures { result ≡ specs.acme.order_is_pending st }
+{
+    match st {
+        OrderStatus::Pending => true,
+        OrderStatus::Ready => false,
+        OrderStatus::Processing => false,
+        OrderStatus::Valid => false,
+        OrderStatus::Invalid => false,
+    }
+}
+
+#[total]
+fn order_is_ready(st: OrderStatus) -> bool
+    ensures { result ≡ specs.acme.order_is_ready st }
+{
+    match st {
+        OrderStatus::Pending => false,
+        OrderStatus::Ready => true,
+        OrderStatus::Processing => false,
+        OrderStatus::Valid => false,
+        OrderStatus::Invalid => false,
+    }
+}
+
+#[total]
+fn authz_is_pending(st: AuthzStatus) -> bool
+    ensures { result ≡ specs.acme.authz_is_pending st }
+{
+    match st {
+        AuthzStatus::Pending => true,
+        AuthzStatus::Valid => false,
+        AuthzStatus::Invalid => false,
+    }
+}
+
+#[total]
+fn authz_is_valid(st: AuthzStatus) -> bool
+    ensures { result ≡ specs.acme.authz_is_valid st }
+{
+    match st {
+        AuthzStatus::Pending => false,
+        AuthzStatus::Valid => true,
+        AuthzStatus::Invalid => false,
+    }
+}
+
+#[total]
+fn chal_live(st: ChallengeStatus) -> bool
+    ensures { result ≡ specs.acme.chal_live st }
+{
+    match st {
+        ChallengeStatus::Pending => true,
+        ChallengeStatus::Processing => true,
+        ChallengeStatus::Valid => false,
+        ChallengeStatus::Invalid => false,
+    }
+}
+
+#[total]
+fn chal_is_pending(st: ChallengeStatus) -> bool
+    ensures { result ≡ specs.acme.chal_is_pending st }
+{
+    match st {
+        ChallengeStatus::Pending => true,
+        ChallengeStatus::Processing => false,
+        ChallengeStatus::Valid => false,
+        ChallengeStatus::Invalid => false,
+    }
+}
+
+#[total]
+fn chal_is_processing(st: ChallengeStatus) -> bool
+    ensures { result ≡ specs.acme.chal_is_processing st }
+{
+    match st {
+        ChallengeStatus::Pending => false,
+        ChallengeStatus::Processing => true,
+        ChallengeStatus::Valid => false,
+        ChallengeStatus::Invalid => false,
+    }
+}
+
+// ---- Copies
+
+#[total]
+fn copy_ids(ids: &[AuthzId]) -> Vec<AuthzId>
+    ensures { result ≡ ids.now }
+{
+    let mut out = Vec::new();
+    for &z in ids {
+        out.push(z);
+    }
+    out
+}
+
+#[total]
+fn copy_order(x: &Order) -> Order
+    ensures { result ≡ x.now }
+{
+    Order {
+        account: x.account,
+        names: copy_names(&x.names),
+        status: x.status,
+        created: x.created,
+        expires: x.expires,
+        authzs: copy_ids(&x.authzs),
+        op: x.op,
+        cert: x.cert,
+        error: x.error,
+    }
+}
+
+#[total]
+fn copy_authz(z: &Authz) -> Authz
+    ensures { result ≡ z.now }
+{
+    Authz {
+        order: z.order,
+        account: z.account,
+        name: copy(&z.name),
+        status: z.status,
+        created: z.created,
+        expires: z.expires,
+        challenge: z.challenge,
+    }
+}
+
+#[total]
+fn copy_challenge(c: &Challenge) -> Challenge
+    ensures { result ≡ c.now }
+{
+    Challenge {
+        authz: c.authz,
+        token: copy(&c.token),
+        status: c.status,
+        attempt: c.attempt,
+        validated: c.validated,
+        error: c.error,
+    }
+}
+
+// ---- Row X: expiry
+
+#[total]
+fn authz_due(now: u64, z: &Authz) -> bool
+    ensures { result ≡ specs.acme.authz_due now z.now }
+{
+    authz_is_pending(z.status) && z.expires <= now
+}
+
+#[total]
+fn any_due(now: u64, zs: &[Authz], ids: &[AuthzId]) -> bool
+    ensures { result ≡ specs.acme.any_due now zs.now ids.now }
+{
+    for &i in ids {
+        if i.ix < zs.len() && authz_due(now, &zs[i.ix]) {
+            return true;
+        }
+    }
+    false
+}
+
+#[total]
+fn expire_orders(now: u64, zs: &[Authz], orders: &[Order]) -> Vec<Order>
+    ensures { result ≡ specs.acme.expire_orders now zs.now orders.now }
+{
+    let mut out = Vec::new();
+    for x in orders {
+        let mut y = copy_order(x);
+        if (order_open(x.status) && x.expires <= now) || (order_is_pending(x.status) && any_due(now, zs, &x.authzs)) {
+            y.status = OrderStatus::Invalid;
+        }
+        out.push(y);
+    }
+    out
+}
+
+#[total]
+fn expire_authzs(now: u64, zs: &[Authz]) -> Vec<Authz>
+    ensures { result ≡ specs.acme.expire_authzs now zs.now }
+{
+    let mut out = Vec::new();
+    for z in zs {
+        let mut y = copy_authz(z);
+        if authz_due(now, z) {
+            y.status = AuthzStatus::Invalid;
+        }
+        out.push(y);
+    }
+    out
+}
+
+#[total]
+fn expire_challenges(now: u64, zs: &[Authz], cs: &[Challenge]) -> Vec<Challenge>
+    ensures { result ≡ specs.acme.expire_challenges now zs.now cs.now }
+{
+    let mut out = Vec::new();
+    for c in cs {
+        let mut y = copy_challenge(c);
+        let due = if c.authz.ix < zs.len() { authz_due(now, &zs[c.authz.ix]) } else { false };
+        if chal_live(c.status) && due {
+            y.status = ChallengeStatus::Invalid;
+        }
+        out.push(y);
+    }
+    out
+}
+
+/// Row X, first in every transition but the signer's.
+#[total]
+pub fn expire(s: &mut State, now: u64)
+    ensures { s.new ≡ specs.acme.expire now s.old }
+{
+    let orders = expire_orders(now, &s.authzs, &s.orders);
+    let challenges = expire_challenges(now, &s.authzs, &s.challenges);
+    let authzs = expire_authzs(now, &s.authzs);
+    s.orders = orders;
+    s.authzs = authzs;
+    s.challenges = challenges;
+}
+
+// ---- Lookups and ownership
+
+#[total]
+fn account_of_key(k: &[u8], accounts: &[Account]) -> Option<AccountId>
+    ensures { result ≡ specs.acme.account_of_key k.now 0 accounts.now }
+{
+    let mut i: usize = 0;
+    while i < accounts.len() {
+        if bytes_eq(&accounts[i].key, k) {
+            return Some(AccountId { ix: i });
+        }
+        i += 1;
+    }
+    None
+}
+
+#[total]
+fn key_in(k: &[u8], keys: &[Vec<u8>]) -> bool
+    ensures { result ≡ specs.st.key_in k.now keys.now }
+{
+    for x in keys {
+        if bytes_eq(k, x) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether k is an account's key: `key_in k (account_keys accounts)`.
+#[total]
+fn account_key_in(k: &[u8], accounts: &[Account]) -> bool
+    ensures { result ≡ specs.st.key_in k.now (specs.acme.account_keys accounts.now) }
+{
+    for x in accounts {
+        if bytes_eq(k, &x.key) {
+            return true;
+        }
+    }
+    false
+}
+
+#[total]
+fn owner_of_order(s: &State, o: OrderId) -> Option<AccountId>
+    ensures { result ≡ elim (specs.st.order_at s.now o) [ None ↦ None | Some x ↦ Some x.account ] }
+{
+    if o.ix < s.orders.len() { Some(s.orders[o.ix].account) } else { None }
+}
+
+#[total]
+fn owner_of_authz(s: &State, z: AuthzId) -> Option<AccountId>
+    ensures { result ≡ specs.acme.owner_of_authz s.now z }
+{
+    if z.ix < s.authzs.len() { Some(s.authzs[z.ix].account) } else { None }
+}
+
+#[total]
+fn owner_of_challenge(s: &State, c: ChallengeId) -> Option<AccountId>
+    ensures { result ≡ specs.acme.owner_of_challenge s.now c }
+{
+    if c.ix < s.challenges.len() { owner_of_authz(s, s.challenges[c.ix].authz) } else { None }
+}
+
+#[total]
+fn owner_of_cert(s: &State, k: CertId) -> Option<AccountId>
+    ensures { result ≡ specs.acme.owner_of_cert s.now k }
+{
+    if k.ix < s.store.len() { owner_of_order(s, s.store[k.ix].order) } else { None }
+}
+
+#[total]
+fn reply(r: HttpReply) -> (Vec<Effect>, Outcome)
+    ensures { (result.0 ≡ []) × (result.1 ≡ specs.st.Reply r) }
+{
+    (Vec::new(), Outcome::Reply(r))
+}
+
+#[total]
+fn refuse(code: u64, p: Problem) -> (Vec<Effect>, Outcome)
+    ensures { (result.0 ≡ []) × (result.1 ≡ specs.st.Reply (specs.st.Fail code p)) }
+{
+    (Vec::new(), Outcome::Reply(HttpReply::Fail(code, p)))
+}
+
+/// R5–R7, R9: unknown → 404; not the owner → 403 unauthorized; else 200.
+#[total]
+fn owned_get(s: &State, a: AccountId, owner: Option<AccountId>, res: Resource) -> (Vec<Effect>, Outcome)
+    ensures { (s.now, result.0, result.1) ≡ specs.acme.owned_get s.now a owner res }
+{
+    match owner {
+        None => refuse(404, Problem::Malformed),
+        Some(b) => {
+            if a.ix == b.ix { reply(HttpReply::Ok200(res)) } else { refuse(403, Problem::Unauthorized) }
+        }
+    }
+}
+
+// ---- R1: newAccount
+
+#[total]
+fn new_account(cfg: &Config, s: &mut State, k: Vec<u8>) -> (Vec<Effect>, Outcome)
+    ensures { (s.new, result.0, result.1) ≡ specs.acme.new_account cfg.now s.old k }
+{
+    match account_of_key(&k, &s.accounts) {
+        Some(a) => reply(HttpReply::Ok200(Resource::AccountR(a))),
+        None => {
+            if bytes_eq(&k, &s.issuer_keys.root) || (bytes_eq(&k, &s.issuer_keys.intermediate)
+                || (key_in(&k, &s.leaf_keys) || key_in(&k, &s.csr_keys))) {
+                return refuse(400, Problem::BadPublicKey);
+            }
+            if cfg.max_accounts <= s.accounts.len() as u64 {
+                return refuse(500, Problem::ServerInternal);
+            }
+            let a = AccountId { ix: s.accounts.len() };
+            s.accounts.push(Account { key: k });
+            reply(HttpReply::Created201(Resource::AccountR(a)))
+        }
+    }
+}
+
+// ---- R2: newOrder
+
+#[total]
+fn new_order(cfg: &Config, s: &mut State, a: AccountId, ns: Vec<Vec<u8>>, tok: Vec<u8>, now: u64) -> (Vec<Effect>, Outcome)
+    ensures fits {
+        specs.cat.op_fits cfg.now s.old (specs.acme.NewOrder ns tok) now ≡ true
+        → (s.new, result.0, result.1) ≡ specs.acme.new_order cfg.now s.old a ns tok now
+    }
+{
+    if ns.len() != 1 {
+        return refuse(400, Problem::Malformed);
+    }
+    let n = &ns[0];
+    if bytes_eq(n, &cfg.reserved) || !bytes_eq(n, &cfg.allowed) {
+        return refuse(400, Problem::RejectedIdentifier);
+    }
+    if cfg.max_orders <= s.orders.len() as u64 {
+        return refuse(500, Problem::ServerInternal);
+    }
+    if now > u64::MAX - cfg.lifetime {
+        return refuse(500, Problem::ServerInternal);
+    }
+    let expires = now + cfg.lifetime;
+    let o = OrderId { ix: s.orders.len() };
+    let z = AuthzId { ix: s.authzs.len() };
+    let c = ChallengeId { ix: s.challenges.len() };
+    let mut ids = Vec::new();
+    ids.push(z);
+    let mut names = Vec::new();
+    names.push(copy(n));
+    s.orders.push(Order {
+        account: a,
+        names,
+        status: OrderStatus::Pending,
+        created: now,
+        expires,
+        authzs: ids,
+        op: None,
+        cert: None,
+        error: None,
+    });
+    s.authzs.push(Authz {
+        order: o,
+        account: a,
+        name: copy(n),
+        status: AuthzStatus::Pending,
+        created: now,
+        expires,
+        challenge: c,
+    });
+    s.challenges.push(Challenge {
+        authz: z,
+        token: tok,
+        status: ChallengeStatus::Pending,
+        attempt: 0,
+        validated: None,
+        error: None,
+    });
+    reply(HttpReply::Created201(Resource::OrderR(o)))
+}
+
+// ---- R8: respond to a challenge
+
+#[total]
+fn authz_pending_at(s: &State, z: AuthzId) -> bool
+    ensures { result ≡ specs.acme.authz_pending_at s.now z }
+{
+    if z.ix < s.authzs.len() { authz_is_pending(s.authzs[z.ix].status) } else { false }
+}
+
+#[total]
+fn account_key(s: &State, a: AccountId) -> Vec<u8>
+    ensures { result ≡ specs.acme.account_key s.now a }
+{
+    if a.ix < s.accounts.len() { copy(&s.accounts[a.ix].key) } else { Vec::new() }
+}
+
+#[total]
+fn respond(s: &mut State, c: ChallengeId, k: Vec<u8>) -> (Vec<Effect>, Outcome)
+    ensures fits {
+        elim (get_elem? s.old.challenges c.ix) [ None ↦ ⊤ | Some x ↦ x.attempt + 1 < 18446744073709551616 ]
+        → (s.new, result.0, result.1) ≡ specs.acme.respond s.old c k
+    }
+{
+    if c.ix >= s.challenges.len() {
+        return refuse(404, Problem::Malformed);
+    }
+    let attempt = s.challenges[c.ix].attempt;
+    if !(chal_is_pending(s.challenges[c.ix].status) && authz_pending_at(&*s, s.challenges[c.ix].authz)) {
+        return reply(HttpReply::Ok200(Resource::ChallengeR(c)));
+    }
+    if attempt == u64::MAX {
+        return refuse(500, Problem::ServerInternal);
+    }
+    let token = copy(&s.challenges[c.ix].token);
+    {
+        let x = &mut s.challenges[c.ix];
+        x.status = ChallengeStatus::Processing;
+        x.attempt = attempt + 1;
+    }
+    let mut effects = Vec::new();
+    effects.push(Effect::ValidateChallenge(c, attempt + 1, token, k));
+    (effects, Outcome::Reply(HttpReply::Ok200(Resource::ChallengeR(c))))
+}
+
+// ---- R10: finalize
+
+#[total]
+fn all_authzs_valid(now: u64, zs: &[Authz], ids: &[AuthzId]) -> bool
+    ensures { result ≡ specs.acme.all_authzs_valid now zs.now ids.now }
+{
+    for &i in ids {
+        if i.ix >= zs.len() {
+            return false;
+        }
+        if !(authz_is_valid(zs[i.ix].status) && now < zs[i.ix].expires) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn open_stage(st: Stage) -> bool
+    ensures { result ≡ specs.acme.open_stage st }
+{
+    let k = stage_code(st);
+    k == 0 || (k == 1 || (k == 2 || k == 3))
+}
+
+#[total]
+fn outstanding(ops: &[Op]) -> u64
+    ensures { result ≡ specs.acme.outstanding ops.now }
+{
+    let mut n: u64 = 0;
+    for p in ops {
+        if open_stage(p.stage) {
+            n += 1;
+        }
+    }
+    n
+}
+
+#[total]
+fn finalize_csr(cfg: &Config, s: &mut State, a: AccountId, o: OrderId, der: Vec<u8>, c: Csr, now: u64) -> (Vec<Effect>, Outcome)
+    ensures {
+        (x : specs.st.Order) → get_elem? s.old.orders o.ix ≡ Some x
+        → (s.new, result.0, result.1) ≡ specs.acme.finalize_csr cfg.now s.old a o x der c now
+    }
+{
+    if o.ix >= s.orders.len() {
+        return refuse(404, Problem::Malformed);
+    }
+    if !bytes_eq(&c.der, &der) {
+        return refuse(400, Problem::BadCsr(CsrFault::DerMismatch));
+    }
+    if !names_eq(&c.names, &s.orders[o.ix].names) {
+        return refuse(400, Problem::BadCsr(CsrFault::Kind(CsrError::NameMismatch)));
+    }
+    if account_key_in(&c.public, &s.accounts) || (bytes_eq(&c.public, &s.issuer_keys.root)
+        || (bytes_eq(&c.public, &s.issuer_keys.intermediate) || key_in(&c.public, &s.leaf_keys))) {
+        return refuse(400, Problem::BadCsr(CsrFault::Kind(CsrError::KeyProhibited)));
+    }
+    if !all_authzs_valid(now, &s.authzs, &s.orders[o.ix].authzs) {
+        return refuse(403, Problem::OrderNotReady);
+    }
+    if cfg.max_outstanding <= outstanding(&s.ops) {
+        return refuse(500, Problem::ServerInternal);
+    }
+    // accept_finalize
+    let op = OpId { ix: s.ops.len() };
+    let effect_request = PolicyRequest {
+        op,
+        account: a,
+        order: o,
+        csr: copy_csr(&c),
+        profile: Profile::ApprovedLeafProfile,
+    };
+    let public = copy(&c.public);
+    s.ops.push(Op {
+        order: o,
+        account: a,
+        request: PolicyRequest { op, account: a, order: o, csr: c, profile: Profile::ApprovedLeafProfile },
+        payload_der: der,
+        finalized_at: now,
+        stage: Stage::PolicyPending,
+        decision: None,
+        reservation: None,
+        emitted: 0,
+        acks: 0,
+        signatures: 0,
+        commits: 0,
+    });
+    {
+        let x = &mut s.orders[o.ix];
+        x.status = OrderStatus::Processing;
+        x.op = Some(op);
+    }
+    s.csr_keys.push(public);
+    let mut effects = Vec::new();
+    effects.push(Effect::EvaluatePolicy(effect_request));
+    (effects, Outcome::NoReply)
+}
+
+#[total]
+fn finalize(cfg: &Config, s: &mut State, a: AccountId, o: OrderId, der: Vec<u8>, csr: Option<Result<Csr, CsrError>>, now: u64) -> (Vec<Effect>, Outcome)
+    ensures { (s.new, result.0, result.1) ≡ specs.acme.finalize cfg.now s.old a o der csr now }
+{
+    if o.ix >= s.orders.len() {
+        return refuse(404, Problem::Malformed);
+    }
+    if a.ix != s.orders[o.ix].account.ix {
+        return refuse(403, Problem::Unauthorized);
+    }
+    if !order_is_ready(s.orders[o.ix].status) {
+        return refuse(403, Problem::OrderNotReady);
+    }
+    match csr {
+        None => refuse(500, Problem::ServerInternal),
+        Some(Err(k)) => refuse(400, Problem::BadCsr(CsrFault::Kind(k))),
+        Some(Ok(c)) => finalize_csr(cfg, s, a, o, der, c, now),
+    }
+}
+
+// ---- The request rows
+
+#[total]
+fn account_request(cfg: &Config, s: &mut State, a: AccountId, op: Operation, csr: Option<Result<Csr, CsrError>>, now: u64) -> (Vec<Effect>, Outcome)
+    ensures fits {
+        specs.cat.op_fits cfg.now s.old op now ≡ true
+        → (s.new, result.0, result.1) ≡ specs.acme.account_request cfg.now s.old a op csr now
+    }
+{
+    match op {
+        Operation::NewAccount => refuse(400, Problem::Malformed),
+        Operation::NewOrder(ns, tok) => {
+            if a.ix < s.accounts.len() {
+                new_order(cfg, s, a, ns, tok, now)
+            } else {
+                refuse(400, Problem::AccountDoesNotExist)
+            }
+        }
+        Operation::GetAccount(b) => {
+            if b.ix < s.accounts.len() {
+                if a.ix == b.ix { reply(HttpReply::Ok200(Resource::AccountR(b))) } else { refuse(403, Problem::Unauthorized) }
+            } else {
+                refuse(404, Problem::Malformed)
+            }
+        }
+        Operation::GetOrders(b) => {
+            if b.ix < s.accounts.len() {
+                if a.ix == b.ix { reply(HttpReply::Ok200(Resource::OrderListR(b))) } else { refuse(403, Problem::Unauthorized) }
+            } else {
+                refuse(404, Problem::Malformed)
+            }
+        }
+        Operation::GetOrder(o) => owned_get(&*s, a, owner_of_order(&*s, o), Resource::OrderR(o)),
+        Operation::GetAuthz(z) => owned_get(&*s, a, owner_of_authz(&*s, z), Resource::AuthzR(z)),
+        Operation::GetChallenge(c) => owned_get(&*s, a, owner_of_challenge(&*s, c), Resource::ChallengeR(c)),
+        Operation::RespondChallenge(c) => match owner_of_challenge(&*s, c) {
+            None => refuse(404, Problem::Malformed),
+            Some(b) => {
+                if a.ix == b.ix {
+                    let k = account_key(&*s, a);
+                    respond(s, c, k)
+                } else {
+                    refuse(403, Problem::Unauthorized)
+                }
+            }
+        },
+        Operation::GetCert(k) => owned_get(&*s, a, owner_of_cert(&*s, k), Resource::CertR(k)),
+        Operation::Finalize(o, der) => finalize(cfg, s, a, o, der, csr, now),
+        Operation::OtherOperation => refuse(400, Problem::Malformed),
+    }
+}
+
+#[total]
+fn key_request(cfg: &Config, s: &mut State, k: Vec<u8>, op: Operation) -> (Vec<Effect>, Outcome)
+    ensures { (s.new, result.0, result.1) ≡ specs.acme.key_request cfg.now s.old k op }
+{
+    match op {
+        Operation::NewAccount => new_account(cfg, s, k),
+        Operation::NewOrder(_, _) => refuse(400, Problem::AccountDoesNotExist),
+        Operation::GetAccount(_) => refuse(400, Problem::Malformed),
+        Operation::GetOrders(_) => refuse(400, Problem::Malformed),
+        Operation::GetOrder(_) => refuse(400, Problem::Malformed),
+        Operation::GetAuthz(_) => refuse(400, Problem::Malformed),
+        Operation::GetChallenge(_) => refuse(400, Problem::Malformed),
+        Operation::RespondChallenge(_) => refuse(400, Problem::Malformed),
+        Operation::GetCert(_) => refuse(400, Problem::Malformed),
+        Operation::Finalize(_, _) => refuse(400, Problem::Malformed),
+        Operation::OtherOperation => refuse(400, Problem::Malformed),
+    }
+}
+
+// ---- Row C: `ChallengeResult`
+
+#[total]
+fn all_valid(zs: &[Authz], ids: &[AuthzId]) -> bool
+    ensures { result ≡ specs.acme.all_valid zs.now ids.now }
+{
+    for &i in ids {
+        if i.ix >= zs.len() {
+            return false;
+        }
+        if !authz_is_valid(zs[i.ix].status) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn challenge_result(s: &mut State, c: ChallengeId, n: u64, v: Validity, now: u64) -> (Vec<Effect>, Outcome)
+    ensures { (s.new, result.0, result.1) ≡ specs.acme.challenge_result s.old c n v now }
+{
+    if c.ix >= s.challenges.len() {
+        return (Vec::new(), Outcome::Stale(StaleReason::NoSuchId));
+    }
+    if !chal_is_processing(s.challenges[c.ix].status) {
+        return (Vec::new(), Outcome::Stale(StaleReason::WrongStage));
+    }
+    if n != s.challenges[c.ix].attempt {
+        return (Vec::new(), Outcome::Stale(StaleReason::Mismatch));
+    }
+    let zi = s.challenges[c.ix].authz;
+    if zi.ix >= s.authzs.len() {
+        return (Vec::new(), Outcome::Stale(StaleReason::Mismatch));
+    }
+    if !authz_is_pending(s.authzs[zi.ix].status) {
+        return (Vec::new(), Outcome::Stale(StaleReason::Mismatch));
+    }
+    let o = s.authzs[zi.ix].order;
+    match v {
+        Validity::Valid => {
+            {
+                let x = &mut s.challenges[c.ix];
+                x.status = ChallengeStatus::Valid;
+                x.validated = Some(now);
+            }
+            s.authzs[zi.ix].status = AuthzStatus::Valid;
+            if o.ix < s.orders.len() {
+                if order_is_pending(s.orders[o.ix].status) && all_valid(&s.authzs, &s.orders[o.ix].authzs) {
+                    s.orders[o.ix].status = OrderStatus::Ready;
+                }
+            }
+        }
+        Validity::Invalid => {
+            {
+                let x = &mut s.challenges[c.ix];
+                x.status = ChallengeStatus::Invalid;
+                x.error = Some(Problem::Unauthorized);
+            }
+            s.authzs[zi.ix].status = AuthzStatus::Invalid;
+            if o.ix < s.orders.len() {
+                if order_is_pending(s.orders[o.ix].status) {
+                    s.orders[o.ix].status = OrderStatus::Invalid;
+                }
+            }
+        }
+    }
+    (Vec::new(), Outcome::Applied)
+}
+
+// ---- The step
+
+/// Whether `transition` can follow the twin on this input (`specs.cat.fits`).
+#[total]
+fn fits(cfg: &Config, s: &State, input: &Input, now: u64) -> bool
+    ensures { result ≡ specs.cat.fits cfg.now s.now input.now now }
+{
+    match input {
+        Input::Request(q, _) => match &q.operation {
+            Operation::NewAccount => true,
+            Operation::NewOrder(_, _) => now <= u64::MAX - cfg.lifetime,
+            Operation::GetAccount(_) => true,
+            Operation::GetOrders(_) => true,
+            Operation::GetOrder(_) => true,
+            Operation::GetAuthz(_) => true,
+            Operation::GetChallenge(_) => true,
+            Operation::RespondChallenge(c) => {
+                if c.ix < s.challenges.len() { s.challenges[c.ix].attempt < u64::MAX } else { true }
+            }
+            Operation::GetCert(_) => true,
+            Operation::Finalize(_, _) => true,
+            Operation::OtherOperation => true,
+        },
+        Input::ChallengeResult(_, _, _) => true,
+        Input::OpIn(_) => true,
+    }
+}
+
+/// One input of A: exactly the twin's `step` (expiry at `now`, then the row), whenever a `u64`
+/// can carry it out; otherwise expiry, then 500 serverInternal with nothing else changed.
+#[total]
+pub fn transition(s: &mut State, cfg: &Config, input: Input, now: u64) -> (Vec<Effect>, Outcome)
+    ensures fits {
+        specs.cat.fits cfg.now (specs.acme.expire now s.old) input now ≡ true
+        → (s.new, result.0, result.1) ≡ specs.acme.step cfg.now s.old input now
+    }
+    ensures overflow {
+        specs.cat.fits cfg.now (specs.acme.expire now s.old) input now ≡ false
+        → (s.new, result.0, result.1) ≡ specs.acme.refuse (specs.acme.expire now s.old) 500 specs.st.serverInternal
+    }
+{
+    expire(s, now);
+    if !fits(cfg, &*s, &input, now) {
+        return refuse(500, Problem::ServerInternal);
+    }
+    match input {
+        Input::Request(q, csr) => {
+            let AcmeRequest { principal, operation } = q;
+            match principal {
+                Principal::ByAccount(a) => account_request(cfg, s, a, operation, csr, now),
+                Principal::NewAccountKey(k) => key_request(cfg, s, k, operation),
+            }
+        }
+        Input::ChallengeResult(c, n, v) => challenge_result(s, c, n, v, now),
+        Input::OpIn(i) => op_transition(s, cfg, i, now),
+    }
+}

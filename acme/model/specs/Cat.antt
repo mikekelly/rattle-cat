@@ -1,0 +1,36 @@
+-- What `cat_acme::acme::transition` adds to the twin: the inputs whose natural-number arithmetic
+-- the twin does without bound, and a `u64` cannot hold. `fits` is false exactly when R2 would
+-- give an order and an authorization `expires = now + lifetime` of 2^64 or more, or R8 would
+-- give a challenge `attempt + 1` of 2^64 or more; then the Rattle transition fails closed
+-- (500 serverInternal, nothing but expiry changed). The twin has no such row yet (PLAN §A.6;
+-- Astra's review: "Move the overflow cases from §A.6 into §A.4").
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], false, ltb, true, ℕ, ◌+◌, ◌≡◌
+from native.List use get_elem?
+from Rattle.cat_acme_twin.specs.State use Config, State
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ChallengeResult, Finalize, GetAccount, GetAuthz, GetCert, GetChallenge, GetOrder,
+    GetOrders, Input, NewAccount, NewOrder, OpIn, Operation, OtherOperation, Request,
+    RespondChallenge, SignerIn
+
+abbrev pub op_fits : Config → State → Operation → ℕ → Bool
+op_fits cfg s NewAccount now = true
+op_fits cfg s (NewOrder ns tok) now = ltb (now + cfg.lifetime) 18446744073709551616
+op_fits cfg s (GetAccount b) now = true
+op_fits cfg s (GetOrders b) now = true
+op_fits cfg s (GetOrder o) now = true
+op_fits cfg s (GetAuthz z) now = true
+op_fits cfg s (GetChallenge c) now = true
+op_fits cfg s (RespondChallenge c) now = elim (get_elem? s.challenges c.ix) [
+    None ↦ true
+  | Some x ↦ ltb (x.attempt + 1) 18446744073709551616 ]
+op_fits cfg s (GetCert k) now = true
+op_fits cfg s (Finalize o der) now = true
+op_fits cfg s OtherOperation now = true
+
+abbrev pub fits : Config → State → Input → ℕ → Bool
+fits cfg s (Request q csr) now = op_fits cfg s q.operation now
+fits cfg s (ChallengeResult c n v) now = true
+fits cfg s (OpIn i) now = true
+fits cfg s (SignerIn i) now = true

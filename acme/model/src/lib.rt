@@ -18,6 +18,7 @@ use core::marker::Model;
 pub mod op;
 pub mod fixture;
 pub mod view;
+pub mod acme;
 
 // ---- Identifiers (§A.2: distinct newtypes, indices into the state's lists)
 

@@ -4,7 +4,15 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.cat_acme.crate.given use
     op-copy-given, op-copy_names-given, op-bytes_eq-given, op-names_eq-given, op-invoked-given,
     op-not_invoked-given, op-failed_record-given, op-ok_record-given, op-token_for-given,
-    op-without-given, view-actions-given, view-successes-given
+    op-without-given, view-actions-given, view-successes-given, acme-copy_ids-given,
+    acme-any_due-given, acme-expire_orders-given, acme-expire_authzs-given,
+    acme-expire_challenges-given, acme-account_of_key-given, acme-key_in-given,
+    acme-account_key_in-given, acme-all_authzs_valid-given, acme-all_valid-given,
+    acme-outstanding-given
+from Rattle.cat_acme_twin.specs.State use key_in
+from Rattle.cat_acme_twin.specs.Acme use
+    any_due, expire_orders, expire_authzs, expire_challenges, account_of_key, account_keys,
+    all_authzs_valid, all_valid, outstanding
 from Rattle.cat_acme_twin.specs.State use bytes_eqb, names_eqb
 from Rattle.cat_acme_twin.specs.Op use invoked, not_invoked, failed_record, ok_record, token_for, without, actions, successes
 from Prim.Native.Nat use suc, zero
@@ -81,4 +89,63 @@ abbrev pub view-successes {𝓁} : view-successes-given {𝓁, _}
 view-successes = record {
   loop-r = λ now. (now.n + successes now.o now.r-iterator ≡ successes now.o now.records.now)
     × (now.n + length now.r-iterator ≤ length now.records.now);
+}
+
+abbrev pub acme-copy_ids {𝓁} : acme-copy_ids-given {𝓁, _}
+acme-copy_ids = record {
+  loop-z = λ now. now.out ++ now.z-iterator ≡ now.ids.now;
+}
+
+abbrev pub acme-any_due {𝓁} : acme-any_due-given {𝓁, _}
+acme-any_due = record {
+  loop-i = λ now. any_due now.now now.zs.now now.ids.now ≡ any_due now.now now.zs.now now.i-iterator;
+}
+
+abbrev pub acme-expire_orders {𝓁} : acme-expire_orders-given {𝓁, _}
+acme-expire_orders = record {
+  loop-x = λ now. now.out ++ expire_orders now.now now.zs.now now.x-iterator ≡ expire_orders now.now now.zs.now now.orders.now;
+}
+
+abbrev pub acme-expire_authzs {𝓁} : acme-expire_authzs-given {𝓁, _}
+acme-expire_authzs = record {
+  loop-z = λ now. now.out ++ expire_authzs now.now now.z-iterator ≡ expire_authzs now.now now.zs.now;
+}
+
+abbrev pub acme-expire_challenges {𝓁} : acme-expire_challenges-given {𝓁, _}
+acme-expire_challenges = record {
+  loop-c = λ now. now.out ++ expire_challenges now.now now.zs.now now.c-iterator ≡ expire_challenges now.now now.zs.now now.cs.now;
+}
+
+-- The answer on the whole is the answer on what is left after i, counting from i.
+abbrev pub acme-account_of_key {𝓁} : acme-account_of_key-given {𝓁, _}
+acme-account_of_key = record {
+  loop-i = λ now. (now.i ≤ length now.accounts.now)
+    × (account_of_key now.k.now 0 now.accounts.now ≡ account_of_key now.k.now now.i (drop now.i now.accounts.now));
+  loop-i-measure = λ now. length now.accounts - now.i;
+}
+
+abbrev pub acme-key_in {𝓁} : acme-key_in-given {𝓁, _}
+acme-key_in = record {
+  loop-x = λ now. key_in now.k.now now.keys.now ≡ key_in now.k.now now.x-iterator;
+}
+
+abbrev pub acme-account_key_in {𝓁} : acme-account_key_in-given {𝓁, _}
+acme-account_key_in = record {
+  loop-x = λ now. key_in now.k.now (account_keys now.accounts.now) ≡ key_in now.k.now (account_keys now.x-iterator);
+}
+
+abbrev pub acme-all_authzs_valid {𝓁} : acme-all_authzs_valid-given {𝓁, _}
+acme-all_authzs_valid = record {
+  loop-i = λ now. all_authzs_valid now.now now.zs.now now.ids.now ≡ all_authzs_valid now.now now.zs.now now.i-iterator;
+}
+
+abbrev pub acme-all_valid {𝓁} : acme-all_valid-given {𝓁, _}
+acme-all_valid = record {
+  loop-i = λ now. all_valid now.zs.now now.ids.now ≡ all_valid now.zs.now now.i-iterator;
+}
+
+abbrev pub acme-outstanding {𝓁} : acme-outstanding-given {𝓁, _}
+acme-outstanding = record {
+  loop-p = λ now. (now.n + outstanding now.p-iterator ≡ outstanding now.ops.now)
+    × (now.n + length now.p-iterator ≤ length now.ops.now);
 }

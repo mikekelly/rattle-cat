@@ -4,13 +4,13 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
 from std.List use append-nil, append_assoc
-from native.List use get_elem?-eq-none
+from native.List use get_elem?, get_elem?-eq-none, set
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], drop, eqb, false, length, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    Bool, List, None, Option, Some, [], drop, eqb, false, length, true, ℕ, ◌&&◌, ◌||◌, ◌++◌, ◌+◌, ◌-◌,
     ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌
 from std.Path use refl, ap, sym
-from Rattle.cat_acme_twin.specs.State use bytes_eqb, names_eqb
+from Rattle.cat_acme_twin.specs.State use bytes_eqb, names_eqb, key_in
 
 -- Lists of different lengths are never equal.
 pub bytes_eqb-lengths : (a b : List ℕ) → ¬ (length a ≡ length b) → bytes_eqb a b ≡ false
@@ -33,6 +33,17 @@ drop-all [] i le = grind
 drop-all (x ∷ xs) zero le = absurd (omega only le)
 drop-all (x ∷ xs) (suc i) le = grind (drop-all xs i (omega only le))
 
+-- Whether a key is in two lists, one after the other.
+pub key_in-append : (k : List ℕ) (xs ys : List (List ℕ)) → key_in k (xs ++ ys) ≡ (key_in k xs || key_in k ys)
+key_in-append k [] ys = refl
+key_in-append k (x ∷ xs) ys = grind (key_in-append k xs ys)
+
+-- Writing back the element that is there changes nothing.
+pub set-found : {A : Type 0} (xs : List A) (i : ℕ) {x : A} → get_elem? xs i ≡ Some x → set xs i x ≡ xs
+set-found [] i h = refl
+set-found (y ∷ ys) zero h = grind (h)
+set-found (y ∷ ys) (suc n) h = grind (set-found ys n h)
+
 pub ruleset default_tactic =
   (auto, append-nil, append_assoc, get_elem?-eq-none, drop_next, drop-all, bytes_eqb-lengths,
-   names_eqb-lengths)
+   names_eqb-lengths, key_in-append, set-found)
