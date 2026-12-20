@@ -1,0 +1,66 @@
+-- RETRY (A's side of `badNonce` retry): expiry is idempotent and monotone, so a step evaluated at
+-- its own time from a state already expired at an earlier time is the same step.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.Bool use leb-eq-true_iff
+from native.List use get_elem?
+from Rattle.cat_acme_twin.specs.State use Authz, AuthzId, Config, Order, State
+from Rattle.cat_acme_twin.specs.Acme use
+    Input, any_due, authz_due, dispatch, expire, expire_authz, expire_authzs, expire_order,
+    expire_orders, step
+
+pub authz-twice : (t1 t2 : ℕ) (z : Authz) → t1 ≤ t2 → expire_authz t2 (expire_authz t1 z) ≡ expire_authz t2 z
+authz-twice t1 t2 z h = grind
+
+pub authzs-twice : (t1 t2 : ℕ) (zs : List Authz) → t1 ≤ t2
+  → expire_authzs t2 (expire_authzs t1 zs) ≡ expire_authzs t2 zs
+authzs-twice t1 t2 [] h = refl
+authzs-twice t1 t2 (z ∷ zs) h = grind (authz-twice t1 t2 z h, authzs-twice t1 t2 zs h)
+
+pub authzs-at : (t : ℕ) (zs : List Authz) (i : ℕ)
+  → get_elem? (expire_authzs t zs) i ≡ elim (get_elem? zs i) [ None ↦ None | Some z ↦ Some (expire_authz t z) ]
+authzs-at t [] i = refl
+authzs-at t (z ∷ zs) zero = refl
+authzs-at t (z ∷ zs) (suc i) = authzs-at t zs i
+
+-- Due at t1 ⇒ due at t2.
+pub due-mono : (t1 t2 : ℕ) (zs : List Authz) (ids : List AuthzId) → t1 ≤ t2
+  → any_due t1 zs ids ≡ true → any_due t2 zs ids ≡ true
+due-mono t1 t2 zs [] h d = d
+due-mono t1 t2 zs (i ∷ is) h d = grind (due-mono t1 t2 zs is h)
+
+-- Nothing due at t1 ⇒ expiring at t1 first changes nothing that is due at t2.
+pub due-after : (t1 t2 : ℕ) (zs : List Authz) (ids : List AuthzId) → t1 ≤ t2
+  → any_due t1 zs ids ≡ false → any_due t2 (expire_authzs t1 zs) ids ≡ any_due t2 zs ids
+due-after t1 t2 zs [] h d = refl
+due-after t1 t2 zs (i ∷ is) h d = grind (due-after t1 t2 zs is h, authzs-at t1 zs i.ix)
+
+pub order-twice : (t1 t2 : ℕ) (zs : List Authz) (o : Order) → t1 ≤ t2
+  → expire_order t2 (expire_authzs t1 zs) (expire_order t1 zs o) ≡ expire_order t2 zs o
+order-twice t1 t2 zs o h = go (any_due t1 zs o.authzs) refl
+  where
+    go : (b : Bool) → any_due t1 zs o.authzs ≡ b
+      → expire_order t2 (expire_authzs t1 zs) (expire_order t1 zs o) ≡ expire_order t2 zs o
+    go true d = grind (d, due-mono t1 t2 zs o.authzs h d)
+    go false d = grind (d, due-after t1 t2 zs o.authzs h d)
+
+pub orders-twice : (t1 t2 : ℕ) (zs : List Authz) (os : List Order) → t1 ≤ t2
+  → expire_orders t2 (expire_authzs t1 zs) (expire_orders t1 zs os) ≡ expire_orders t2 zs os
+orders-twice t1 t2 zs [] h = refl
+orders-twice t1 t2 zs (o ∷ os) h = grind (order-twice t1 t2 zs o h, orders-twice t1 t2 zs os h)
+
+-- Expiry is idempotent and monotone.
+pub expire-twice : (t1 t2 : ℕ) (s : State) → t1 ≤ t2 → expire t2 (expire t1 s) ≡ expire t2 s
+expire-twice t1 t2 s h = grind (orders-twice t1 t2 s.authzs s.orders h, authzs-twice t1 t2 s.authzs h)
+
+pub expire-idem : (t : ℕ) (s : State) → expire t (expire t s) ≡ expire t s
+expire-idem t s = expire-twice t t s (omega)
+
+-- RETRY: a step at t2 from the state expired at t1 ≤ t2 is the step at t2 from the state itself.
+pub RETRY : (cfg : Config) (s : State) (i : Input) (t1 t2 : ℕ) → t1 ≤ t2
+  → step cfg (expire t1 s) i t2 ≡ step cfg s i t2
+RETRY cfg s i t1 t2 h = ap (λ x. dispatch cfg x i t2) (expire-twice t1 t2 s h)

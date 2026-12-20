@@ -5,4 +5,5 @@ pub mod Steps
 pub mod Keys
 pub mod Link
 pub mod Sound
+pub mod Retry
 pub mod Laws
