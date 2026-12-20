@@ -1,0 +1,35 @@
+-- What the dispatcher's contracts say (rattle-cat docs/PLAN-F.md §2.4 and revision 2).
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, true, ℕ, ◌&&◌, ◌||◌, ◌∷◌, ◌≡◌
+from Rattle.cat_acme_twin.specs.State use bytes_eqb
+from Rattle.cat_nonce.specs.Model use same
+from Rattle.cat_auth.specs.Auth use lowered
+from Rattle.rfc9112.specs.Message use Field
+
+-- The dispatcher's key table for `KeyLookup` (one row per account: its `kid` URL, its index and
+-- its key): the first row whose `kid` is exactly the header's.
+abbrev pub find_kid : List (List ℕ × ℕ × List ℕ) → List ℕ → Option (ℕ × List ℕ)
+find_kid [] k = None
+find_kid (e ∷ es) k = cond (bytes_eqb e.0 k) (Some (e.1, e.2)) (find_kid es k)
+
+-- Whether a key is a row's key.
+abbrev pub known_in : List (List ℕ × ℕ × List ℕ) → List ℕ → Bool
+known_in [] pk = false
+known_in (e ∷ es) pk = bytes_eqb e.2 pk || known_in es pk
+
+-- ---- (b) The one finalization path: exactly one `Replay-Nonce` field (RFC 9110 §5.1: field
+-- names compare case-insensitively).
+
+-- "replay-nonce"
+abbrev pub REPLAY_NONCE : List ℕ
+REPLAY_NONCE = [ 114, 101, 112, 108, 97, 121, 45, 110, 111, 110, 99, 101 ]
+
+abbrev pub is_nonce : Field → Bool
+is_nonce f = same (lowered f.name) REPLAY_NONCE
+
+-- How many fields are named `Replay-Nonce`.
+abbrev pub nonce_count : List Field → ℕ
+nonce_count [] = 0
+nonce_count (f ∷ fs) = cond (is_nonce f) (suc (nonce_count fs)) (nonce_count fs)

@@ -18,7 +18,7 @@ use core::marker::Model;
 use cat_acme::acme::{transition, AcmeRequest, Input, Operation, Principal as APrincipal, Validity};
 use cat_acme::{
     AccountId, AuthzId, CertId, ChallengeId, Completion, Config, Csr, CsrError, Decision, Effect,
-    HttpReply, OpId, OpInput, OrderId, Outcome, Policy, Problem, Profile, SignError, State,
+    HttpReply, OpId, OpInput, OrderId, Outcome, Policy, Problem, Profile, SignAuthorization, SignError, State,
 };
 use cat_auth::{authenticate, Payload, Payloads, Principal, Refusal, Route, Target};
 use cat_jose_api::{Jose, KeyLookup, ProtectedNonce};
@@ -29,11 +29,12 @@ use cat_wire::route::{route, Endpoint};
 use cat_wire::{Allow, CType, Head, Rendered};
 use http1_types::{Field, Method, Request, Response};
 use pki_csr::{CsrRefusal, VerifiedCsr};
-use pki_x509::issue::IssuerIds;
+use pki_x509::issue::{IssuerIds, PreparedCertificate, SerialAlloc};
 use rattle_http_shared::keys::{Entropy, Public65, TlsLeafKey};
 use rattle_http_shared::sig::{self, CryptoLog, LogIds};
 
 ghost { from Rattle.cat_acme_twin.specs.State use bytes_eqb };
+ghost { use Rattle.rfc9112.specs.Message as msg };
 
 /// The clock: sampled once per timed transition (PLAN-F revision 2, B7).
 pub trait Clock {
@@ -92,13 +93,24 @@ pub enum Dispatched {
     Dropped,
 }
 
-/// The CA.
+/// A's state, the production configuration and the signer, with the **serial invariant**
+/// (F-R2 B5): B's intermediate serial counter is A's `next_serial.intermediate`, and the
+/// configuration's serial limit is phase 1's 2^63. A `Core` is rebuilt (and the invariant proved)
+/// after every transition and every signer execution.
+#[derive(Drop)]
+pub struct Core {
+    acme: State,
+    signer: Signer,
+    cfg: Config,
+    ghost serials: { signer.4.1 ≡ acme.next_serial.intermediate.value },
+    ghost limit: { cfg.serial_limit ≡ 9223372036854775808 },
+}
+
+/// The CA. `core` is `None` only while a dispatch holds it (never between dispatches).
 #[derive(Drop)]
 pub struct Ca {
     nonces: NonceStore,
-    acme: State,
-    cfg: Config,
-    signer: Signer,
+    core: Option<Core>,
     transitions: u64,
     csrs: Vec<Option<VerifiedCsr>>,
     ders: Vec<Vec<u8>>,
@@ -259,11 +271,10 @@ impl Ca {
         };
         let (state, leaf_key, root_der, inter_der, leaf_der, _log) = boot.into_parts();
         let cfg = cat_acme::production::production_config(policy, signer.int_info().not_after());
+        let core = Core { acme: state, signer, cfg };
         let ca = Ca {
             nonces: NonceStore::new(),
-            acme: state,
-            cfg,
-            signer,
+            core: Some(core),
             transitions: 0,
             csrs: Vec::new(),
             ders: Vec::new(),
@@ -274,9 +285,12 @@ impl Ca {
         Some((ca, Boot { leaf_key, root_der, inter_der, leaf_der }))
     }
 
-    /// A's state (read only: counters, orders, the store).
-    pub fn state(&self) -> &State {
-        &self.acme
+    /// A's state (read only: counters, orders, the store); `None` never between dispatches.
+    pub fn state(&self) -> Option<&State> {
+        match &self.core {
+            Some(c) => Some(&c.acme),
+            None => None,
+        }
     }
 
     /// The number of `transition` calls so far.
@@ -298,26 +312,25 @@ impl Ca {
     }
 }
 
-/// One timed transition of A: the clock sampled once, the call counted (fail closed at the
-/// counter's end: no transition, `500`).
-fn step<C: Clock>(ca: &mut Ca, input: Input, clock: &mut C) -> (Vec<Effect>, Outcome, u64) {
+/// One timed transition of A on the core: the clock sampled once (B7), the call counted (fail
+/// closed at the counter's end: no transition, `500`), and B's intermediate serial taken exactly
+/// when A allocated one (P1, P1b), so the core's serial invariant holds again.
+fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C)
+    -> (Core, Vec<Effect>, Outcome, u64, Option<SerialAlloc>)
+{
     let now = clock.now();
-    if ca.transitions == u64::MAX {
-        drop_input(&mut ca.acme, input);
-        return (Vec::new(), Outcome::Reply(HttpReply::Fail(500, Problem::ServerInternal)), now);
+    if *transitions == u64::MAX {
+        return (core, Vec::new(), Outcome::Reply(HttpReply::Fail(500, Problem::ServerInternal)), now, None);
     }
-    ca.transitions += 1;
-    let (effects, out) = transition(&mut ca.acme, &ca.cfg, input, now);
-    (effects, out, now)
-}
-
-/// An input not run: a linear authorization inside it is dropped through A's state update.
-fn drop_input(_s: &mut State, input: Input) {
-    match input {
-        Input::Request(_, _) => {}
-        Input::ChallengeResult(_, _, _) => {}
-        Input::OpIn(_) => {}
-    }
+    *transitions += 1;
+    let Core { acme, signer, cfg } = core;
+    let mut acme = acme;
+    let mut signer = signer;
+    let before = cat_acme::view::next_intermediate(&acme);
+    let (effects, out) = transition(&mut acme, &cfg, input, now);
+    let after = cat_acme::view::next_intermediate(&acme);
+    let alloc = if after == before { None } else { signer.take_serial() };
+    (Core { acme, signer, cfg }, effects, out, now, alloc)
 }
 
 /// The effects of a step: at most one of each kind (A's rows emit at most one effect).
@@ -330,158 +343,171 @@ enum Pending {
 
 /// Takes apart a step's effects. A `Sign` authorization, if any, is returned (P1 emits it
 /// alone); the others become `Pending`. A second authorization (never) is dropped unexecuted
-/// through A's state update.
-fn sort(s: &mut State, mut effects: Vec<Effect>) -> (Pending, Option<cat_acme::SignAuthorization>) {
-    let mut pending = Pending::Nothing;
-    let mut auth = None;
-    loop {
-        match effects.pop() {
-            None => break,
-            Some(Effect::EvaluatePolicy(r)) => pending = Pending::Policy(r.op),
-            Some(Effect::ValidateChallenge(c, n, _, _)) => pending = Pending::Validate(c, n),
-            Some(Effect::Sign(a)) => {
-                match auth {
-                    None => auth = Some(a),
-                    Some(old) => {
-                        auth = Some(old);
-                        let _ = cat_acme::signer::record_signer_drop(s, a);
-                    }
-                }
-            }
+/// through A's state update, which moves no serial.
+fn sort(s: &mut State, mut effects: Vec<Effect>, pending: Pending, auth: Option<SignAuthorization>)
+    -> (Pending, Option<SignAuthorization>)
+    ensures { s.new.next_serial ≡ s.old.next_serial }
+{
+    match effects.pop() {
+        None => {
+            effects.destroy_empty();
+            (pending, auth)
         }
+        Some(Effect::EvaluatePolicy(r)) => sort(s, effects, Pending::Policy(r.op), auth),
+        Some(Effect::ValidateChallenge(c, n, _, _)) => sort(s, effects, Pending::Validate(c, n), auth),
+        Some(Effect::Sign(a)) => match auth {
+            None => sort(s, effects, pending, Some(a)),
+            Some(old) => {
+                let _ = cat_acme::signer::record_signer_drop(s, a);
+                sort(s, effects, pending, Some(old))
+            }
+        },
     }
-    effects.destroy_empty();
-    (pending, auth)
 }
 
-/// Consumes a serial that no CSR can use (never: the operation's CSR is kept), on a refused
-/// preparation.
-fn burn(issuer: &pki_x509::issue::IssuerInfo, a: pki_x509::issue::SerialAlloc) {
+/// A step's effects on the core: the pending work and any authorization.
+fn sorted(core: Core, effects: Vec<Effect>) -> (Core, Pending, Option<SignAuthorization>) {
+    let Core { acme, signer, cfg } = core;
+    let mut acme = acme;
+    let (p, a) = sort(&mut acme, effects, Pending::Nothing, None);
+    (Core { acme, signer, cfg }, p, a)
+}
+
+/// An authorization dropped unexecuted (`SignerDrop`), and a serial that no preparation took
+/// (never: every allocation here is P1's or P1b's) consumed on a refused preparation.
+fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc>) -> Core {
+    let Core { acme, signer, cfg } = core;
+    let mut acme = acme;
+    if let Some(a) = auth {
+        let _ = cat_acme::signer::record_signer_drop(&mut acme, a);
+    }
+    if let Some(a) = alloc {
+        burn(signer.int_info(), a);
+    }
+    Core { acme, signer, cfg }
+}
+
+/// A step whose only expected result is its outcome (no `Sign`, no allocation).
+fn step_plain<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C) -> (Core, Pending, Outcome) {
+    let (core, fx, out, _, alloc) = step(core, transitions, input, clock);
+    let (core, pending, auth) = sorted(core, fx);
+    let core = settle(core, auth, alloc);
+    (core, pending, out)
+}
+
+/// Consumes a serial on a refused preparation (P1b's burn when no CSR is at hand: never, the
+/// operation's CSR is kept).
+fn burn(issuer: &pki_x509::issue::IssuerInfo, a: SerialAlloc) {
     let key: [u8; 1952] = [0u8; 1952];
     let _ = pki_x509::issue::prepare_leaf_tbs(issuer, a, 0, &key, b"");
 }
 
-/// The finalize's resolution within the dispatch (ACME.md "Within one dispatch"): the policy,
-/// then the signer, then the completion. Returns the resolving outcome and whether the policy
-/// denied.
-fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, ids: &mut LogIds, op: OpId, clock: &mut C, e: &mut E) -> (Outcome, bool) {
+/// The finalize's resolution within the dispatch (ACME.md "Within one dispatch"): the configured
+/// policy, then the signer, then the completion. Returns the core, the resolving outcome and
+/// whether the policy denied.
+fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: OpId, clock: &mut C, e: &mut E)
+    -> (Core, Outcome, bool)
+{
     if let Inject::BeforeReservation = ca.inject {
         ca.inject = Inject::None;
-        let (fx, out, _) = step(ca, Input::OpIn(OpInput::PolicyLost(op)), clock);
-        let (_, a) = sort(&mut ca.acme, fx);
-        finish_auth(ca, a);
-        return (out, false);
+        let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::PolicyLost(op)), clock);
+        return (core, out, false);
     }
-    let d = decide(ca.cfg.policy);
+    let d = decide(core.cfg.policy);
     let denied = match d {
         Decision::Deny => true,
         Decision::Approve(_) => false,
     };
-    let before = cat_acme::view::next_intermediate(&ca.acme);
-    let (fx, out, now) = step(ca, Input::OpIn(OpInput::PolicyResult(op, d)), clock);
-    let after = cat_acme::view::next_intermediate(&ca.acme);
-    let (_, auth) = sort(&mut ca.acme, fx);
-    // The serial invariant (B5): B's counter takes exactly when A allocated (P1, P1b).
-    let alloc = if after != before { ca.signer.take_serial() } else { None };
+    let (core, fx, out, now, alloc) = step(core, &mut ca.transitions, Input::OpIn(OpInput::PolicyResult(op, d)), clock);
+    let (core, _, auth) = sorted(core, fx);
     let auth = match auth {
         None => {
-            // P1a, P1b, P2, or stale: P1b burns B's serial on the refused preparation.
-            if let Some(a) = alloc {
-                let profile = pki_api::leaf::ApprovedLeafProfile {};
-                let csr = csr_of(&ca.csrs, op);
-                match csr {
-                    Some(v) => {
-                        let _ = pki_api::leaf::prepare_leaf(v, ca.signer.int_info(), a, now, &profile);
+            // P1a, P1b, P2, or stale: P1b's serial is taken (in `step`) and burned on the
+            // refused preparation.
+            let core = match alloc {
+                None => core,
+                Some(a) => {
+                    let profile = pki_api::leaf::ApprovedLeafProfile {};
+                    match csr_of(&ca.csrs, op) {
+                        Some(v) => {
+                            let _ = pki_api::leaf::prepare_leaf(v, core.signer.int_info(), a, now, &profile);
+                        }
+                        None => burn(core.signer.int_info(), a),
                     }
-                    None => burn(ca.signer.int_info(), a),
+                    core
                 }
-            }
-            return (out, denied);
+            };
+            return (core, out, denied);
         }
         Some(a) => a,
     };
     let alloc = match alloc {
         Some(a) => a,
         None => {
-            let _ = cat_acme::signer::record_signer_drop(&mut ca.acme, auth);
-            let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
-            let (_, x) = sort(&mut ca.acme, fx);
-            finish_auth(ca, x);
-            return (out, false);
+            let core = settle(core, Some(auth), None);
+            let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
+            return (core, out, false);
         }
     };
     let profile = pki_api::leaf::ApprovedLeafProfile {};
     let prepared = match csr_of(&ca.csrs, op) {
-        Some(v) => pki_api::leaf::prepare_leaf(v, ca.signer.int_info(), alloc, now, &profile),
+        Some(v) => pki_api::leaf::prepare_leaf(v, core.signer.int_info(), alloc, now, &profile),
         None => {
-            burn(ca.signer.int_info(), alloc);
+            burn(core.signer.int_info(), alloc);
             Err(pki_x509::issue::IssueError::Validity)
         }
     };
     let prepared = match prepared {
         Ok(p) => p,
         Err(_) => {
-            let _ = cat_acme::signer::record_signer_drop(&mut ca.acme, auth);
-            let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
-            let (_, x) = sort(&mut ca.acme, fx);
-            finish_auth(ca, x);
-            return (out, false);
+            let core = settle(core, Some(auth), None);
+            let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
+            return (core, out, false);
         }
     };
     if let Inject::AfterReservation = ca.inject {
         ca.inject = Inject::None;
-        let _ = cat_acme::signer::record_signer_drop(&mut ca.acme, auth);
-        let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
-        let (_, x) = sort(&mut ca.acme, fx);
-        finish_auth(ca, x);
-        return (out, false);
+        let core = settle(core, Some(auth), None);
+        let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
+        return (core, out, false);
     }
-    let (_ran, _log, executed) = ca.signer.execute(ids, &mut ca.acme, auth, prepared, e);
+    let (core, executed) = execute(core, ids, auth, prepared, e);
     match executed {
         Executed::Produced(sig, entry, cert) => {
-            let (fx, _, _) = step(ca, Input::OpIn(OpInput::SignExecuted(op)), clock);
-            let (_, x) = sort(&mut ca.acme, fx);
-            finish_auth(ca, x);
+            let (core, _, _) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignExecuted(op)), clock);
             if let Inject::AfterSigning = ca.inject {
                 ca.inject = Inject::None;
-                let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignCompleted(op, Completion::SignUncertain)), clock);
-                let (_, x) = sort(&mut ca.acme, fx);
-                finish_auth(ca, x);
-                return (out, false);
+                let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignCompleted(op, Completion::SignUncertain)), clock);
+                return (core, out, false);
             }
-            let k = cat_acme::view::store_count(&ca.acme);
-            let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignCompleted(op, Completion::Signed(sig, entry))), clock);
-            let (_, x) = sort(&mut ca.acme, fx);
-            finish_auth(ca, x);
-            if cat_acme::view::store_count(&ca.acme) > k && ca.ders.len() == k {
+            let k = cat_acme::view::store_count(&core.acme);
+            let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignCompleted(op, Completion::Signed(sig, entry))), clock);
+            if cat_acme::view::store_count(&core.acme) > k && ca.ders.len() == k {
                 ca.ders.push(copy(cert.der()));
             }
-            (out, false)
+            (core, out, false)
         }
         Executed::Failed(_) => {
-            let (fx, _, _) = step(ca, Input::OpIn(OpInput::SignExecuted(op)), clock);
-            let (_, x) = sort(&mut ca.acme, fx);
-            finish_auth(ca, x);
-            let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignCompleted(op, Completion::SignFailed(SignError { code: 1 }))), clock);
-            let (_, x) = sort(&mut ca.acme, fx);
-            finish_auth(ca, x);
-            (out, false)
+            let (core, _, _) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignExecuted(op)), clock);
+            let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignCompleted(op, Completion::SignFailed(SignError { code: 1 }))), clock);
+            (core, out, false)
         }
         Executed::Dropped(_) => {
-            let (fx, out, _) = step(ca, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
-            let (_, x) = sort(&mut ca.acme, fx);
-            finish_auth(ca, x);
-            (out, false)
+            let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
+            (core, out, false)
         }
     }
 }
 
-/// An authorization that a step returned where none is expected (never): dropped through A's
-/// state update, so it is not executed.
-fn finish_auth(ca: &mut Ca, a: Option<cat_acme::SignAuthorization>) {
-    if let Some(a) = a {
-        let _ = cat_acme::signer::record_signer_drop(&mut ca.acme, a);
-    }
+/// The signer's one execution of an authorization (F-M1's `Signer::execute`), on the core.
+fn execute<E: Entropy>(core: Core, ids: &mut LogIds, auth: SignAuthorization, prepared: PreparedCertificate, e: &mut E)
+    -> (Core, Executed)
+{
+    let Core { acme, signer, cfg } = core;
+    let mut acme = acme;
+    let mut signer = signer;
+    let (_ran, _log, executed) = signer.execute(ids, &mut acme, auth, prepared, e);
+    (Core { acme, signer, cfg }, executed)
 }
 
 fn csr_of(csrs: &[Option<VerifiedCsr>], op: OpId) -> Option<&VerifiedCsr> {
@@ -499,12 +525,17 @@ fn csr_of(csrs: &[Option<VerifiedCsr>], op: OpId) -> Option<&VerifiedCsr> {
 
 const CONTENT_TYPE: &[u8] = b"Content-Type";
 
-fn field(name: &[u8], value: &[u8]) -> Field {
+#[total]
+fn field(name: &[u8], value: &[u8]) -> Field
+    ensures { result ≡ msg.field name.now value.now }
+{
     Field { name: copy(name), value: copy(value) }
 }
 
-/// The header fields that the head decides, in order.
-fn head_fields(h: &Head, base: &[u8]) -> Vec<Field> {
+/// The header fields that the head decides, in order: none is `Replay-Nonce`.
+fn head_fields(h: &Head, base: &[u8]) -> Vec<Field>
+    ensures { specs.nonce_count result ≡ 0 }
+{
     let mut fs = Vec::new();
     match h.ctype {
         CType::Json => fs.push(field(CONTENT_TYPE, b"application/json")),
@@ -549,7 +580,9 @@ fn head_fields(h: &Head, base: &[u8]) -> Vec<Field> {
 }
 
 /// The fields every response ends with: `Content-Length` (not on 204), `Date`, `Connection`.
-fn tail_fields(fs: &mut Vec<Field>, status: u16, len: usize, date: &[u8]) {
+fn tail_fields(fs: &mut Vec<Field>, status: u16, len: usize, date: &[u8])
+    ensures { specs.nonce_count fs.new ≡ specs.nonce_count fs.old }
+{
     if status != 204 {
         let mut v = Vec::new();
         cat_wire::text::push_decimal(&mut v, len as u64);
@@ -561,7 +594,9 @@ fn tail_fields(fs: &mut Vec<Field>, status: u16, len: usize, date: &[u8]) {
 
 /// **The one finalization path**: the response from a rendering, with exactly one fresh
 /// `Replay-Nonce`; `None` when no nonce can be drawn (the dispatch is then `Dropped`).
-fn finish<S: NonceSource>(nonces: &mut NonceStore, src: &mut S, r: Rendered, base: &[u8], date: &[u8]) -> Option<Response> {
+fn finish<S: NonceSource>(nonces: &mut NonceStore, src: &mut S, r: Rendered, base: &[u8], date: &[u8]) -> Option<Response>
+    ensures one { (resp : msg.Response) → result ≡ Some resp → specs.nonce_count resp.fields ≡ 1 }
+{
     let n = match nonces.issue(src) {
         Some(n) => n,
         None => return None,
@@ -581,8 +616,12 @@ fn directory(base: &[u8], date: &[u8]) -> Response {
     Response { status: head.status, reason: copy(render::reason(head.status)), fields: fs, body }
 }
 
-fn respond<S: NonceSource>(ca: &mut Ca, src: &mut S, r: Rendered, date: &[u8], path: Path) -> Dispatched {
-    match finish(&mut ca.nonces, src, r, ca.base.as_slice(), date) {
+fn respond<S: NonceSource>(nonces: &mut NonceStore, base: &[u8], src: &mut S, r: Rendered, date: &[u8], path: Path) -> Dispatched
+    ensures one { (resp : msg.Response) (p : _) → result ≡ types.Dispatched.Response resp p → specs.nonce_count resp.fields ≡ 1 }
+    ensures path { (resp : msg.Response) (p : _) → result ≡ types.Dispatched.Response resp p → p ≡ path }
+    ensures never_lost { (resp : msg.Response) (p : _) → result ≡ types.Dispatched.Undelivered resp p → ⊥ }
+{
+    match finish(nonces, src, r, base, date) {
         Some(resp) => Dispatched::Response(resp, path),
         None => Dispatched::Dropped,
     }
@@ -650,22 +689,39 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
     src: &mut S,
     e: &mut E,
     clock: &mut C,
-) -> Dispatched {
+) -> Dispatched
+    // (a) Refusal isolation (F-R2 B6): an `authenticate` refusal leaves the core (A's state, the
+    // signer and the configuration) and the call counter as they were: no transition was called.
+    ensures refused {
+        (resp : msg.Response) (r : _) → result ≡ types.Dispatched.Response resp (types.Path.Refused r)
+        → (ca.new.core ≡ ca.old.core) × (ca.new.transitions ≡ ca.old.transitions)
+    }
+    // (b) One finalization path (ACME.md "Nonces"): every response but the directory's, and the
+    // undelivered one too, carries exactly one `Replay-Nonce`; none is nonce-less (a failed draw
+    // is `Dropped`).
+    ensures one_nonce {
+        (resp : msg.Response) (p : _) → result ≡ types.Dispatched.Response resp p
+        → (p ≡ types.Path.Directory → ⊥) → specs.nonce_count resp.fields ≡ 1
+    }
+    ensures one_nonce_lost {
+        (resp : msg.Response) (p : _) → result ≡ types.Dispatched.Undelivered resp p → specs.nonce_count resp.fields ≡ 1
+    }
+{
     let (target, cursor) = match route(req.target.as_slice()) {
         Endpoint::Directory => {
             return match get_or_head(req.method) {
                 Some(_) => Dispatched::Response(directory(ca.base.as_slice(), date), Path::Directory),
-                None => respond(ca, src, render::get_only(), date, Path::Early),
+                None => respond(&mut ca.nonces, ca.base.as_slice(), src, render::get_only(), date, Path::Early),
             };
         }
         Endpoint::NewNonce => {
             return match get_or_head(req.method) {
-                Some(h) => respond(ca, src, render::new_nonce(h), date, Path::NewNonce),
-                None => respond(ca, src, render::get_only(), date, Path::Early),
+                Some(h) => respond(&mut ca.nonces, ca.base.as_slice(), src, render::new_nonce(h), date, Path::NewNonce),
+                None => respond(&mut ca.nonces, ca.base.as_slice(), src, render::get_only(), date, Path::Early),
             };
         }
-        Endpoint::Unknown => return respond(ca, src, render::not_found(), date, Path::Early),
-        Endpoint::BadQuery => return respond(ca, src, render::malformed(), date, Path::Early),
+        Endpoint::Unknown => return respond(&mut ca.nonces, ca.base.as_slice(), src, render::not_found(), date, Path::Early),
+        Endpoint::BadQuery => return respond(&mut ca.nonces, ca.base.as_slice(), src, render::malformed(), date, Path::Early),
         Endpoint::Acme(t, c) => (t, c),
     };
     // Injection points before and at the nonce (ACME.md): no transition.
@@ -685,10 +741,17 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
     let mut url = copy(ca.base.as_slice());
     url.extend_from_slice(req.target.as_slice());
     let rt = Route { target, url };
-    let keys = Keys::of(&ca.acme, ca.base.as_slice(), match target { Target::NewAccount => true, _ => false });
+    let keys = match &ca.core {
+        Some(c) => Keys::of(&c.acme, ca.base.as_slice(), match target { Target::NewAccount => true, _ => false }),
+        None => Keys { rows: Vec::new(), jwk: false },
+    };
     let a = match authenticate(req, &rt, &mut ca.nonces, &mut log, &keys, jose, dec) {
-        Err(r) => return respond(ca, src, render::refusal(r), date, Path::Refused(r)),
+        Err(r) => return respond(&mut ca.nonces, ca.base.as_slice(), src, render::refusal(r), date, Path::Refused(r)),
         Ok(a) => a,
+    };
+    let core = match ca.core.take() {
+        Some(c) => c,
+        None => return respond(&mut ca.nonces, ca.base.as_slice(), src, render::internal(), date, Path::Early),
     };
     let (_jws, principal, _target, _url, payload) = a.into_parts();
     let who = match principal {
@@ -697,17 +760,20 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
     };
     let mut vcsr: Option<VerifiedCsr> = None;
     let mut csr: Option<Result<Csr, CsrError>> = None;
+    let mut no_token = false;
     let operation = match (target, payload) {
         (Target::NewAccount, _) => Operation::NewAccount,
-        (Target::NewOrder, Payload::NewOrder(name)) => {
-            let tok = match token(src) {
-                Some(t) => t,
-                None => return respond(ca, src, render::internal(), date, Path::Early),
-            };
-            let mut names = Vec::new();
-            names.push(name);
-            Operation::NewOrder(names, tok)
-        }
+        (Target::NewOrder, Payload::NewOrder(name)) => match token(src) {
+            Some(tok) => {
+                let mut names = Vec::new();
+                names.push(name);
+                Operation::NewOrder(names, tok)
+            }
+            None => {
+                no_token = true;
+                Operation::OtherOperation
+            }
+        },
         (Target::Account(a), _) => Operation::GetAccount(AccountId { ix: a }),
         (Target::Orders(a), _) => Operation::GetOrders(AccountId { ix: a }),
         (Target::Order(o), _) => Operation::GetOrder(OrderId { ix: o }),
@@ -716,15 +782,16 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         (Target::Challenge(c), _) => Operation::GetChallenge(ChallengeId { ix: c }),
         (Target::Cert(k), _) => Operation::GetCert(CertId { ix: k }),
         (Target::Finalize(o), Payload::Finalize(der)) => {
-            // B's verify_csr against the order's one name, with A's known keys prohibited.
-            let name = match cat_acme::view::order(&ca.acme, OrderId { ix: o }) {
+            // B's verify_csr against the order's one name, with A's known keys prohibited, in
+            // this dispatch's log.
+            let name = match cat_acme::view::order(&core.acme, OrderId { ix: o }) {
                 Some(x) => {
                     if x.names.len() == 1 { Some(copy(x.names[0].as_slice())) } else { None }
                 }
                 None => None,
             };
             if let Some(name) = name {
-                let prohibited = cat_acme::view::known_keys(&ca.acme);
+                let prohibited = cat_acme::view::known_keys(&core.acme);
                 match pki_csr::verify_csr(&mut log, der.as_slice(), name.as_slice(), prohibited.as_slice()) {
                     Ok(v) => {
                         let mut names = Vec::new();
@@ -739,10 +806,14 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         }
         (_, _) => Operation::OtherOperation,
     };
-    let ops = cat_acme::view::op_count(&ca.acme);
-    let (fx, out, _) = step(ca, Input::Request(AcmeRequest { principal: who, operation }, csr), clock);
+    if no_token {
+        ca.core = Some(core);
+        return respond(&mut ca.nonces, ca.base.as_slice(), src, render::internal(), date, Path::Early);
+    }
+    let ops = cat_acme::view::op_count(&core.acme);
+    let (core, pending, out) = step_plain(core, &mut ca.transitions, Input::Request(AcmeRequest { principal: who, operation }, csr), clock);
     // Keep the verified CSR by move beside A's operation (B7).
-    if cat_acme::view::op_count(&ca.acme) > ops {
+    if cat_acme::view::op_count(&core.acme) > ops {
         while ca.csrs.len() < ops {
             ca.csrs.push(None);
         }
@@ -750,15 +821,13 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
             ca.csrs.push(vcsr);
         }
     }
-    let (pending, stray) = sort(&mut ca.acme, fx);
-    finish_auth(ca, stray);
     let mut denied = false;
-    let out = match pending {
-        Pending::Nothing => out,
+    let (core, out) = match pending {
+        Pending::Nothing => (core, out),
         Pending::Policy(op) => {
-            let (o, d) = resolve(ca, ids, op, clock, e);
+            let (core, o, d) = resolve(ca, core, ids, op, clock, e);
             denied = d;
-            o
+            (core, o)
         }
         Pending::Validate(c, n) => {
             let v = if let Inject::ChallengeValidation = ca.inject {
@@ -770,10 +839,8 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
                     Validation::AlwaysInvalid => Validity::Invalid,
                 }
             };
-            let (fx, _, _) = step(ca, Input::ChallengeResult(c, n, v), clock);
-            let (_, x) = sort(&mut ca.acme, fx);
-            finish_auth(ca, x);
-            out
+            let (core, _, _) = step_plain(core, &mut ca.transitions, Input::ChallengeResult(c, n, v), clock);
+            (core, out)
         }
     };
     let rendered = match out {
@@ -783,10 +850,11 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
                 Target::NewOrder => true,
                 _ => false,
             };
-            render::reply(&ca.acme, ca.base.as_slice(), r, location, cursor, denied, ca.ders.as_slice())
+            render::reply(&core.acme, ca.base.as_slice(), r, location, cursor, denied, ca.ders.as_slice())
         }
         _ => render::internal(),
     };
+    ca.core = Some(core);
     let lost = match (ca.inject, target, out) {
         (Inject::ResponseDelivery, Target::Finalize(_), Outcome::Reply(HttpReply::Ok200(_))) => true,
         _ => false,

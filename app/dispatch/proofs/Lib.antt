@@ -3,12 +3,13 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto, with_lists
 from std.List use append-nil, append_assoc
+from Rattle.cat_dispatch.specs.Lemmas use nonce_count-append
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
 from Rattle.cat_dispatch.crate.needs use
     impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-account-loop-i-preserved-goal,
     impl-KeyLookup-for-Keys-known_key-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-known_key-loop-i-preserved-goal
 
-pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc)
+pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc, nonce_count-append)
 
 pub impl-KeyLookup-for-Keys-account-returns-then-bytes_eq {𝓁} : impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal {𝓁}
 impl-KeyLookup-for-Keys-account-returns-then-bytes_eq known =

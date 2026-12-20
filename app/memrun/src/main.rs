@@ -270,6 +270,13 @@ fn status_word(out: &mut Vec<u8>, n: u16) {
 }
 
 impl World {
+    fn st(&self) -> &cat_acme::State {
+        match self.ca.state() {
+            Some(s) => s,
+            None => panic!("no core between dispatches"),
+        }
+    }
+
     fn post_request(&mut self, path: &[u8], payload: &[u8]) -> Option<Request> {
         let nonce = match &self.nonce {
             Some(n) => copy(n.as_slice()),
@@ -439,7 +446,7 @@ impl World {
         }
         if cmd == b"counters" {
             let o = match arg(1).and_then(decimal) { Some(n) => n as usize, None => return false };
-            let c = cat_acme::view::counters(self.ca.state(), cat_acme::OpId { ix: o });
+            let c = cat_acme::view::counters(self.st(), cat_acme::OpId { ix: o });
             out.extend_from_slice(b"counters ");
             cat_wire::text::push_decimal(out, o as u64);
             out.push(b' ');
@@ -452,11 +459,11 @@ impl World {
             out.extend_from_slice(b" transitions=");
             cat_wire::text::push_decimal(out, self.ca.transitions());
             out.extend_from_slice(b" next_serial=");
-            cat_wire::text::push_decimal(out, cat_acme::view::next_intermediate(self.ca.state()));
+            cat_wire::text::push_decimal(out, cat_acme::view::next_intermediate(self.st()));
             out.extend_from_slice(b" issued=");
-            cat_wire::text::push_decimal(out, cat_acme::view::issued_count(self.ca.state()) as u64);
+            cat_wire::text::push_decimal(out, cat_acme::view::issued_count(self.st()) as u64);
             out.extend_from_slice(b" stored=");
-            cat_wire::text::push_decimal(out, cat_acme::view::store_count(self.ca.state()) as u64);
+            cat_wire::text::push_decimal(out, cat_acme::view::store_count(self.st()) as u64);
             return true;
         }
         if cmd == b"der" {

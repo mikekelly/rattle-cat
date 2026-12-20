@@ -3,7 +3,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.cat_dispatch.crate.given use
     impl-KeyLookup-for-Keys-account-given, impl-KeyLookup-for-Keys-known_key-given
-from Rattle.cat_dispatch.specs use find_kid, known_in
+from Rattle.cat_dispatch.specs.Dispatch use find_kid, known_in
 from RattleGenerated.Prelude use drop, length, ℕ, ◌-◌, ◌≡◌, ◌≤◌
 
 -- What is left decides: no row before i matched.

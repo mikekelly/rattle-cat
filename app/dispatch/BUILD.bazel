@@ -14,6 +14,7 @@ rattle_library(
         "//app/signer:cat_signer",
         "//app/wire:cat_wire",
         "@rattle//library/std",
+        "@rattle_http1//rfc9112",
         "@rattle_http1//types:http1_types",
         "@rattle_http_shared//rattle_http_shared",
         "@rattle_pki//csr:pki_csr",

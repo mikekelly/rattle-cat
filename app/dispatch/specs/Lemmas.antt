@@ -1,0 +1,30 @@
+-- Lemmas about cat_dispatch's specs.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, [], cond, true, false, ℕ, ◌++◌, ◌+◌, ◌≡◌, ◌∷◌, ◌<◌, ◌⊎◌, inl, inr
+from Rattle.cat_acme_twin.specs.State use Config, State
+from Rattle.cat_acme_twin.specs.Op use SignerInput, signer_step
+from Rattle.cat_acme_twin.specs.Acme use Input, Request, ChallengeResult, OpIn, SignerIn, step
+from std.Path use refl
+from Rattle.rfc9112.specs.Message use Field
+from Rattle.cat_dispatch.specs.Dispatch use nonce_count, is_nonce
+
+pub nonce_count-append : (xs ys : List Field) → nonce_count (xs ++ ys) ≡ nonce_count xs + nonce_count ys
+nonce_count-append [] ys = grind
+nonce_count-append (x ∷ xs) ys = grind (nonce_count-append xs ys)
+
+-- ---- (e) The serial invariant: one timed or signer input moves A's next intermediate serial by
+-- at most one, and only below the configured limit (P1 and P1b allocate; nothing else does).
+
+pub step-serial : (cfg : Config) (s : State) (i : Input) (now : ℕ)
+  → ((step cfg s i now).0.next_serial.intermediate.value ≡ s.next_serial.intermediate.value)
+    ⊎ (((step cfg s i now).0.next_serial.intermediate.value ≡ s.next_serial.intermediate.value + 1)
+       × (s.next_serial.intermediate.value < cfg.serial_limit))
+step-serial cfg s (Request q c) now = inl grind_qf
+step-serial cfg s (ChallengeResult c n v) now = inl grind_qf
+step-serial cfg s (SignerIn i) now = inl grind_qf
+step-serial cfg s (OpIn i) now = grind
+
+pub signer-serial : (s : State) (i : SignerInput)
+  → (signer_step s i).0.next_serial ≡ s.next_serial
+signer-serial s i = grind_qf

@@ -1,20 +1,10 @@
--- The vocabulary of cat_dispatch's contracts (rattle-cat docs/PLAN-F.md §2.4 and revision 2).
+-- The vocabulary of cat_dispatch's contracts (Dispatch.antt), re-exported as `specs.NAME`, and
+-- the twin's modules as `specs.st`, `specs.op` and `specs.acme`.
 
-from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], cond, false, true, ℕ, ◌&&◌, ◌||◌, ◌∷◌, ◌≡◌
-from Rattle.cat_acme_twin.specs.State use bytes_eqb
+pub mod Dispatch
+pub mod Lemmas
+
+pub from Rattle.cat_dispatch.specs.Dispatch use *
 pub use Rattle.cat_acme_twin.specs.State as st
 pub use Rattle.cat_acme_twin.specs.Op as op
 pub use Rattle.cat_acme_twin.specs.Acme as acme
-
--- The dispatcher's key table for `KeyLookup` (one row per account: its `kid` URL, its index and
--- its key): the first row whose `kid` is exactly the header's.
-abbrev pub find_kid : List (List ℕ × ℕ × List ℕ) → List ℕ → Option (ℕ × List ℕ)
-find_kid [] k = None
-find_kid (e ∷ es) k = cond (bytes_eqb e.0 k) (Some (e.1, e.2)) (find_kid es k)
-
--- Whether a key is a row's key.
-abbrev pub known_in : List (List ℕ × ℕ × List ℕ) → List ℕ → Bool
-known_in [] pk = false
-known_in (e ∷ es) pk = bytes_eqb e.2 pk || known_in es pk
