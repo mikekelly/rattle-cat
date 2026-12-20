@@ -500,25 +500,26 @@ enum Pending {
 
 /// Takes apart a step's effects. A `Sign` authorization, if any, is returned (P1 emits it
 /// alone); the others become `Pending`. A second authorization (never) is dropped unexecuted
-/// through A's state update, which moves no serial.
-fn sort(s: &mut State, mut effects: Vec<Effect>, pending: Pending, auth: Option<SignAuthorization>)
+/// through the signer (`Signer::decline`: only the signer may record), which moves no serial.
+fn sort(s: &mut State, signer: &mut Signer, mut effects: Vec<Effect>, pending: Pending, auth: Option<SignAuthorization>)
     -> (Pending, Option<SignAuthorization>)
     ensures { s.new.next_serial ≡ s.old.next_serial }
     ensures records { s.new.records ≡ s.old.records }
     ensures store { s.new.store ≡ s.old.store }
+    ensures signer_keys { (signer.new.3 ≡ signer.old.3) × (signer.new.4 ≡ signer.old.4) }
 {
     match effects.pop() {
         None => {
             effects.destroy_empty();
             (pending, auth)
         }
-        Some(Effect::EvaluatePolicy(r)) => sort(s, effects, Pending::Policy(r.op), auth),
-        Some(Effect::ValidateChallenge(c, n, tok, key)) => sort(s, effects, Pending::Validate(c, n, tok, key), auth),
+        Some(Effect::EvaluatePolicy(r)) => sort(s, signer, effects, Pending::Policy(r.op), auth),
+        Some(Effect::ValidateChallenge(c, n, tok, key)) => sort(s, signer, effects, Pending::Validate(c, n, tok, key), auth),
         Some(Effect::Sign(a)) => match auth {
-            None => sort(s, effects, pending, Some(a)),
+            None => sort(s, signer, effects, pending, Some(a)),
             Some(old) => {
-                let _ = cat_acme::signer::record_signer_drop(s, a);
-                sort(s, effects, pending, Some(old))
+                let _ = signer.decline(s, a);
+                sort(s, signer, effects, pending, Some(old))
             }
         },
     }
@@ -529,7 +530,8 @@ fn sorted(core: Core, effects: Vec<Effect>) -> (Core, Pending, Option<SignAuthor
     let Core { pair, issued, certs, trail } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
-    let (p, a) = sort(&mut acme, effects, Pending::Nothing, None);
+    let mut signer = signer;
+    let (p, a) = sort(&mut acme, &mut signer, effects, Pending::Nothing, None);
     (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, p, a)
 }
 
@@ -539,8 +541,9 @@ fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc
     let Core { pair, issued, certs, trail } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
+    let mut signer = signer;
     if let Some(a) = auth {
-        let _ = cat_acme::signer::record_signer_drop(&mut acme, a);
+        let _ = signer.decline(&mut acme, a);
     }
     if let Some(a) = alloc {
         burn(signer.int_info(), a);
@@ -679,6 +682,11 @@ fn execute<E: Entropy>(core: Core, ids: &mut LogIds, auth: SignAuthorization, pr
             (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, Ran::Produced(sig, entry))
         }
         Executed::Failed(_) => {
+            issued.push(None);
+            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, Ran::Failed)
+        }
+        Executed::Unsigned(_) => {
+            // B refused before signing, after `Invoked`: A holds a failed record (no signature).
             issued.push(None);
             (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, Ran::Failed)
         }

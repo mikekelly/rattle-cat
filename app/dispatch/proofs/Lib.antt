@@ -26,7 +26,7 @@ from Rattle.pki_x509.contracts use issue-IssuerIds-read-Hidden, issue-SerialAllo
 from Rattle.cat_acme.contracts use SignAuthorization-read-Hidden
 from Rattle.cat_dispatch.crate.needs use
     impl-Ca-bootstrap-invariant_of-core-goal, step-invariant_of-result-3-goal,
-    execute-invariant_of-result-in-Produced-goal, execute-invariant_of-result-in-Failed-2-goal, cert_der-returns-goal,
+    execute-invariant_of-result-in-Produced-goal, execute-invariant_of-result-in-Failed-2-goal, execute-invariant_of-result-in-Unsigned-2-goal, cert_der-returns-goal,
     dispatch-finalize_input-i-requires-clause-verified-goal,
     impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-account-loop-i-preserved-goal,
     impl-KeyLookup-for-Keys-known_key-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-known_key-loop-i-preserved-goal
@@ -152,7 +152,7 @@ execute-invariant_of-result-in-Produced generics known =
   let d = der-signed known.args.core.pair.acme known.borrow-execute.new known.args.core.pair.signer.3 known.args.core.issued known.args.core.certs
             (run_record known.args.auth.op known.args.auth (Produced known.in-Produced.field-0)) known.in-Produced.field-2
             inv sr.0 sr.1 (sym c2) pf in
-  record { der = grind (d, known.push.ensures.value, known.execute-_ran.ensures.signer) }
+  record { der = grind (d, known.push.ensures.value, known.execute-_ran.ensures.keys) }
 
 -- (f) A production record that failed: no certificate.
 pub execute-invariant_of-result-in-Failed-2 {𝓁}
@@ -165,7 +165,20 @@ execute-invariant_of-result-in-Failed-2 generics known =
   let sr = signer-run known.args.core.pair.acme known.borrow-execute.new known.args.auth SignerError [] known.execute-_ran.result.0 p.3 p.2 in
   let d = der-failed known.args.core.pair.acme known.borrow-execute.new known.args.core.pair.signer.3 known.args.core.issued known.args.core.certs
             (run_record known.args.auth.op known.args.auth SignerError) inv sr.0 sr.1 refl in
-  record { der = grind (d, known.push-in-Failed.ensures.value, known.execute-_ran.ensures.signer) }
+  record { der = grind (d, known.push-in-Failed.ensures.value, known.execute-_ran.ensures.keys) }
+
+-- (f) B refused after `Invoked` (F-M1's `unsigned`): A holds a failed record; no certificate.
+pub execute-invariant_of-result-in-Unsigned-2 {𝓁}
+  : ⦃h1 : SignAuthorization-read-Hidden {𝓁}⦄ → ⦃h2 : State-read-Hidden {𝓁}⦄ → ⦃h3 : sig-LogIds-read-Hidden {𝓁}⦄
+  → ⦃h4 : issue-PreparedCertificate-read-Hidden {𝓁}⦄ → ⦃h5 : IssuedCertificate-read-Hidden {𝓁}⦄ → ⦃h6 : Signer-read-Hidden {𝓁}⦄
+  → execute-invariant_of-result-in-Unsigned-2-goal {𝓁}
+execute-invariant_of-result-in-Unsigned-2 generics known =
+  let inv = known.ranges.core-invariant.der in
+  let p = known.execute-_ran.ensures.unsigned known.in-Unsigned.field-0 known.in-Unsigned.is in
+  let sr = signer-run known.args.core.pair.acme known.borrow-execute.new known.args.auth SignerError [] known.execute-_ran.result.0 p.2 p.1 in
+  let d = der-failed known.args.core.pair.acme known.borrow-execute.new known.args.core.pair.signer.3 known.args.core.issued known.args.core.certs
+            (run_record known.args.auth.op known.args.auth SignerError) inv sr.0 sr.1 refl in
+  record { der = grind (d, known.push-in-Unsigned.ensures.value, known.execute-_ran.ensures.keys) }
 
 -- (f) I-5: the DER that `cert_der` lends for certificate k is B's `encode_cert(p.tbs, 87, sig)`
 -- of the certificate that the DER store holds for k's record, whose signature is the committed

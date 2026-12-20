@@ -12,7 +12,7 @@ from Rattle.cat_acme_twin.specs.State use Decision, Deny
 from Rattle.cat_signer.specs use Info, prepared_for
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_end, at_bound
 from Rattle.cat_acme_twin.specs.Op use SignerRun, SignerDrop, SignerResult, run_record, has_token
-from Rattle.cat_acme_twin.specs.State use Token
+from Rattle.cat_acme_twin.specs.State use Token, HistEntry
 from RattleGenerated.Prelude use ◌<◌, ◌≤◌, ◌≢◌, length
 from Rattle.cat_acme_twin.specs.State use Op, OpId, Reservation, Stage, Executed, Uncertain, Outcome, stage_is, op_at, Reply, Ok200, OrderR, Applied
 from Rattle.cat_acme_twin.specs.Op use record_matches, commit_if, with_op, Completion, Finding, Step, PolicyResult, PolicyLost, SignExecuted, SignNotExecuted, SignCompleted, Reconcile, Signed, SignFailed, SignUncertain, FoundSignature, NotSigned
@@ -265,8 +265,8 @@ signer-drop s s2 t fx out h = g (has_token t s.tokens) refl
     g false r = (grind (h, r), grind (h, r))
 
 -- B's serial take changes only the counter, never the issuer information.
-pub take-keeps : (old new : List ℕ × List ℕ × Info × Info × (ℕ × ℕ)) (res : Option (ℕ × ℕ))
-  → ((a : ℕ × ℕ) → res ≡ Some a → (a ≡ old.4) × (new ≡ (old.0, old.1, old.2, old.3, (old.4.0, old.4.1 + 1))))
+pub take-keeps : (old new : List ℕ × List ℕ × Info × Info × (ℕ × ℕ) × List HistEntry) (res : Option (ℕ × ℕ))
+  → ((a : ℕ × ℕ) → res ≡ Some a → (a ≡ old.4) × (new ≡ (old.0, old.1, old.2, old.3, (old.4.0, old.4.1 + 1), old.5)))
   → (res ≡ None → new ≡ old)
   → new.3 ≡ old.3
 take-keeps old new None t e = grind (e refl)
