@@ -38,8 +38,9 @@
 //! (`-` while there is none).
 //!
 //! Diagnostic reads, outside the trace semantics: `NOW order O` answers `order STATUS CERT ERROR`
-//! (`-` for none); `NOW orders A` answers `orders` and the ids of account A's orders in creation
-//! order (what `OrderListR A` names; `-` for none); `NOW authz Z` answers `authz STATUS`; `NOW
+//! (`-` for none); `NOW orders A` answers `orders` and the ids of account A's orders that are not
+//! `invalid`, in creation order (the visible list that `OrderListR A` names, CR-2/A-CR3; `-` for
+//! none); `NOW authz Z` answers `authz STATUS`; `NOW
 //! challenge C` answers `challenge STATUS ATTEMPT VALIDATED ERROR` (`-` for none); `NOW cert K` answers `cert SERIAL SIG` or
 //! `cert none`; `NOW issued` answers the number of issued serials, the store's length and the
 //! number of outstanding tokens. They read the state through `cat_acme::view` as it is: no
@@ -601,7 +602,8 @@ fn challenge_line(d: &Driver, c: ChallengeId) -> Vec<u8> {
     out
 }
 
-/// The ids of account a's orders, in creation order (what an `OrderListR a` reply names).
+/// The ids of account a's orders that are not `invalid`, in creation order: the visible list an
+/// `OrderListR a` reply names (CR-2, A-CR3).
 fn orders_line(d: &Driver, a: AccountId) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(b"orders");
@@ -610,7 +612,11 @@ fn orders_line(d: &Driver, a: AccountId) -> Vec<u8> {
     let mut i: usize = 0;
     while i < n {
         if let Some(x) = view::order(&d.state, OrderId { ix: i }) {
-            if x.account.ix == a.ix {
+            let visible = match x.status {
+                OrderStatus::Invalid => false,
+                _ => true,
+            };
+            if x.account.ix == a.ix && visible {
                 out.push(b' ');
                 text::push_decimal(&mut out, i as u64);
                 any = true;

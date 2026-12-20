@@ -107,6 +107,37 @@ TRACES = {
         ("1005 cert 0", f"cert 2 {SIG}"),  # lost_reply_same_store
         ("1005 issued", "issued 4 store 1 tokens 0"),
     ]),
+    # Loss of each read's reply (R3-R7, R9): after the finalize's own reply was delivered, the
+    # owner reads, the reply is lost, and the owner reads again: the same reply, and the state
+    # unchanged (the diagnostic reads before and after; GetCert names the same stored DER and
+    # the chain's intermediate is the bootstrap's). R5's lost poll is this get-order pair, not a
+    # lost finalize (that is `lost_reply`): no finalize is sent here at all.
+    "lost_reads": ("approve", TO_VALID + [
+        ("1004 order 0", "order valid 0 -"),
+        ("1004 orders 0", "orders 0"),
+        ("1004 authz 0", "authz valid"),
+        ("1004 challenge 0", "challenge valid 1 1002 -"),
+        ("1004 cert 0", f"cert 2 {SIG}"),
+        ("1004 issued", "issued 4 store 1 tokens 0"),
+        ("1004 by 0 get-account 0", "reply-200-account-0 - 1/1/1/1/1/1"),
+        ("1005 by 0 get-account 0", "reply-200-account-0 - 1/1/1/1/1/1"),  # its reply was lost; the same reply
+        ("1006 by 0 get-orders 0", "reply-200-orders-0 - 1/1/1/1/1/1"),
+        ("1007 by 0 get-orders 0", "reply-200-orders-0 - 1/1/1/1/1/1"),  # its reply was lost; the same reply
+        ("1008 by 0 get-order 0", "reply-200-order-0 - 1/1/1/1/1/1"),
+        ("1009 by 0 get-order 0", "reply-200-order-0 - 1/1/1/1/1/1"),  # its reply was lost; the same reply
+        ("1010 by 0 get-authz 0", "reply-200-authz-0 - 1/1/1/1/1/1"),
+        ("1011 by 0 get-authz 0", "reply-200-authz-0 - 1/1/1/1/1/1"),  # its reply was lost; the same reply
+        ("1012 by 0 get-challenge 0", "reply-200-challenge-0 - 1/1/1/1/1/1"),
+        ("1013 by 0 get-challenge 0", "reply-200-challenge-0 - 1/1/1/1/1/1"),  # its reply was lost; the same reply
+        ("1014 by 0 get-cert 0", "reply-200-cert-0 - 1/1/1/1/1/1"),
+        ("1015 by 0 get-cert 0", "reply-200-cert-0 - 1/1/1/1/1/1"),  # its reply was lost; the same reply
+        ("1016 order 0", "order valid 0 -"),
+        ("1016 orders 0", "orders 0"),
+        ("1016 authz 0", "authz valid"),
+        ("1016 challenge 0", "challenge valid 1 1002 -"),
+        ("1016 cert 0", f"cert 2 {SIG}"),
+        ("1016 issued", "issued 4 store 1 tokens 0"),
+    ]),
     # A repeated finalize while processing and after valid, and repeated sign inputs: refused,
     # nothing created, no second Sign.
     "overlapping_finalize": ("approve", TO_POLICY + [
@@ -184,16 +215,24 @@ TRACES = {
         ("1002 challenge 0", "challenge valid 1 1002 -"),
         ("1002 order 0", "order ready - -"),
     ]),
-    # R4 (A-CR3): the owner's order list names its orders, in creation order; another account
-    # gets 403, an unknown account 404.
+    # R4 (A-CR3): the owner's order list names its orders that are not invalid, in creation
+    # order (order 3 fails its challenge and leaves the visible list); another account gets 403,
+    # an unknown account 404; a repeat after a lost reply answers the same, state unchanged.
     "get_orders": ("approve", [
         ("1000 key 05 new-account", f"reply-201-account-0 - {N}"),
         ("1000 key 06 new-account", f"reply-201-account-1 - {N}"),
         (f"1000 by 0 new-order {EXAMPLE} {TOK}", f"reply-201-order-0 - {N}"),
         (f"1000 by 1 new-order {EXAMPLE} {TOK}", f"reply-201-order-1 - {N}"),
         (f"1000 by 0 new-order {EXAMPLE} {TOK}", f"reply-201-order-2 - {N}"),
-        ("1001 by 0 get-orders 0", f"reply-200-orders-0 - {N}"),
-        ("1001 orders 0", "orders 0 2"),
+        (f"1000 by 0 new-order {EXAMPLE} {TOK}", f"reply-201-order-3 - {N}"),
+        ("1001 by 0 respond 3", f"reply-200-challenge-3 validate-3-1-{TOK}-05 {N}"),
+        ("1001 orders 0", "orders 0 2 3"),
+        ("1002 challenge-result 3 1 invalid", f"applied - {N}"),
+        ("1002 order 3", "order invalid - -"),
+        ("1002 by 0 get-orders 0", f"reply-200-orders-0 - {N}"),
+        ("1002 orders 0", "orders 0 2"),
+        ("1002 by 0 get-orders 0", f"reply-200-orders-0 - {N}"),  # the reply was lost; repeated
+        ("1002 orders 0", "orders 0 2"),
         ("1001 by 1 get-orders 1", f"reply-200-orders-1 - {N}"),
         ("1001 orders 1", "orders 1"),
         ("1001 by 1 get-orders 0", f"reply-403-unauthorized - {N}"),
