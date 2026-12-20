@@ -1,0 +1,108 @@
+-- H4 (after Astra's review, B1/B3): an `Uncertain` operation has its `ok` production record with
+-- the reservation's TBS, no accepted signature and no commit, and its order is `processing`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.Bool use eqb-eq-true_iff
+from native.List use get_elem?, set, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_twin.specs.State use
+    Config, Csr, CsrError, Op, OpId, Order, OrderProcessing, Reservation, SignRecord, State, Tbs, Uncertain,
+    stage_is, order_at
+from Rattle.cat_acme_twin.specs.Op use
+    OpInput, PolicyLost, PolicyResult, Reconcile, SignCompleted, SignExecuted, SignNotExecuted, SignerInput,
+    ok_record, op_step, record_matches, signer_step
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, bootstrap, bootstrap_state,
+    challenge_result, dispatch, expire, open_stage, prepare, request, run, step
+from Rattle.cat_acme_laws.specs.Prep use prepare-cases
+from Rattle.cat_acme_laws.specs.Inv1 use bootstrap-is, input_op, oid, op-len, op-other, req-old, req-records
+from Rattle.cat_acme_laws.specs.Keys use last-any, none-any
+from Rattle.cat_acme_laws.specs.Ops use AllOps, NewOk, SelfOk
+from Rattle.cat_acme_laws.specs.Deny use signer-ops
+
+-- ---- No signature or commit before the operation resolves
+
+abbrev pub q9 : Config → Op → Bool
+q9 cfg p = not (open_stage p.stage) || (eqb p.signatures 0 && eqb p.commits 0)
+
+pub q9-new : NewOk q9
+q9-new cfg s q c now i p h e = grind (last-any, none-any)
+
+pub q9-self : SelfOk q9
+q9-self cfg s (PolicyResult o d) t p p' e old e' = grind (at_set_same, at_bound)
+q9-self cfg s (PolicyLost o) t p p' e old e' = grind (at_set_same, at_bound)
+q9-self cfg s (SignExecuted o) t p p' e old e' = grind (at_set_same, at_bound)
+q9-self cfg s (SignNotExecuted o) t p p' e old e' = grind (at_set_same, at_bound)
+q9-self cfg s (SignCompleted o c) t p p' e old e' = grind (at_set_same, at_bound)
+q9-self cfg s (Reconcile o f) t p p' e old e' = grind (at_set_same, at_bound)
+
+-- ---- An uncertain operation's production record
+
+abbrev pub uok : State → ℕ → Op → Bool
+uok s i p = not (stage_is p.stage Uncertain)
+  || elim p.reservation [ None ↦ false | Some r ↦ ok_record (oid i) r.tbs s.records ]
+
+abbrev pub InvU : State → Type 0
+InvU s = (i : ℕ) (p : Op) → get_elem? s.ops i ≡ Some p → uok s i p ≡ true
+
+pub ok_record-append : (o : OpId) (t : Tbs) (rs : List SignRecord) (r : SignRecord)
+  → ok_record o t rs ≡ true → ok_record o t (rs ++ [ r ]) ≡ true
+ok_record-append o t [] r h = absurd (grind only h)
+ok_record-append o t (y ∷ rs) r h = grind (h, ok_record-append o t rs r)
+
+pub invu-signer : (s : State) (i : SignerInput) → InvU s → InvU (signer_step s i).0
+invu-signer s i inv k p e =
+  let fo : (signer_step s i).0.ops ≡ s.ops = signer-ops s i in
+  let old : uok s k p ≡ true = inv k p (rw (← fo) e) in
+  grind (old, ok_record-append)
+
+pub uok-self : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) (p p' : Op)
+  → get_elem? s.ops (input_op i).ix ≡ Some p → uok s (input_op i).ix p ≡ true
+  → get_elem? (op_step cfg s i t).0.ops (input_op i).ix ≡ Some p' → uok (op_step cfg s i t).0 (input_op i).ix p' ≡ true
+uok-self cfg s (PolicyResult o d) t p p' e old e' = grind (at_set_same, at_bound)
+uok-self cfg s (PolicyLost o) t p p' e old e' = grind (at_set_same, at_bound)
+uok-self cfg s (SignExecuted o) t p p' e old e' = grind (at_set_same, at_bound)
+uok-self cfg s (SignNotExecuted o) t p p' e old e' = grind (at_set_same, at_bound)
+uok-self cfg s (SignCompleted o c) t p p' e old e' = grind (at_set_same, at_bound)
+uok-self cfg s (Reconcile o f) t p p' e old e' = grind (at_set_same, at_bound)
+
+pub invu-op : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) → InvU s → InvU (op_step cfg s i t).0
+invu-op cfg s i t inv k p' e' = go (eqb (input_op i).ix k) refl
+  where
+    go : (b : Bool) → eqb (input_op i).ix k ≡ b → uok (op_step cfg s i t).0 k p' ≡ true
+    go false q =
+      let fr : (op_step cfg s i t).0.records ≡ s.records = grind_qf in
+      rw fr (inv k p' (sym (op-other cfg s i t k q) ∙ e'))
+    go true q =
+      let kq : (input_op i).ix ≡ k = (eqb-eq-true_iff (input_op i).ix k).0 q in
+      subst (λ j. get_elem? (op_step cfg s i t).0.ops j ≡ Some p' → uok (op_step cfg s i t).0 j p' ≡ true) kq
+        (λ e2.
+          let below : (input_op i).ix < length s.ops =
+                omega only (at_bound (op_step cfg s i t).0.ops (input_op i).ix e2, op-len cfg s i t) in
+          let f = has_some s.ops (input_op i).ix below in
+          uok-self cfg s i t f.0 p' f.1 (inv (input_op i).ix f.0 f.1) e2)
+        e'
+
+pub invu-dispatch : (cfg : Config) (s : State) (i : Input) (now : ℕ) → InvU s → InvU (dispatch cfg s i now).0
+invu-dispatch cfg s (Request q c) now inv k p e =
+  let cases : (k < length s.ops) ⊎ (length s.ops ≤ k) = omega in
+  elim cases [
+      inl lt ↦ rw (req-records cfg s q c now) (inv k p (sym (req-old cfg s q c now k lt) ∙ e))
+    | inr ge ↦ grind (e, ge, last-any, none-any) ]
+invu-dispatch cfg s (ChallengeResult c n v) now inv k p e =
+  let fo : (challenge_result s c n v now).0.ops ≡ s.ops = grind_qf in
+  let fr : (challenge_result s c n v now).0.records ≡ s.records = grind_qf in
+  rw fr (inv k p (rw (← fo) e))
+invu-dispatch cfg s (OpIn i) now inv k p e = invu-op cfg s i now inv k p e
+invu-dispatch cfg s (SignerIn i) now inv k p e = invu-signer s i inv k p e
+
+pub invu-run : (cfg : Config) (s : State) (es : List Event) → InvU s → InvU (run cfg s es)
+invu-run cfg s [] inv = inv
+invu-run cfg s (e ∷ es) inv =
+  invu-run cfg (step cfg s e.input e.now).0 es
+    (invu-dispatch cfg (prepare e.now s e.input) e.input e.now
+      (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q inv | inr q ↦ rw q inv ]))

@@ -8,23 +8,27 @@ from RattleGenerated.Prelude use
     ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?
-from Rattle.cat_acme_twin.specs.State use PolicyPending
+from Rattle.cat_acme_twin.specs.State use PolicyPending, SignRecord, OrderProcessing, Tbs, Committed
 from Rattle.cat_acme_twin.specs.State use
     Account, Config, DenyAll, Ok200, Op, OpId, Order, OrderId, OrderR, Reply, State, Uncertain, bytes_eqb,
     Approve, ApprovedLeafProfile, Authz, Reservation, names_eqb, tbs_eqb, Decision, Deny, unauthorized, key_in, order_at, stage_is, Issued, Intermediate, Token, Acme, issuer_eqb, IssuerId, Root
 from Rattle.cat_acme_twin.specs.Op use
-    reservation_of,
+    reservation_of, ok_record, entry_matches, FoundSignature, PolicyResult, PolicyLost, SignExecuted,
+    SignNotExecuted, SignCompleted,
     NotSigned, OpInput, Reconcile, Sign, actions, invoked, not_invoked, op_step, successes
-from Rattle.cat_acme_twin.specs.Acme use Counters, counts, counters, all_authzs_valid, known_keys, Event, Input, OpIn, bootstrap, bootstrap_state, dispatch, expire, prepare, run, step
+from Rattle.cat_acme_twin.specs.Acme use ChallengeResult, Request, SignerIn, Counters, counts, counters, all_authzs_valid, known_keys, Event, Input, OpIn, bootstrap, bootstrap_state, dispatch, expire, prepare, run, step
 from Rattle.cat_acme_laws.specs.Link use eqb_cert-eq, links, InvL, invl-all, invl-bootstrap, invl-expire, invl-op, is_valid, reply-valid
 from Rattle.cat_acme_laws.specs.Sound use Committed5, valid_ok-sound
 from Rattle.cat_acme_laws.specs.Ops use AllOps, allops-reached, q4, q4-new, q4-self
-from Rattle.cat_acme_laws.specs.Counts use toks, drops, invoked-actions, not_invoked-drops
-from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some, at_bound
+from native.Decide use ℕ_discrete
+from Rattle.cat_acme_laws.specs.Counts use ok-successes, two-ok, toks, drops, invoked-actions, not_invoked-drops
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some, at_bound, at_set_same, at_set_other
 from Rattle.cat_acme_laws.specs.Steps use is_stale
 from Rattle.cat_acme_laws.specs.Serials use sign-none, InvS, invs-all, invs-bootstrap, next_of, sign-step, sign_of
 from Rattle.cat_acme_laws.specs.Denial use InvD, denied-sound, invd-run, q8
 from Rattle.cat_acme_laws.specs.Prep use prepare-cases
+from Rattle.cat_acme_laws.specs.Uncertain use InvU, invu-run, q9, q9-new, q9-self, uok
+from Rattle.cat_acme_laws.specs.Invalid use InvI, invi-run, status-processing
 from Rattle.cat_acme_laws.specs.Grow use grow-actions, grow-successes, ops-grow, sign-some
 from Rattle.cat_acme_laws.specs.Stable use
     prepare-frame, prepare-len, vkeep-prepare, is_none_r,
@@ -37,7 +41,7 @@ from Rattle.cat_acme_laws.specs.Orders use InvK, InvO, invk-run, invo-run, order
 from Rattle.cat_acme_laws.specs.Sound use bytes_eqb-sound, names_eqb-sound, tbs_eqb-sound
 from Rattle.cat_acme_laws.specs.Keys use csr-unknown, Inv11, inv11-all, inv11-bootstrap, issuer_leaf, keys-fixed
 from Rattle.cat_acme_laws.specs.Deny use Inv8, approves, inv8-all
-from Rattle.cat_acme_laws.specs.Inv1 use Inv1, OpOk, bootstrap-is, inv1-all, inv1-bootstrap, oid
+from Rattle.cat_acme_laws.specs.Inv1 use req-old, Inv1, OpOk, bootstrap-is, inv1-all, inv1-bootstrap, oid
 
 -- H1: for every operation (its id is its index i), at every state reached:
 --   commits ≤ signatures ≤ sign_successes ≤ sign_actions ≤ sign_effects_emitted ≤ 1,
@@ -530,3 +534,122 @@ H6-monotone cfg root inter leaf ider s0 es b i now o =
    λ k p p' e e'.
      let c = (inv1-reached cfg root inter leaf ider s0 es b).0 k p e in
      ops-grow cfg (run cfg s0 es) i now k p p' e e' c.1 (omega only (c.3, c.0, c.1)) c.6 (omega only (c.4, c.6)))
+
+-- H5 (B3, exact record): at every state reached, a valid order's certificate is bound to exactly
+-- one production record: every `ok` record of the order's operation is the one at H5's index e.
+pub H5-exact : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (j : ℕ) (x : Order) → get_elem? (run cfg s0 es).orders j ≡ Some x → is_valid x.status ≡ true
+  → (o : OpId) → x.op ≡ Some o
+  → (e e' : ℕ) (r r' : SignRecord) → get_elem? (run cfg s0 es).records e ≡ Some r → get_elem? (run cfg s0 es).records e' ≡ Some r'
+  → r.op ≡ o → r.ok ≡ true → r'.op ≡ o → r'.ok ≡ true → e ≡ e'
+H5-exact cfg root inter leaf ider s0 es b j x xe v o xo e e' r r' f f' ro rk ro' rk' = go (ℕ_discrete e e')
+  where
+    go : Dec (e ≡ e') → e ≡ e'
+    go (yes w) = w
+    go (no ne) =
+      let c = H1-counters cfg root inter leaf ider s0 es b o in
+      let two = two-ok o (run cfg s0 es).records e e' r r' f f' (grind (ro, rk)) (grind (ro', rk')) ne in
+      absurd (grind only (c.2, c.3, c.4, two))
+
+-- ---- H4, strengthened (B1, B3)
+
+abbrev pub found_match : State → Input → ℕ → Tbs → Bool
+found_match s (OpIn (Reconcile o (FoundSignature sig e))) i t = eqb o.ix i && entry_matches s e (oid i) t sig
+found_match s (OpIn (Reconcile o NotSigned)) i t = false
+found_match s (OpIn (PolicyResult o d)) i t = false
+found_match s (OpIn (PolicyLost o)) i t = false
+found_match s (OpIn (SignExecuted o)) i t = false
+found_match s (OpIn (SignNotExecuted o)) i t = false
+found_match s (OpIn (SignCompleted o c)) i t = false
+found_match s (Request q c) i t = false
+found_match s (ChallengeResult c n v) i t = false
+found_match s (SignerIn x) i t = false
+
+-- At every state reached, an `Uncertain` operation has exactly one `ok` production record, and it
+-- has the reservation's TBS; no signature has been accepted and nothing committed; its order is
+-- `processing`.
+pub H4-uncertain-record : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → stage_is p.stage Uncertain ≡ true
+  → ((r : Reservation) × (p.reservation ≡ Some r) × (ok_record (oid i) r.tbs (run cfg s0 es).records ≡ true)
+       × (successes (oid i) (run cfg s0 es).records ≡ 1))
+    × (p.signatures ≡ 0) × (p.commits ≡ 0)
+    × ((x : Order) × (order_at (run cfg s0 es) p.order ≡ Some x) × (x.status ≡ OrderProcessing))
+H4-uncertain-record cfg root inter leaf ider s0 es b i p e u =
+  let e0 = bootstrap-is cfg root inter leaf ider s0 b in
+  let iu : InvU (run cfg s0 es) = invu-run cfg s0 es (λ k y f. absurd (grind only (e0, f))) in
+  let a9 = allops-reached q9 q9-new q9-self cfg root inter leaf ider s0 es b i p e in
+  let il = invl-reached cfg root inter leaf ider s0 es b in
+  (res (iu i p e), grind only (a9, u), grind only (a9, u), ord (il.0 i p e))
+  where
+    res : uok (run cfg s0 es) i p ≡ true
+      → (r : Reservation) × (p.reservation ≡ Some r) × (ok_record (oid i) r.tbs (run cfg s0 es).records ≡ true)
+        × (successes (oid i) (run cfg s0 es).records ≡ 1)
+    res h = go p.reservation refl
+      where
+        go : (y : Option Reservation) → p.reservation ≡ y
+          → (r : Reservation) × (p.reservation ≡ Some r) × (ok_record (oid i) r.tbs (run cfg s0 es).records ≡ true)
+            × (successes (oid i) (run cfg s0 es).records ≡ 1)
+        go None w = absurd (grind only (h, u, w))
+        go (Some r) w =
+          let ok : ok_record (oid i) r.tbs (run cfg s0 es).records ≡ true = grind only (h, u, w) in
+          let k = (inv1-reached cfg root inter leaf ider s0 es b).0 i p e in
+          (r, w, ok, omega only (ok-successes (oid i) r.tbs (run cfg s0 es).records ok, k.2, k.0, k.1))
+    ord : links (run cfg s0 es) p.order i ≡ true
+      → (x : Order) × (order_at (run cfg s0 es) p.order ≡ Some x) × (x.status ≡ OrderProcessing)
+    ord lk = go (order_at (run cfg s0 es) p.order) refl
+      where
+        go : (y : Option Order) → order_at (run cfg s0 es) p.order ≡ y
+          → (x : Order) × (order_at (run cfg s0 es) p.order ≡ Some x) × (x.status ≡ OrderProcessing)
+        go None w = absurd (grind only (lk, w))
+        go (Some x) w =
+          let il = invl-reached cfg root inter leaf ider s0 es b in
+          let ii : InvI (run cfg s0 es) =
+                invi-run cfg s0 es (rw (bootstrap-is cfg root inter leaf ider s0 b) (invl-bootstrap root inter leaf ider))
+                  (λ j y f. absurd (grind only (bootstrap-is cfg root inter leaf ider s0 b, f))) in
+          (x, w, status-processing (run cfg s0 es) p.order.ix x (il.1 p.order.ix x w) (il.2 p.order.ix x w) (ii p.order.ix x w)
+             i (grind only (lk, w)) p e (grind only u))
+
+pub resolve-step : (cfg : Config) (s : State) (inp : Input) (now : ℕ) (i : ℕ) (p p' : Op) (r : Reservation)
+  → get_elem? s.ops i ≡ Some p → stage_is p.stage Uncertain ≡ true → p.reservation ≡ Some r
+  → not_invoked (oid i) s.history ≡ false
+  → get_elem? (step cfg s inp now).0.ops i ≡ Some p' → stage_is p'.stage Uncertain ≡ false
+  → (stage_is p'.stage Committed ≡ true) × (found_match s inp i r.tbs ≡ true)
+resolve-step cfg s (Request q c) now i p p' r e u w n e' u' = absurd (grind (e, u, e', u', req-old cfg (expire now s) q c now i (at_bound s.ops i e)))
+resolve-step cfg s (ChallengeResult c m v) now i p p' r e u w n e' u' = absurd (grind (e, u, e', u'))
+resolve-step cfg s (SignerIn x) now i p p' r e u w n e' u' = absurd (grind (e, u, e', u'))
+resolve-step cfg s (OpIn (PolicyResult o d)) now i p p' r e u w n e' u' = (grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound), grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound))
+resolve-step cfg s (OpIn (PolicyLost o)) now i p p' r e u w n e' u' = (grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound), grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound))
+resolve-step cfg s (OpIn (SignExecuted o)) now i p p' r e u w n e' u' = (grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound), grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound))
+resolve-step cfg s (OpIn (SignNotExecuted o)) now i p p' r e u w n e' u' = (grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound), grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound))
+resolve-step cfg s (OpIn (SignCompleted o c)) now i p p' r e u w n e' u' = (grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound), grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound))
+resolve-step cfg s (OpIn (Reconcile o NotSigned)) now i p p' r e u w n e' u' = (grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound), grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound))
+resolve-step cfg s (OpIn (Reconcile o (FoundSignature sig en))) now i p p' r e u w n e' u' = (grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound), grind (e, u, w, n, e', u', at_set_same, at_set_other, at_bound))
+
+-- H4 (resolution): at every state reached, a step that takes an `Uncertain` operation out of
+-- `Uncertain` commits it, and its input is `Reconcile(op, FoundSignature(sig, e))` with e the
+-- operation's `ok` production record of the reservation's TBS and signature sig. (`NotSigned` is
+-- never enabled: H4-P10-stale.)
+pub H4-resolution : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (i : ℕ) (p : Op) (r : Reservation) → get_elem? (run cfg s0 es).ops i ≡ Some p → stage_is p.stage Uncertain ≡ true
+  → p.reservation ≡ Some r
+  → (inp : Input) (now : ℕ) (p' : Op) → get_elem? (step cfg (run cfg s0 es) inp now).0.ops i ≡ Some p'
+  → stage_is p'.stage Uncertain ≡ false
+  → (stage_is p'.stage Committed ≡ true) × (found_match (run cfg s0 es) inp i r.tbs ≡ true)
+H4-resolution cfg root inter leaf ider s0 es b i p r e u w inp now p' e' u' =
+  resolve-step cfg (run cfg s0 es) inp now i p p' r e u w (H4-no-not-signed cfg root inter leaf ider s0 es b i p e u) e' u'
+
+-- H4 (no later Sign): at every state reached, no step emits a `Sign` for the order of an
+-- `Uncertain` operation.
+pub H4-no-sign : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → stage_is p.stage Uncertain ≡ true
+  → (inp : Input) (now : ℕ) (t : Token) → sign_of (step cfg (run cfg s0 es) inp now).1 ≡ Some t
+  → (q : Op) → get_elem? (run cfg s0 es).ops t.op.ix ≡ Some q → q.order ≡ p.order → ⊥
+H4-no-sign cfg root inter leaf ider s0 es b i p e u inp now t h q eq same =
+  let w = H2-reservation cfg root inter leaf ider s0 es b inp now t h in
+  let ti : t.op.ix ≡ i = op-unique cfg root inter leaf ider s0 es b t.op.ix i q p eq e same in
+  let qq : w.0 ≡ q = grind only (w.1, eq) in
+  absurd (grind only (w.2, qq, ti, eq, e, u))

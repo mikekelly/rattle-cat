@@ -5,12 +5,12 @@ from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, eqb, false, length, not, true, ℕ, ◌&&◌, ◌++◌, ◌+◌,
     ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌
-from std.Path use refl
+from std.Path use refl, ap
 from native.List use get_elem?
 from Rattle.cat_acme_twin.specs.State use
     HistEntry, Invoked, NotInvoked, OpId, SignRecord, State, Tbs, Token, EntryId
 from Rattle.cat_acme_twin.specs.Op use
-    actions, entry_matches, invoked, invoked_of, not_invoked, not_invoked_of, record_matches,
+    actions, entry_matches, ok_record, invoked, invoked_of, not_invoked, not_invoked_of, record_matches,
     successes, token_for, without
 
 -- `NotInvoked(op)` entries.
@@ -84,3 +84,21 @@ entry-successes s e o t sig m = go (get_elem? s.records e.ix) refl
 pub toks-without : (o j : OpId) (ts : List Token) → toks j (without o ts) ≡ cond (eqb o.ix j.ix) 0 (toks j ts)
 toks-without o j [] = grind
 toks-without o j (t ∷ ts) = grind (toks-without o j ts)
+
+-- Two ok records of op at different places make two successes.
+pub two-ok : (o : OpId) (rs : List SignRecord) (e e' : ℕ) (r r' : SignRecord)
+  → get_elem? rs e ≡ Some r → get_elem? rs e' ≡ Some r'
+  → (eqb r.op.ix o.ix && r.ok) ≡ true → (eqb r'.op.ix o.ix && r'.ok) ≡ true → (e ≡ e' → ⊥)
+  → 2 ≤ successes o rs
+two-ok o [] e e' r r' f f' m m' ne = absurd (grind only f)
+two-ok o (y ∷ rs) zero zero r r' f f' m m' ne = absurd (ne refl)
+two-ok o (y ∷ rs) zero (suc e') r r' f f' m m' ne =
+  let one : 1 ≤ successes o rs = match-successes o rs e' r' f' m' in grind only (f, m, one)
+two-ok o (y ∷ rs) (suc e) zero r r' f f' m m' ne =
+  let one : 1 ≤ successes o rs = match-successes o rs e r f m in grind only (f', m', one)
+two-ok o (y ∷ rs) (suc e) (suc e') r r' f f' m m' ne =
+  let two : 2 ≤ successes o rs = two-ok o rs e e' r r' f f' m m' (λ w. ne (ap suc w)) in grind only (two)
+
+pub ok-successes : (o : OpId) (t : Tbs) (rs : List SignRecord) → ok_record o t rs ≡ true → 1 ≤ successes o rs
+ok-successes o t [] h = absurd (grind only h)
+ok-successes o t (r ∷ rs) h = grind (h, ok-successes o t rs)

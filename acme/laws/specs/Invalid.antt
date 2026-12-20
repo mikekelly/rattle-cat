@@ -1,0 +1,218 @@
+-- An `invalid` order that names an operation names one that has resolved (its stage is no longer
+-- open); with InvL this puts every open operation's order at `processing` (H4).
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.Bool use eqb-eq-true_iff
+from native.List use get_elem?, set, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_twin.specs.State use
+    Authz, AuthzId, Challenge, ChallengeId, Config, OrderId, Csr, CsrError, Op, OpId, Order, OrderInvalid, OrderPending, OrderProcessing, OrderReady,
+    OrderStatus, OrderValid, State, op_at, order_at
+from Rattle.cat_acme_twin.specs.Op use
+    OpInput, PolicyLost, PolicyResult, Reconcile, SignCompleted, SignExecuted, SignNotExecuted, SignerInput,
+    op_step, signer_step
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, challenge_result, dispatch,
+    expire, open_stage, order_open, prepare, request, run, step, map_order, challenge_applies, Valid,
+    Invalid, chal_is_processing, authz_is_pending
+from Rattle.cat_acme_laws.specs.Prep use prepare-cases
+from Rattle.cat_acme_laws.specs.Inv1 use input_op, op-len, req-old
+from Rattle.cat_acme_laws.specs.Keys use last-any, none-any
+from Rattle.cat_acme_laws.specs.Link use
+    InvL, chal-len, expire-at, invl-dispatch, invl-expire, is_none, is_valid, links, os-len, op_is, valid_ok
+from Rattle.cat_acme_laws.specs.Denial use StatusOnly, chal-status, os-none, rq-ord-op, rq-ord-new
+from Rattle.cat_acme_laws.specs.Ops use AllOps
+
+abbrev pub is_invalid : OrderStatus → Bool
+is_invalid OrderPending = false
+is_invalid OrderReady = false
+is_invalid OrderProcessing = false
+is_invalid OrderValid = false
+is_invalid OrderInvalid = true
+
+abbrev pub inv_ok : State → Order → Bool
+inv_ok s x = not (is_invalid x.status) || elim x.op [
+    None ↦ true
+  | Some o ↦ elim (op_at s o) [ None ↦ false | Some p ↦ not (open_stage p.stage) ] ]
+
+abbrev pub InvI : State → Type 0
+InvI s = (j : ℕ) (x : Order) → get_elem? s.orders j ≡ Some x → inv_ok s x ≡ true
+
+pub invi-expire : (now : ℕ) (s : State) → InvL s → InvI s → InvI (expire now s)
+invi-expire now s il inv j x e = go (get_elem? s.orders j) refl
+  where
+    go : (y : Option Order) → get_elem? s.orders j ≡ y → inv_ok (expire now s) x ≡ true
+    go None q = absurd (grind only (e, q, expire-at now s.authzs s.orders j))
+    go (Some x0) q = grind (inv j x0 q, il.1 j x0 q, e, expire-at now s.authzs s.orders j)
+
+abbrev pub ikeep : Order → Order → Bool
+ikeep x0 x = not (is_invalid x.status) || (is_invalid x0.status || order_open x0.status)
+
+pub ikeep-refl : (x : Order) → ikeep x x ≡ true
+ikeep-refl x = grind
+
+pub map-ikeep : (s s1 : State) (o : OrderId) (f : Order → Order) → s1.orders ≡ s.orders
+  → ((y : Order) → ikeep y (f y) ≡ true)
+  → (j : ℕ) (x x0 : Order) → get_elem? (map_order s1 o f).orders j ≡ Some x → get_elem? s.orders j ≡ Some x0
+  → ikeep x0 x ≡ true
+map-ikeep s s1 o f h fk j x x0 e q = go (order_at s1 o) refl
+  where
+    go : (y : Option Order) → order_at s1 o ≡ y → ikeep x0 x ≡ true
+    go None r = grind (ikeep-refl x0, e, q, r, h)
+    go (Some y) r = g (eqb o.ix j) refl
+      where
+        g : (b : Bool) → eqb o.ix j ≡ b → ikeep x0 x ≡ true
+        g true d =
+          let oj : o.ix ≡ j = (eqb-eq-true_iff o.ix j).0 d in
+          let below : o.ix < length s1.orders = at_bound s1.orders o.ix r in
+          let at : get_elem? (map_order s1 o f).orders j ≡ Some (f y) =
+                grind only (r, oj, at_set_same s1.orders o.ix (f y) below) in
+          let xy : x ≡ f y = grind only (at, e) in
+          let yx : y ≡ x0 = grind only (r, oj, h, q) in
+          grind only (fk y, xy, yx)
+        g false d =
+          let ne : j ≢ o.ix = λ w. grind only (d, w) in
+          let at : get_elem? (map_order s1 o f).orders j ≡ get_elem? s.orders j =
+                grind only (r, h, at_set_other s1.orders o.ix j (f y) ne) in
+          let xx : x ≡ x0 = grind only (at, e, q) in
+          grind only (xx, ikeep-refl x0)
+
+pub applies-ikeep : (s : State) (z : Authz) (zi : AuthzId) (c : ChallengeId) (v : Validity) (now : ℕ) (ch : Challenge)
+  → (j : ℕ) (x x0 : Order) → get_elem? (challenge_applies s z zi c v now ch).orders j ≡ Some x
+  → get_elem? s.orders j ≡ Some x0 → ikeep x0 x ≡ true
+applies-ikeep s z zi c Valid now ch j x x0 e q = map-ikeep s _ z.order _ refl (λ y. grind) j x x0 e q
+applies-ikeep s z zi c Invalid now ch j x x0 e q = map-ikeep s _ z.order _ refl (λ y. grind) j x x0 e q
+
+pub chal-ikeep : (s : State) (c : ChallengeId) (n : ℕ) (v : Validity) (now : ℕ) (j : ℕ) (x x0 : Order)
+  → get_elem? (challenge_result s c n v now).0.orders j ≡ Some x → get_elem? s.orders j ≡ Some x0
+  → ikeep x0 x ≡ true
+chal-ikeep s c n v now j x x0 e q = g1 (get_elem? s.challenges c.ix) refl
+  where
+    g1 : (y : Option Challenge) → get_elem? s.challenges c.ix ≡ y → ikeep x0 x ≡ true
+    g1 None r = grind only (e, q, r, ikeep-refl x0)
+    g1 (Some ch) r = g2 (get_elem? s.authzs ch.authz.ix) refl
+      where
+        g2 : (y : Option Authz) → get_elem? s.authzs ch.authz.ix ≡ y → ikeep x0 x ≡ true
+        g2 None r2 = grind only (e, q, r, r2, ikeep-refl x0)
+        g2 (Some z) r2 = g3 (chal_is_processing ch.status && (eqb n ch.attempt && authz_is_pending z.status)) refl
+          where
+            g3 : (b : Bool) → (chal_is_processing ch.status && (eqb n ch.attempt && authz_is_pending z.status)) ≡ b
+              → ikeep x0 x ≡ true
+            g3 false r3 = grind only (e, q, r, r2, r3, ikeep-refl x0)
+            g3 true r3 =
+              let e2 : get_elem? (challenge_applies s z ch.authz c v now ch).orders j ≡ Some x = grind_qf only (e, r, r2, r3) in
+              applies-ikeep s z ch.authz c v now ch j x x0 e2 q
+
+
+pub invi-chal : (s : State) (c : ChallengeId) (n : ℕ) (v : Validity) (now : ℕ) → InvL s → InvI s → InvI (challenge_result s c n v now).0
+invi-chal s c n v now il inv j x e =
+  let f = has_some s.orders j (omega only (at_bound (challenge_result s c n v now).0.orders j e, chal-len s c n v now)) in
+  let st : StatusOnly f.0 x = chal-status s c n v now j x f.0 e f.1 in
+  let ik : ikeep f.0 x ≡ true = chal-ikeep s c n v now j x f.0 e f.1 in
+  let fo : (challenge_result s c n v now).0.ops ≡ s.ops = grind_qf in
+  grind (inv j f.0 f.1, il.1 j f.0 f.1, st, ik, fo)
+
+pub rq-invalid-same : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (j : ℕ) (x' x : Order) → get_elem? (request cfg s q c now).0.orders j ≡ Some x' → get_elem? s.orders j ≡ Some x
+  → is_invalid x'.status ≡ true → x' ≡ x
+rq-invalid-same cfg s q c now j x' x e f h = grind (at_front, at_bound, at_set_same, at_set_other)
+
+pub rq-new-not-invalid : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (j : ℕ) (x' : Order) → length s.orders ≤ j → get_elem? (request cfg s q c now).0.orders j ≡ Some x'
+  → is_invalid x'.status ≡ false
+rq-new-not-invalid cfg s q c now j x' h e = grind (last-any, none-any, lengths)
+
+-- inv_ok carried to a state whose existing operations are unchanged.
+pub invok-transport : (s s' : State) (x : Order) → inv_ok s x ≡ true
+  → ((o : OpId) (p : Op) → op_at s o ≡ Some p → op_at s' o ≡ Some p) → inv_ok s' x ≡ true
+invok-transport s s' x h tr = go x.op refl
+  where
+    go : (y : Option OpId) → x.op ≡ y → inv_ok s' x ≡ true
+    go None r = grind only (h, r)
+    go (Some o) r = g (op_at s o) refl
+      where
+        g : (y : Option Op) → op_at s o ≡ y → inv_ok s' x ≡ true
+        g None r2 = grind only (h, r, r2)
+        g (Some p) r2 = grind only (h, r, r2, tr o p r2)
+
+pub invi-request : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → InvI s → InvI (request cfg s q c now).0
+invi-request cfg s q c now inv j x' e =
+  let cases : (j < length s.orders) ⊎ (length s.orders ≤ j) = omega in
+  elim cases [
+      inl lt ↦
+        let f = has_some s.orders j lt in
+        go f.0 f.1 (is_invalid x'.status) refl
+    | inr ge ↦ grind only (rq-new-not-invalid cfg s q c now j x' ge e) ]
+  where
+    go : (x : Order) → get_elem? s.orders j ≡ Some x → (b : Bool) → is_invalid x'.status ≡ b → inv_ok (request cfg s q c now).0 x' ≡ true
+    go x f false w = grind only (w)
+    go x f true w =
+      let same : x' ≡ x = rq-invalid-same cfg s q c now j x' x e f w in
+      rw same (invok-transport s (request cfg s q c now).0 x (inv j x f)
+        (λ o p r. req-old cfg s q c now o.ix (at_bound s.ops o.ix r) ∙ r))
+
+pub invi-signer : (s : State) (i : SignerInput) → InvI s → InvI (signer_step s i).0
+invi-signer s i inv j x e =
+  let fo : (signer_step s i).0.orders ≡ s.orders = grind_qf in
+  let fp : (signer_step s i).0.ops ≡ s.ops = grind_qf in
+  grind (inv j x (rw (← fo) e), fp)
+
+abbrev pub OsInv : Config → State → OpInput → ℕ → Type 0
+OsInv cfg s i t = (j : ℕ) (x' x : Order) (p : Op) → op_at s (input_op i) ≡ Some p
+  → links s p.order (input_op i).ix ≡ true
+  → get_elem? (op_step cfg s i t).0.orders j ≡ Some x' → get_elem? s.orders j ≡ Some x
+  → inv_ok s x ≡ true → inv_ok (op_step cfg s i t).0 x' ≡ true
+
+pub os-inv : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) → OsInv cfg s i t
+os-inv cfg s (PolicyResult o dd) t j x' x p r lk e f d = grind (at_set_same, at_set_other, at_bound, eqb-eq-true_iff)
+os-inv cfg s (PolicyLost o) t j x' x p r lk e f d = grind (at_set_same, at_set_other, at_bound, eqb-eq-true_iff)
+os-inv cfg s (SignExecuted o) t j x' x p r lk e f d = grind (at_set_same, at_set_other, at_bound, eqb-eq-true_iff)
+os-inv cfg s (SignNotExecuted o) t j x' x p r lk e f d = grind (at_set_same, at_set_other, at_bound, eqb-eq-true_iff)
+os-inv cfg s (SignCompleted o c) t j x' x p r lk e f d = grind (at_set_same, at_set_other, at_bound, eqb-eq-true_iff)
+os-inv cfg s (Reconcile o ff) t j x' x p r lk e f d = grind (at_set_same, at_set_other, at_bound, eqb-eq-true_iff)
+
+pub invi-op : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) → InvL s → InvI s → InvI (op_step cfg s i t).0
+invi-op cfg s i t il inv j x' e = go (op_at s (input_op i)) refl
+  where
+    go : (y : Option Op) → op_at s (input_op i) ≡ y → inv_ok (op_step cfg s i t).0 x' ≡ true
+    go None r = rw (os-none cfg s i t r) (inv j x' (rw (← os-none cfg s i t r) e))
+    go (Some p) r =
+      let f = has_some s.orders j (omega only (at_bound (op_step cfg s i t).0.orders j e, os-len cfg s i t)) in
+      os-inv cfg s i t j x' f.0 p r (il.0 (input_op i).ix p r) e f.1 (inv j f.0 f.1)
+
+pub invi-dispatch : (cfg : Config) (s : State) (i : Input) (now : ℕ) → InvL s → InvI s → InvI (dispatch cfg s i now).0
+invi-dispatch cfg s (Request q c) now il inv = invi-request cfg s q c now inv
+invi-dispatch cfg s (ChallengeResult c n v) now il inv = invi-chal s c n v now il inv
+invi-dispatch cfg s (OpIn i) now il inv = invi-op cfg s i now il inv
+invi-dispatch cfg s (SignerIn i) now il inv = invi-signer s i inv
+
+pub invi-run : (cfg : Config) (s : State) (es : List Event) → InvL s → InvI s → InvI (run cfg s es)
+invi-run cfg s [] il inv = inv
+invi-run cfg s (e ∷ es) il inv =
+  invi-run cfg (step cfg s e.input e.now).0 es
+    (invl-dispatch cfg (prepare e.now s e.input) e.input e.now
+      (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q il | inr q ↦ rw q (invl-expire e.now s il) ]))
+    (invi-dispatch cfg (prepare e.now s e.input) e.input e.now
+      (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q il | inr q ↦ rw q (invl-expire e.now s il) ])
+      (elim (prepare-cases e.now s e.input) [ inl q ↦ rw q inv | inr q ↦ rw q (invi-expire e.now s il inv) ]))
+
+-- The order of an open operation (named by it) is `processing`.
+pub status-processing : (s : State) (j : ℕ) (x : Order)
+  → (not (order_open x.status) || is_none x.op) ≡ true
+  → (not (is_valid x.status) || valid_ok s j x) ≡ true
+  → inv_ok s x ≡ true
+  → (i : ℕ) → op_is x.op i ≡ true → (p : Op) → get_elem? s.ops i ≡ Some p → open_stage p.stage ≡ true
+  → x.status ≡ OrderProcessing
+status-processing s j x h1 h2 h3 i hi p e u = go x.status refl
+  where
+    go : (st : OrderStatus) → x.status ≡ st → x.status ≡ OrderProcessing
+    go OrderPending w = absurd (grind (h1, hi, w))
+    go OrderReady w = absurd (grind (h1, hi, w))
+    go OrderProcessing w = w
+    go OrderValid w = absurd (grind (h2, hi, w, e, u))
+    go OrderInvalid w = absurd (grind (h3, hi, w, e, u))
