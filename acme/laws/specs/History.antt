@@ -4,12 +4,12 @@
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, not, take, true, ℕ,
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, length, not, take, true, ℕ,
     ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?, set, lengths
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
-from Rattle.cat_acme_twin.specs.State use Deny, Approve, ApprovedLeafProfile, Config, Csr, CsrError, NoReply, Op, State, Token
+from Rattle.cat_acme_twin.specs.State use Denied, stage_is, OpId, Fail, Reply, unauthorized, Deny, Approve, ApprovedLeafProfile, Config, Csr, CsrError, NoReply, Op, State, Token
 from Rattle.cat_acme_twin.specs.Op use
     OpInput, PolicyLost, PolicyResult, Reconcile, SignCompleted, SignExecuted, SignNotExecuted, op_step
 from Rattle.cat_acme_twin.specs.Acme use
@@ -18,6 +18,7 @@ from Rattle.cat_acme_twin.specs.Acme use
 from Rattle.cat_acme_laws.specs.Keys use last-any, none-any
 from Rattle.cat_acme_laws.specs.Inv1 use oid, op-len, req-old
 from Rattle.cat_acme_laws.specs.Serials use sign_of
+from Rattle.cat_acme_laws.specs.Denial use is_deny
 from Rattle.cat_acme_laws.specs.Stable use dispatch-ops-len, prepare-frame
 
 -- The facts of an operation that never change.
@@ -212,3 +213,130 @@ prefix-mono cfg s [] k k' h = grind
 prefix-mono cfg s (ev ∷ es) k zero h = run-len cfg s (take k (ev ∷ es))
 prefix-mono cfg s (ev ∷ es) zero (suc k') h = absurd (omega only h)
 prefix-mono cfg s (ev ∷ es) (suc k) (suc k') h = prefix-mono cfg (step cfg s ev.input ev.now).0 es k k' (omega only h)
+
+-- ---- Denial
+
+pub run-split : (cfg : Config) (s : State) (es : List Event) (k : ℕ) (ev : Event) → get_elem? es k ≡ Some ev
+  → run cfg s es ≡ run cfg (step cfg (run cfg s (take k es)) ev.input ev.now).0 (drop (suc k) es)
+run-split cfg s [] k ev e = absurd (grind only e)
+run-split cfg s (x ∷ es) zero ev e = grind only (e)
+run-split cfg s (x ∷ es) (suc k) ev e = run-split cfg (step cfg s x.input x.now).0 es k ev e
+
+-- The step that makes an operation's decision Deny (from anything else, or from no operation) is
+-- an accepted `PolicyResult(op, Deny)` with the reply `403 unauthorized`.
+pub denied-by : (cfg : Config) (s : State) (inp : Input) (now : ℕ) (i : ℕ) (p' : Op)
+  → ((p0 : Op) → get_elem? s.ops i ≡ Some p0 → is_deny p0.decision ≡ true → ⊥)
+  → get_elem? (step cfg s inp now).0.ops i ≡ Some p' → is_deny p'.decision ≡ true
+  → (inp ≡ OpIn (PolicyResult (oid i) Deny)) × ((step cfg s inp now).2 ≡ Reply (Fail 403 unauthorized))
+denied-by cfg s (Request q c) now i p' z e' d =
+  let cases : (i < length s.ops) ⊎ (length s.ops ≤ i) = omega in
+  elim cases [
+      inl lt ↦
+        let f = has_some s.ops i lt in
+        absurd (z f.0 f.1 (grind only (e', d, f.1, req-old cfg (prepare now s (Request q c)) q c now i lt)))
+    | inr ge ↦ absurd (grind (e', d, ge, last-any, none-any)) ]
+denied-by cfg s (ChallengeResult c n v) now i p' z e' d =
+  let f = has_some s.ops i (grind (e', at_bound, lengths)) in absurd (z f.0 f.1 (grind (e', d, f.1)))
+denied-by cfg s (SignerIn x) now i p' z e' d =
+  let f = has_some s.ops i (grind (e', at_bound, lengths)) in absurd (z f.0 f.1 (grind (e', d, f.1)))
+denied-by cfg s (OpIn (PolicyResult o (Approve q))) now i p' z e' d =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (PolicyResult o (Approve q)))) (PolicyResult o (Approve q)) now).0.ops i e', op-len cfg (prepare now s (OpIn (PolicyResult o (Approve q)))) (PolicyResult o (Approve q)) now) in
+  let f = has_some s.ops i lt in
+  let z0 : is_deny f.0.decision ≡ true → ⊥ = z f.0 f.1 in
+  absurd (grind (z0, e', d, f.1, at_set_same, at_set_other, at_bound))
+denied-by cfg s (OpIn (PolicyLost o)) now i p' z e' d =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (PolicyLost o))) (PolicyLost o) now).0.ops i e', op-len cfg (prepare now s (OpIn (PolicyLost o))) (PolicyLost o) now) in
+  let f = has_some s.ops i lt in
+  let z0 : is_deny f.0.decision ≡ true → ⊥ = z f.0 f.1 in
+  absurd (grind (z0, e', d, f.1, at_set_same, at_set_other, at_bound))
+denied-by cfg s (OpIn (SignExecuted o)) now i p' z e' d =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (SignExecuted o))) (SignExecuted o) now).0.ops i e', op-len cfg (prepare now s (OpIn (SignExecuted o))) (SignExecuted o) now) in
+  let f = has_some s.ops i lt in
+  let z0 : is_deny f.0.decision ≡ true → ⊥ = z f.0 f.1 in
+  absurd (grind (z0, e', d, f.1, at_set_same, at_set_other, at_bound))
+denied-by cfg s (OpIn (SignNotExecuted o)) now i p' z e' d =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (SignNotExecuted o))) (SignNotExecuted o) now).0.ops i e', op-len cfg (prepare now s (OpIn (SignNotExecuted o))) (SignNotExecuted o) now) in
+  let f = has_some s.ops i lt in
+  let z0 : is_deny f.0.decision ≡ true → ⊥ = z f.0 f.1 in
+  absurd (grind (z0, e', d, f.1, at_set_same, at_set_other, at_bound))
+denied-by cfg s (OpIn (SignCompleted o c)) now i p' z e' d =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (SignCompleted o c))) (SignCompleted o c) now).0.ops i e', op-len cfg (prepare now s (OpIn (SignCompleted o c))) (SignCompleted o c) now) in
+  let f = has_some s.ops i lt in
+  let z0 : is_deny f.0.decision ≡ true → ⊥ = z f.0 f.1 in
+  absurd (grind (z0, e', d, f.1, at_set_same, at_set_other, at_bound))
+denied-by cfg s (OpIn (Reconcile o ff)) now i p' z e' d =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (Reconcile o ff))) (Reconcile o ff) now).0.ops i e', op-len cfg (prepare now s (OpIn (Reconcile o ff))) (Reconcile o ff) now) in
+  let f = has_some s.ops i lt in
+  let z0 : is_deny f.0.decision ≡ true → ⊥ = z f.0 f.1 in
+  absurd (grind (z0, e', d, f.1, at_set_same, at_set_other, at_bound))
+denied-by cfg s (OpIn (PolicyResult o Deny)) now i p' z e' d =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (PolicyResult o Deny))) (PolicyResult o Deny) now).0.ops i e', op-len cfg (prepare now s (OpIn (PolicyResult o Deny))) (PolicyResult o Deny) now) in
+  let f = has_some s.ops i lt in
+  let z0 : is_deny f.0.decision ≡ true → ⊥ = z f.0 f.1 in
+  (grind (z0, e', d, f.1, at_set_same, at_set_other, at_bound), grind (z0, e', d, f.1, at_set_same, at_set_other, at_bound))
+
+pub decided : (cfg : Config) (s : State) (es : List Event) (i : ℕ) (p : Op)
+  → get_elem? (run cfg s es).ops i ≡ Some p → is_deny p.decision ≡ true
+  → ((p0 : Op) → get_elem? s.ops i ≡ Some p0 → is_deny p0.decision ≡ true → ⊥)
+  → (k : ℕ) × (ev : Event) × (get_elem? es k ≡ Some ev)
+    × (ev.input ≡ OpIn (PolicyResult (oid i) Deny))
+    × ((step cfg (run cfg s (take k es)) ev.input ev.now).2 ≡ Reply (Fail 403 unauthorized))
+decided cfg s [] i p e d z = absurd (z p e d)
+decided cfg s (ev ∷ es) i p e d z =
+  go (get_elem? (step cfg s ev.input ev.now).0.ops i) refl (decided cfg (step cfg s ev.input ev.now).0 es i p e d)
+  where
+    go : (y : Option Op) → get_elem? (step cfg s ev.input ev.now).0.ops i ≡ y
+      → (((p0 : Op) → get_elem? (step cfg s ev.input ev.now).0.ops i ≡ Some p0 → is_deny p0.decision ≡ true → ⊥)
+          → (k : ℕ) × (ev' : Event) × (get_elem? es k ≡ Some ev')
+            × (ev'.input ≡ OpIn (PolicyResult (oid i) Deny))
+            × ((step cfg (run cfg (step cfg s ev.input ev.now).0 (take k es)) ev'.input ev'.now).2 ≡ Reply (Fail 403 unauthorized)))
+      → (k : ℕ) × (ev' : Event) × (get_elem? (ev ∷ es) k ≡ Some ev')
+        × (ev'.input ≡ OpIn (PolicyResult (oid i) Deny))
+        × ((step cfg (run cfg s (take k (ev ∷ es))) ev'.input ev'.now).2 ≡ Reply (Fail 403 unauthorized))
+    go None r rec = let w = rec (λ p0 f g. absurd (grind only (f, r))) in (suc w.0, w.1, w.2, w.3, w.4)
+    go (Some p1) r rec = g (is_deny p1.decision) refl
+      where
+        g : (b : Bool) → is_deny p1.decision ≡ b
+          → (k : ℕ) × (ev' : Event) × (get_elem? (ev ∷ es) k ≡ Some ev')
+            × (ev'.input ≡ OpIn (PolicyResult (oid i) Deny))
+            × ((step cfg (run cfg s (take k (ev ∷ es))) ev'.input ev'.now).2 ≡ Reply (Fail 403 unauthorized))
+        g true dd =
+          let a = denied-by cfg s ev.input ev.now i p1 z r dd in
+          (zero, ev, refl, a.0, a.1)
+        g false dd =
+          let w = rec (λ p0 f h. absurd (grind only (f, r, dd, h))) in (suc w.0, w.1, w.2, w.3, w.4)
+
+-- A `Denied` operation is never touched again.
+pub step-frozen : (cfg : Config) (s : State) (inp : Input) (now : ℕ) (k : ℕ) (p : Op)
+  → get_elem? s.ops k ≡ Some p → stage_is p.stage Denied ≡ true → get_elem? (step cfg s inp now).0.ops k ≡ Some p
+step-frozen cfg s (Request q c) now k p e d = req-old cfg (prepare now s (Request q c)) q c now k (at_bound s.ops k e) ∙ e
+step-frozen cfg s (ChallengeResult c n v) now k p e d = grind (e)
+step-frozen cfg s (SignerIn x) now k p e d = grind (e)
+step-frozen cfg s (OpIn (PolicyResult o dd)) now k p e d = grind (e, d, at_set_same, at_set_other, at_bound)
+step-frozen cfg s (OpIn (PolicyLost o)) now k p e d = grind (e, d, at_set_same, at_set_other, at_bound)
+step-frozen cfg s (OpIn (SignExecuted o)) now k p e d = grind (e, d, at_set_same, at_set_other, at_bound)
+step-frozen cfg s (OpIn (SignNotExecuted o)) now k p e d = grind (e, d, at_set_same, at_set_other, at_bound)
+step-frozen cfg s (OpIn (SignCompleted o c)) now k p e d = grind (e, d, at_set_same, at_set_other, at_bound)
+step-frozen cfg s (OpIn (Reconcile o ff)) now k p e d = grind (e, d, at_set_same, at_set_other, at_bound)
+
+pub run-frozen : (cfg : Config) (s : State) (es : List Event) (k : ℕ) (p : Op)
+  → get_elem? s.ops k ≡ Some p → stage_is p.stage Denied ≡ true → get_elem? (run cfg s es).ops k ≡ Some p
+run-frozen cfg s [] k p e d = e
+run-frozen cfg s (ev ∷ es) k p e d = run-frozen cfg (step cfg s ev.input ev.now).0 es k p (step-frozen cfg s ev.input ev.now k p e d) d
+
+-- An accepted Deny leaves its operation Denied with decision Deny.
+pub deny-step : (cfg : Config) (s : State) (o : OpId) (now : ℕ)
+  → (step cfg s (OpIn (PolicyResult o Deny)) now).2 ≡ Reply (Fail 403 unauthorized)
+  → (p : Op) × (get_elem? (step cfg s (OpIn (PolicyResult o Deny)) now).0.ops o.ix ≡ Some p)
+    × (stage_is p.stage Denied ≡ true) × (is_deny p.decision ≡ true)
+deny-step cfg s o now h = go (get_elem? s.ops o.ix) refl
+  where
+    go : (y : Option Op) → get_elem? s.ops o.ix ≡ y
+      → (p : Op) × (get_elem? (step cfg s (OpIn (PolicyResult o Deny)) now).0.ops o.ix ≡ Some p)
+        × (stage_is p.stage Denied ≡ true) × (is_deny p.decision ≡ true)
+    go None r = absurd (grind (h, r))
+    go (Some p0) r =
+      let b : o.ix < length (step cfg s (OpIn (PolicyResult o Deny)) now).0.ops =
+            omega only (at_bound s.ops o.ix r, step-len cfg s (OpIn (PolicyResult o Deny)) now) in
+      let f = has_some (step cfg s (OpIn (PolicyResult o Deny)) now).0.ops o.ix b in
+      (f.0, f.1, grind (h, r, f.1, at_set_same, at_bound), grind (h, r, f.1, at_set_same, at_bound))

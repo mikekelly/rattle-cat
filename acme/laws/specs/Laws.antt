@@ -3,13 +3,13 @@
 -- (input, now) events, with the signer's inputs among them.
 
 from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use take, Ok
+from RattleGenerated.Prelude use take, drop, Ok
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, eqb, false, length, not, true, ℕ,
     ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?
-from Rattle.cat_acme_twin.specs.State use NoReply, PolicyPending, SignRecord, OrderProcessing, Tbs, Committed
+from Rattle.cat_acme_twin.specs.State use Fail, OrderInvalid, NoReply, PolicyPending, SignRecord, OrderProcessing, Tbs, Committed
 from Rattle.cat_acme_twin.specs.State use
     Account, Config, DenyAll, Ok200, Op, OpId, Order, OrderId, OrderR, Reply, State, Uncertain, bytes_eqb,
     Approve, ApprovedLeafProfile, Authz, Reservation, names_eqb, tbs_eqb, Decision, Deny, unauthorized, key_in, order_at, stage_is, Issued, Intermediate, Token, Acme, issuer_eqb, IssuerId, Root
@@ -26,9 +26,9 @@ from Rattle.cat_acme_laws.specs.Counts use ok-successes, two-ok, toks, drops, in
 from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some, at_bound, at_set_same, at_set_other
 from Rattle.cat_acme_laws.specs.Steps use is_stale
 from Rattle.cat_acme_laws.specs.Serials use sign-none, InvS, invs-all, invs-bootstrap, next_of, sign-step, sign_of
-from Rattle.cat_acme_laws.specs.Denial use InvD, denied-sound, invd-run, q8
+from Rattle.cat_acme_laws.specs.Denial use InvD2, deny_ok, deny-is, invalid-is, unauth-is, invd2-run, is_deny, InvD, denied-sound, invd-run, q8
 from Rattle.cat_acme_laws.specs.Prep use prepare-cases
-from Rattle.cat_acme_laws.specs.History use approved, created, prefix-mono
+from Rattle.cat_acme_laws.specs.History use approved, created, decided, deny-step, prefix-mono, run-frozen, run-split
 from Rattle.cat_acme_laws.specs.Accept use accepted-finalize
 from Rattle.cat_acme_laws.specs.Uncertain use InvU, invu-run, q9, q9-new, q9-self, uok
 from Rattle.cat_acme_laws.specs.Invalid use InvI, invi-run, status-processing
@@ -694,3 +694,53 @@ H7-history cfg root inter leaf ider s0 es b i p e em =
   where
     lt-of : (m n : ℕ) → (n ≤ m → ⊥) → m < n
     lt-of m n f = let cases : (m < n) ⊎ (n ≤ m) = omega in elim cases [ inl h ↦ h | inr h ↦ absurd (f h) ]
+
+-- H8 over the input sequence (B3), both directions. An order whose error is `unauthorized`
+-- (invalid by denial) at the state reached by es names an operation o, and some position k of es
+-- holds the accepted `PolicyResult(o, Deny)` whose reply was `403 unauthorized` ...
+pub H8-denial-history : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (j : ℕ) (x : Order) → get_elem? (run cfg s0 es).orders j ≡ Some x → x.error ≡ Some unauthorized
+  → (o : OpId) × (x.op ≡ Some o) × (k : ℕ) × (ev : Event) × (get_elem? es k ≡ Some ev)
+    × (ev.input ≡ OpIn (PolicyResult o Deny))
+    × ((step cfg (run cfg s0 (take k es)) ev.input ev.now).2 ≡ Reply (Fail 403 unauthorized))
+H8-denial-history cfg root inter leaf ider s0 es b j x e u =
+  let w = H8-denial cfg root inter leaf ider s0 es b j x e u in
+  let e0 = bootstrap-is cfg root inter leaf ider s0 b in
+  let d = decided cfg s0 es w.0.ix w.2 w.3 (grind only (w.4)) (λ p0 f g. absurd (grind only (e0, f))) in
+  (w.0, w.1, d.0, d.1, d.2, d.3, d.4)
+
+-- ... and conversely, an accepted `PolicyResult(o, Deny)` (reply `403 unauthorized`) at any
+-- position k of es leaves, at the state reached by es, o with decision Deny and o's order
+-- `invalid` with error `unauthorized`.
+pub H8-deny-history : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (k : ℕ) (ev : Event) (o : OpId) → get_elem? es k ≡ Some ev → ev.input ≡ OpIn (PolicyResult o Deny)
+  → (step cfg (run cfg s0 (take k es)) ev.input ev.now).2 ≡ Reply (Fail 403 unauthorized)
+  → (p : Op) × (get_elem? (run cfg s0 es).ops o.ix ≡ Some p) × (p.decision ≡ Some Deny)
+    × (x : Order) × (order_at (run cfg s0 es) p.order ≡ Some x) × (x.status ≡ OrderInvalid) × (x.error ≡ Some unauthorized)
+H8-deny-history cfg root inter leaf ider s0 es b k ev o ek ei h =
+  let h' : (step cfg (run cfg s0 (take k es)) (OpIn (PolicyResult o Deny)) ev.now).2 ≡ Reply (Fail 403 unauthorized) =
+        subst (λ inp. (step cfg (run cfg s0 (take k es)) inp ev.now).2 ≡ Reply (Fail 403 unauthorized)) ei h in
+  let ds = deny-step cfg (run cfg s0 (take k es)) o ev.now h' in
+  let sp : run cfg s0 es ≡ run cfg (step cfg (run cfg s0 (take k es)) ev.input ev.now).0 (drop (suc k) es) =
+        run-split cfg s0 es k ev ek in
+  let fz : get_elem? (run cfg s0 es).ops o.ix ≡ Some ds.0 =
+        rw sp (run-frozen cfg (step cfg (run cfg s0 (take k es)) ev.input ev.now).0 (drop (suc k) es) o.ix ds.0
+                 (rw ei ds.1) ds.2) in
+  let e0 = bootstrap-is cfg root inter leaf ider s0 b in
+  let i2 : InvD2 (run cfg s0 es) =
+        invd2-run cfg s0 es (rw e0 (invl-bootstrap root inter leaf ider)) (λ i y f. absurd (grind only (e0, f)))
+          (λ i y f. absurd (grind only (e0, f))) in
+  go ds.0 fz ds.3 (i2 o.ix ds.0 fz)
+  where
+    go : (p : Op) → get_elem? (run cfg s0 es).ops o.ix ≡ Some p → is_deny p.decision ≡ true → deny_ok (run cfg s0 es) p ≡ true
+      → (p : Op) × (get_elem? (run cfg s0 es).ops o.ix ≡ Some p) × (p.decision ≡ Some Deny)
+        × (x : Order) × (order_at (run cfg s0 es) p.order ≡ Some x) × (x.status ≡ OrderInvalid) × (x.error ≡ Some unauthorized)
+    go p f dn dk = g (order_at (run cfg s0 es) p.order) refl
+      where
+        g : (y : Option Order) → order_at (run cfg s0 es) p.order ≡ y
+          → (p' : Op) × (get_elem? (run cfg s0 es).ops o.ix ≡ Some p') × (p'.decision ≡ Some Deny)
+            × (x : Order) × (order_at (run cfg s0 es) p'.order ≡ Some x) × (x.status ≡ OrderInvalid) × (x.error ≡ Some unauthorized)
+        g None r = absurd (grind only (dn, dk, r))
+        g (Some x) r = (p, f, deny-is p.decision dn, x, r, invalid-is x (grind only (dn, dk, r)), unauth-is x (grind only (dn, dk, r)))
