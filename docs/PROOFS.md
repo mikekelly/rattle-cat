@@ -237,3 +237,12 @@ The record is `cat_dispatch` `step`'s clause `trail` (specs/Trail.antt `transiti
 | f17 | A transition omitted from the record: `step` appends a call's entries only when its input decides no cause, so a denial, a challenge failure or a reconcile leaves no entry | `step` | `returns-clause-trail` | Each `transition` call appends exactly `transitions_of` its own state before, input and state after (I5's emitter contract) |
 
 Runtime check in the same worktree (`memrun` with a temporary `trail` command, C's JOSE): `success` gives exactly `TRANSITION_SEQUENCES["success"]` plus the three setup steps (account `none→valid`, authz and challenge `none→pending` `new_order`); `deny` ends `order processing→invalid policy_deny` with no reservation; `after_signing` ends `reservation signing→uncertain sign_uncertain`; `after_reservation` gives `reservation signing→failed sign_failed`, `order processing→invalid sign_failed`; `AlwaysInvalid` gives challenge `processing→invalid challenge_invalid`, authz and order `pending→invalid authz_invalid`.
+
+#### F.1, fourth round: the signer's history, `Invoked` before the signing call (f18, f19)
+
+CR-9 finding 5 (I4: `Invoked(op)` no later than the signing call). `cat_signer` `execute` appends `Invoked(op)` to the signer's private history and then makes its one `issue_by_intermediate` call through `invoke_once`, whose `requires invoked` is that the history's last entry is `Invoked(op)`; clause `sim` makes the signer's history gain exactly what A's history gains in the same step. Run 23:03 UTC at `0b80edb` (`app/signer` as at `62c6587`) in the disposable worktree `/home/ubuntu/code/rattle-cat-fverify` (S2's, by agreement), `bazel run //app/signer:cat_signer.dev`; the patches are `tests/mutations.py` f18 and f19, reverted after each run.
+
+| Id | Bug | Where | First refused goal | Intended property |
+|---|---|---|---|---|
+| f18 | `Invoked` appended AFTER the signing call: `invoke_once` (B's `issue_by_intermediate`) runs first, the history push follows | `Signer::execute` | `invoke_once-called-requires-clause-invoked` (the history's last entry is `Invoked(op)` at the call) | I4: the signer records `Invoked(op)` no later than its one signing call |
+| f19 | `Invoked` never appended: the signer calls without recording the invocation | `Signer::execute` | `invoke_once-requires-clause-invoked`; then `returns-clause-sim`, `returns-clause-produced`, `returns-clause-failed`, `returns-clause-unsigned` | I4, and the simulation of A's `SignerRun`: the signer's history gains exactly A's `Invoked(op)` |

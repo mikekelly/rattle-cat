@@ -7,7 +7,8 @@ reachable and effect-level counterparts, after Astra's A-R3 B2).
 
     python3 -I tests/mutations.py ID          # plant bug ID (1–12: twin; m1–m9, m2b, m4b: implementation;
                                               # f1–f9: F-M2's nonce store, authenticate and JOSE instance;
-                                              # f10–f16: F-M3's dispatcher, at the commit they name)
+                                              # f10–f16: F-M3's dispatcher, at the commit they name;
+                                              # f18–f19: F's signer history, CR-9 finding 5)
     python3 -I tests/mutations.py --check     # every patch matches exactly once, nothing written
 
 Plant only in a disposable checkout (CONVENTIONS.md, "Twins, mutation and planted bugs"; Astra
@@ -294,6 +295,25 @@ F_BUGS_TRAIL = {
 }
 
 BUGS.update(F_BUGS_TRAIL)
+
+# F's signer history (cat_signer `execute`, CR-9 finding 5; I4: `Invoked` no later than the
+# signing call), at 0b80edb.
+F_SIGNER = "app/signer/src/lib.rt"
+F_BUGS_SIGNER = {
+    "f18": ("`Invoked` appended AFTER the signing call: the signer calls `issue_by_intermediate` "
+            "(through `invoke_once`) first and records `Invoked(op)` in its history afterwards",
+            [(F_SIGNER, "        self.history.push(HistEntry::Invoked(op));\n"
+                        "        match invoke_once(&self.history, op, &mut log, &self.inter, prepared, iid, rnd) {\n",
+                        "        let called = invoke_once(&self.history, op, &mut log, &self.inter, prepared, iid, rnd);\n"
+                        "        self.history.push(HistEntry::Invoked(op));\n"
+                        "        match called {\n")]),
+    "f19": ("`Invoked` never appended: the signer calls without recording the invocation in its history",
+            [(F_SIGNER, "        self.history.push(HistEntry::Invoked(op));\n"
+                        "        match invoke_once(&self.history, op, &mut log, &self.inter, prepared, iid, rnd) {\n",
+                        "        match invoke_once(&self.history, op, &mut log, &self.inter, prepared, iid, rnd) {\n")]),
+}
+
+BUGS.update(F_BUGS_SIGNER)
 
 
 def patched(n):
