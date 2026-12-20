@@ -252,12 +252,12 @@ impl Json {
     pub fn raw(&mut self, s: &str) {
         self.out.push_str(s);
     }
-    /// A string of the observation alphabet (letters, digits, `:._-/`); anything else is
+    /// A string of the observation alphabet (letters, digits, `:._-/{}`); anything else is
     /// replaced by `_` (no free text reaches the evidence).
     pub fn str(&mut self, s: &str) {
         self.out.push('"');
         for c in s.chars() {
-            let ok = c.is_ascii_alphanumeric() || c == ':' || c == '.' || c == '_' || c == '-' || c == '/';
+            let ok = c.is_ascii_alphanumeric() || c == ':' || c == '.' || c == '_' || c == '-' || c == '/' || c == '{' || c == '}';
             self.out.push(if ok { c } else { '_' });
         }
         self.out.push('"');
