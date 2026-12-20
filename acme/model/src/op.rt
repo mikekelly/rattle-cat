@@ -1,0 +1,647 @@
+//! Rows P0–P10 and S of the transition table (rattle-cat docs/PLAN.md §A.4), proved to be exactly
+//! the twin's `op_step` and `signer_step` (acme/twin/specs/Op.antt) on the whole twin `State`.
+//!
+//! Each function mirrors one twin definition and its contract is that definition, so a goal
+//! compares one step of code with one step of the twin. Arithmetic: the one addition on a
+//! serial is guarded by `serial_limit` (a `u64`, so the sum fits), and `tbs_window`'s
+//! `min (now + 86400) issuer_not_after` is computed without overflow, as the twin's natural
+//! numbers give it.
+
+use core::marker::Model;
+use crate::{
+    Cert, CertId, Completion, Config, Csr, Decision, EntryId, Effect, Finding, HistEntry, HttpReply,
+    Issued, IssuerId, Op, OpId, OpInput, OrderId, OrderStatus, Origin, Outcome, Policy, Problem,
+    Profile, Reservation, Resource, Serial, SignAuthorization, SignRecord, SignerResult, Stage,
+    StaleReason, State, Stored, Tbs, Token, Window,
+};
+
+ghost { from native.List use get_elem? };
+
+// ---- Copies (the twin shares values; Rattle copies them)
+
+#[total]
+pub(crate) fn copy(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ bytes.now }
+{
+    let mut out = Vec::new();
+    for &b in bytes {
+        out.push(b);
+    }
+    out
+}
+
+#[total]
+pub(crate) fn copy_names(names: &[Vec<u8>]) -> Vec<Vec<u8>>
+    ensures { result ≡ names.now }
+{
+    let mut out = Vec::new();
+    for n in names {
+        out.push(copy(n));
+    }
+    out
+}
+
+#[total]
+pub(crate) fn copy_csr(c: &Csr) -> Csr
+    ensures { result ≡ c.now }
+{
+    Csr { der: copy(&c.der), public: copy(&c.public), names: copy_names(&c.names) }
+}
+
+#[total]
+pub(crate) fn copy_tbs(t: &Tbs) -> Tbs
+    ensures { result ≡ t.now }
+{
+    Tbs {
+        issuer: t.issuer,
+        serial: t.serial,
+        public: copy(&t.public),
+        names: copy_names(&t.names),
+        not_before: t.not_before,
+        not_after: t.not_after,
+    }
+}
+
+// ---- Decidable equalities (State.antt)
+
+#[total]
+pub(crate) fn bytes_eq(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.st.bytes_eqb a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+pub(crate) fn names_eq(a: &[Vec<u8>], b: &[Vec<u8>]) -> bool
+    ensures { result ≡ specs.st.names_eqb a.now b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len() {
+        if !bytes_eq(&a[i], &b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[total]
+pub(crate) fn issuer_eq(a: IssuerId, b: IssuerId) -> bool
+    ensures { result ≡ specs.st.issuer_eqb a b }
+{
+    match a {
+        IssuerId::Root => match b {
+            IssuerId::Root => true,
+            IssuerId::Intermediate => false,
+        },
+        IssuerId::Intermediate => match b {
+            IssuerId::Root => false,
+            IssuerId::Intermediate => true,
+        },
+    }
+}
+
+#[total]
+pub(crate) fn tbs_eq(a: &Tbs, b: &Tbs) -> bool
+    ensures { result ≡ specs.st.tbs_eqb a.now b.now }
+{
+    issuer_eq(a.issuer, b.issuer)
+        && (a.serial.value == b.serial.value
+            && (bytes_eq(&a.public, &b.public)
+                && (names_eq(&a.names, &b.names)
+                    && (a.not_before == b.not_before && a.not_after == b.not_after))))
+}
+
+#[total]
+pub(crate) fn stage_code(st: Stage) -> u64
+    ensures { result ≡ specs.st.stage_code st }
+{
+    match st {
+        Stage::PolicyPending => 0,
+        Stage::Signing => 1,
+        Stage::Executed => 2,
+        Stage::Uncertain => 3,
+        Stage::Committed => 4,
+        Stage::Denied => 5,
+        Stage::Lost => 6,
+        Stage::NotExecuted => 7,
+        Stage::Failed => 8,
+        Stage::NoSerial => 9,
+        Stage::PrepFailed => 10,
+    }
+}
+
+#[total]
+pub(crate) fn decision_is(policy: Policy, d: Decision) -> bool
+    ensures { result ≡ specs.op.decision_is (specs.st.decide policy) d }
+{
+    match policy {
+        Policy::ApproveAll => match d {
+            Decision::Approve(_) => true,
+            Decision::Deny => false,
+        },
+        Policy::DenyAll => match d {
+            Decision::Approve(_) => false,
+            Decision::Deny => true,
+        },
+    }
+}
+
+// ---- Reading the signer's history and records (Op.antt)
+
+#[total]
+pub(crate) fn invoked(o: OpId, history: &[HistEntry]) -> bool
+    ensures { result ≡ specs.op.invoked o history.now }
+{
+    for &h in history {
+        match h {
+            HistEntry::Invoked(x) => {
+                if x.ix == o.ix {
+                    return true;
+                }
+            }
+            HistEntry::NotInvoked(_) => {}
+        }
+    }
+    false
+}
+
+#[total]
+pub(crate) fn not_invoked(o: OpId, history: &[HistEntry]) -> bool
+    ensures { result ≡ specs.op.not_invoked o history.now }
+{
+    for &h in history {
+        match h {
+            HistEntry::Invoked(_) => {}
+            HistEntry::NotInvoked(x) => {
+                if x.ix == o.ix {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[total]
+pub(crate) fn failed_record(o: OpId, records: &[SignRecord]) -> bool
+    ensures { result ≡ specs.op.failed_record o records.now }
+{
+    for r in records {
+        if r.op.ix == o.ix && !r.ok {
+            return true;
+        }
+    }
+    false
+}
+
+#[total]
+pub(crate) fn ok_record(o: OpId, t: &Tbs, records: &[SignRecord]) -> bool
+    ensures { result ≡ specs.op.ok_record o t.now records.now }
+{
+    for r in records {
+        if r.op.ix == o.ix && (r.ok && tbs_eq(&r.tbs, t)) {
+            return true;
+        }
+    }
+    false
+}
+
+#[total]
+pub(crate) fn entry_matches(s: &State, e: EntryId, o: OpId, t: &Tbs, sig: &[u8]) -> bool
+    ensures { result ≡ specs.op.entry_matches s.now e o t.now sig.now }
+{
+    if e.ix >= s.records.len() {
+        return false;
+    }
+    let r = &s.records[e.ix];
+    r.op.ix == o.ix && (r.ok && (tbs_eq(&r.tbs, t) && bytes_eq(&r.sig, sig)))
+}
+
+// ---- Helpers
+
+#[total]
+fn internal() -> Outcome
+    ensures { result ≡ specs.op.internal }
+{
+    Outcome::Reply(HttpReply::Fail(500, Problem::ServerInternal))
+}
+
+/// Order o, if it exists, made `invalid` with this error (`fail_order`).
+#[total]
+fn fail_order(s: &mut State, o: OrderId, e: Problem)
+    ensures { s.new ≡ specs.op.fail_order s.old o e }
+{
+    if o.ix < s.orders.len() {
+        let x = &mut s.orders[o.ix];
+        x.status = OrderStatus::Invalid;
+        x.error = Some(e);
+    }
+}
+
+/// `tbs_window`: `(now − 60, min (now + 86400) issuer_not_after)` if notBefore < notAfter.
+#[total]
+fn tbs_window(cfg: &Config, now: u64) -> Option<Window>
+    ensures { result ≡ specs.op.tbs_window cfg.now now }
+{
+    let nb = if now >= 60 { now - 60 } else { 0 };
+    let ina = cfg.issuer_not_after;
+    let na = if ina <= now {
+        ina
+    } else if ina - now <= 86400 {
+        ina
+    } else {
+        now + 86400
+    };
+    if nb < na { Some(Window { nb, na }) } else { None }
+}
+
+/// `reservation_of`: built from the stored request.
+#[total]
+fn reservation_of(p: &Op, n: Serial, w: Window) -> Reservation
+    ensures { result ≡ specs.op.reservation_of p.now n w }
+{
+    Reservation {
+        op: p.request.op,
+        order: p.request.order,
+        account: p.request.account,
+        issuer: IssuerId::Intermediate,
+        serial: n,
+        csr: copy_csr(&p.request.csr),
+        profile: p.request.profile,
+        tbs: Tbs {
+            issuer: IssuerId::Intermediate,
+            serial: n,
+            public: copy(&p.request.csr.public),
+            names: copy_names(&p.request.csr.names),
+            not_before: w.nb,
+            not_after: w.na,
+        },
+    }
+}
+
+// ---- P1, P1a, P1b, P2: `PolicyResult`
+
+/// `approve`: P1, P1b (no window) and P1a (serials exhausted), for the op p at o.
+#[total]
+fn approve(s: &mut State, cfg: &Config, o: OpId, q: Profile, now: u64) -> (Vec<Effect>, Outcome)
+    ensures {
+        (p : specs.st.Op) → get_elem? s.old.ops o.ix ≡ Some p
+        → (s.new, result.0, result.1) ≡ specs.op.approve cfg.now s.old o (specs.st.Approve q) now p
+    }
+{
+    if o.ix >= s.ops.len() {
+        return (Vec::new(), Outcome::NoReply);
+    }
+    let n = s.next_serial.intermediate;
+    let limit = cfg.serial_limit;
+    let order = s.ops[o.ix].order;
+    if n.value < limit {
+        match tbs_window(cfg, now) {
+            None => {
+                // P1b: the serial is allocated and burned
+                s.next_serial.intermediate = Serial { value: n.value + 1 };
+                s.issued.push(Issued { issuer: IssuerId::Intermediate, serial: n, origin: Origin::Acme(o) });
+                {
+                    let p = &mut s.ops[o.ix];
+                    p.stage = Stage::PrepFailed;
+                    p.decision = Some(Decision::Approve(q));
+                }
+                fail_order(s, order, Problem::ServerInternal);
+                (Vec::new(), internal())
+            }
+            Some(w) => {
+                // P1: allocate, reserve, emit `Sign`
+                let r = reservation_of(&s.ops[o.ix], n, w);
+                let token = Token { op: o, tbs: copy_tbs(&r.tbs) };
+                let auth = SignAuthorization { op: o, tbs: copy_tbs(&r.tbs) };
+                s.next_serial.intermediate = Serial { value: n.value + 1 };
+                s.issued.push(Issued { issuer: IssuerId::Intermediate, serial: n, origin: Origin::Acme(o) });
+                {
+                    let p = &mut s.ops[o.ix];
+                    p.stage = Stage::Signing;
+                    p.decision = Some(Decision::Approve(q));
+                    p.reservation = Some(r);
+                    p.emitted = 1;
+                }
+                s.tokens.push(token);
+                let mut effects = Vec::new();
+                effects.push(Effect::Sign(auth));
+                (effects, Outcome::NoReply)
+            }
+        }
+    } else {
+        // P1a: the serial counter is exhausted
+        {
+            let p = &mut s.ops[o.ix];
+            p.stage = Stage::NoSerial;
+            p.decision = Some(Decision::Approve(q));
+        }
+        fail_order(s, order, Problem::ServerInternal);
+        (Vec::new(), internal())
+    }
+}
+
+#[total]
+fn policy_result(s: &mut State, cfg: &Config, o: OpId, d: Decision, now: u64) -> (Vec<Effect>, Outcome)
+    ensures { (s.new, result.0, result.1) ≡ specs.op.policy_result cfg.now s.old o d now }
+{
+    if o.ix >= s.ops.len() {
+        return (Vec::new(), Outcome::Stale(StaleReason::NoSuchId));
+    }
+    if stage_code(s.ops[o.ix].stage) != 0 {
+        return (Vec::new(), Outcome::Stale(StaleReason::WrongStage));
+    }
+    if !decision_is(cfg.policy, d) {
+        return (Vec::new(), Outcome::Stale(StaleReason::Mismatch));
+    }
+    match d {
+        Decision::Approve(q) => approve(s, cfg, o, q, now),
+        Decision::Deny => {
+            // P2
+            let order = s.ops[o.ix].order;
+            {
+                let p = &mut s.ops[o.ix];
+                p.stage = Stage::Denied;
+                p.decision = Some(Decision::Deny);
+            }
+            fail_order(s, order, Problem::Unauthorized);
+            (Vec::new(), Outcome::Reply(HttpReply::Fail(403, Problem::Unauthorized)))
+        }
+    }
+}
+
+// ---- P3: `PolicyLost` (before_reservation)
+
+#[total]
+fn policy_lost(s: &mut State, o: OpId) -> (Vec<Effect>, Outcome)
+    ensures { (s.new, result.0, result.1) ≡ specs.op.policy_lost s.old o }
+{
+    if o.ix >= s.ops.len() {
+        return (Vec::new(), Outcome::Stale(StaleReason::NoSuchId));
+    }
+    if stage_code(s.ops[o.ix].stage) != 0 {
+        return (Vec::new(), Outcome::Stale(StaleReason::WrongStage));
+    }
+    let order = s.ops[o.ix].order;
+    s.ops[o.ix].stage = Stage::Lost;
+    fail_order(s, order, Problem::ServerInternal);
+    (Vec::new(), internal())
+}
+
+// ---- P4: `SignExecuted`
+
+#[total]
+fn sign_executed(s: &mut State, o: OpId) -> (Vec<Effect>, Outcome)
+    ensures { (s.new, result.0, result.1) ≡ specs.op.sign_executed s.old o }
+{
+    if o.ix >= s.ops.len() {
+        return (Vec::new(), Outcome::Stale(StaleReason::NoSuchId));
+    }
+    if stage_code(s.ops[o.ix].stage) != 1 {
+        return (Vec::new(), Outcome::Stale(StaleReason::WrongStage));
+    }
+    if !invoked(o, &s.history) {
+        return (Vec::new(), Outcome::Stale(StaleReason::Mismatch));
+    }
+    {
+        let p = &mut s.ops[o.ix];
+        p.acks = 1;
+        p.stage = Stage::Executed;
+    }
+    (Vec::new(), Outcome::Applied)
+}
+
+// ---- P5: `SignNotExecuted` (after_reservation)
+
+#[total]
+fn sign_not_executed(s: &mut State, o: OpId) -> (Vec<Effect>, Outcome)
+    ensures { (s.new, result.0, result.1) ≡ specs.op.sign_not_executed s.old o }
+{
+    if o.ix >= s.ops.len() {
+        return (Vec::new(), Outcome::Stale(StaleReason::NoSuchId));
+    }
+    if stage_code(s.ops[o.ix].stage) != 1 {
+        return (Vec::new(), Outcome::Stale(StaleReason::WrongStage));
+    }
+    if !not_invoked(o, &s.history) {
+        return (Vec::new(), Outcome::Stale(StaleReason::Mismatch));
+    }
+    let order = s.ops[o.ix].order;
+    s.ops[o.ix].stage = Stage::NotExecuted;
+    fail_order(s, order, Problem::ServerInternal);
+    (Vec::new(), internal())
+}
+
+// ---- Commit (P6, P9): accept the signature and insert the DER in the same transition
+
+/// `commit_if`: the commit if record e matches op's reservation and sig; else P0.
+#[total]
+fn commit_if(s: &mut State, o: OpId, sig: Vec<u8>, e: EntryId, out: Outcome) -> (Vec<Effect>, Outcome)
+    ensures {
+        (p : specs.st.Op) → get_elem? s.old.ops o.ix ≡ Some p
+        → (s.new, result.0, result.1) ≡ specs.op.commit_if s.old o p sig e out
+    }
+{
+    if o.ix >= s.ops.len() {
+        return (Vec::new(), Outcome::Stale(StaleReason::Mismatch));
+    }
+    let t = match &s.ops[o.ix].reservation {
+        None => return (Vec::new(), Outcome::Stale(StaleReason::Mismatch)),
+        Some(r) => {
+            if !entry_matches(&*s, e, o, &r.tbs, &sig) {
+                return (Vec::new(), Outcome::Stale(StaleReason::Mismatch));
+            }
+            copy_tbs(&r.tbs)
+        }
+    };
+    let order = s.ops[o.ix].order;
+    let k = s.store.len();
+    {
+        let p = &mut s.ops[o.ix];
+        p.signatures = 1;
+        p.commits = 1;
+        p.stage = Stage::Committed;
+    }
+    s.store.push(Stored { order, cert: Cert { tbs: t, sig } });
+    if order.ix < s.orders.len() {
+        let x = &mut s.orders[order.ix];
+        x.status = OrderStatus::Valid;
+        x.cert = Some(CertId { ix: k });
+    }
+    (Vec::new(), out)
+}
+
+// ---- P6, P7, P8: `SignCompleted`
+
+#[total]
+fn sign_completed(s: &mut State, o: OpId, c: Completion) -> (Vec<Effect>, Outcome)
+    ensures { (s.new, result.0, result.1) ≡ specs.op.sign_completed s.old o c }
+{
+    if o.ix >= s.ops.len() {
+        return (Vec::new(), Outcome::Stale(StaleReason::NoSuchId));
+    }
+    if stage_code(s.ops[o.ix].stage) != 2 {
+        return (Vec::new(), Outcome::Stale(StaleReason::WrongStage));
+    }
+    match c {
+        Completion::Signed(sig, e) => {
+            // P6
+            let order = s.ops[o.ix].order;
+            commit_if(s, o, sig, e, Outcome::Reply(HttpReply::Ok200(Resource::OrderR(order))))
+        }
+        Completion::SignFailed(_) => {
+            // P7
+            if !failed_record(o, &s.records) {
+                return (Vec::new(), Outcome::Stale(StaleReason::Mismatch));
+            }
+            let order = s.ops[o.ix].order;
+            s.ops[o.ix].stage = Stage::Failed;
+            fail_order(s, order, Problem::ServerInternal);
+            (Vec::new(), internal())
+        }
+        Completion::SignUncertain => {
+            // P8: only with an ok production record of op for its reservation's TBS
+            let produced = match &s.ops[o.ix].reservation {
+                None => false,
+                Some(r) => ok_record(o, &r.tbs, &s.records),
+            };
+            if !produced {
+                return (Vec::new(), Outcome::Stale(StaleReason::Mismatch));
+            }
+            s.ops[o.ix].stage = Stage::Uncertain;
+            (Vec::new(), internal())
+        }
+    }
+}
+
+// ---- P9, P10: `Reconcile`
+
+#[total]
+fn reconcile(s: &mut State, o: OpId, f: Finding) -> (Vec<Effect>, Outcome)
+    ensures { (s.new, result.0, result.1) ≡ specs.op.reconcile s.old o f }
+{
+    if o.ix >= s.ops.len() {
+        return (Vec::new(), Outcome::Stale(StaleReason::NoSuchId));
+    }
+    if stage_code(s.ops[o.ix].stage) != 3 {
+        return (Vec::new(), Outcome::Stale(StaleReason::WrongStage));
+    }
+    match f {
+        Finding::FoundSignature(sig, e) => commit_if(s, o, sig, e, Outcome::Applied),
+        Finding::NotSigned => {
+            if !not_invoked(o, &s.history) {
+                return (Vec::new(), Outcome::Stale(StaleReason::Mismatch));
+            }
+            let order = s.ops[o.ix].order;
+            s.ops[o.ix].stage = Stage::NotExecuted;
+            fail_order(s, order, Problem::ServerInternal);
+            (Vec::new(), Outcome::Applied)
+        }
+    }
+}
+
+// ---- The sub-machine
+
+/// One input of the operation sub-machine: exactly the twin's `op_step` on the whole state.
+#[total]
+pub fn op_transition(s: &mut State, cfg: &Config, input: OpInput, now: u64) -> (Vec<Effect>, Outcome)
+    ensures { (s.new, result.0, result.1) ≡ specs.op.op_step cfg.now s.old input now }
+{
+    match input {
+        OpInput::PolicyResult(o, d) => policy_result(s, cfg, o, d, now),
+        OpInput::PolicyLost(o) => policy_lost(s, o),
+        OpInput::SignExecuted(o) => sign_executed(s, o),
+        OpInput::SignNotExecuted(o) => sign_not_executed(s, o),
+        OpInput::SignCompleted(o, c) => sign_completed(s, o, c),
+        OpInput::Reconcile(o, f) => reconcile(s, o, f),
+    }
+}
+
+// ---- The signer stand-in (row S): only `tokens`, `history` and `records` change
+
+#[total]
+fn token_for(o: OpId, tokens: &[Token]) -> Option<Token>
+    ensures { result ≡ specs.op.token_for o tokens.now }
+{
+    for t in tokens {
+        if t.op.ix == o.ix {
+            return Some(Token { op: t.op, tbs: copy_tbs(&t.tbs) });
+        }
+    }
+    None
+}
+
+#[total]
+fn without(o: OpId, tokens: &[Token]) -> Vec<Token>
+    ensures { result ≡ specs.op.without o tokens.now }
+{
+    let mut out = Vec::new();
+    for t in tokens {
+        if t.op.ix != o.ix {
+            out.push(Token { op: t.op, tbs: copy_tbs(&t.tbs) });
+        }
+    }
+    out
+}
+
+#[total]
+fn run_record(o: OpId, t: Token, r: SignerResult) -> SignRecord
+    ensures { result ≡ specs.op.run_record o t r }
+{
+    let Token { op: _, tbs } = t;
+    match r {
+        SignerResult::Produced(sig) => SignRecord { op: o, tbs, sig, ok: true },
+        SignerResult::SignerError => SignRecord { op: o, tbs, sig: Vec::new(), ok: false },
+    }
+}
+
+/// The signer runs the authorization it is handed, by move: exactly the twin's
+/// `signer_step s (SignerRun auth.op r)`. The authorization is used up here.
+#[total]
+pub fn signer_run(s: &mut State, auth: SignAuthorization, r: SignerResult) -> Outcome
+    ensures { specs.op.signer_step s.old (specs.op.SignerRun auth.op r) ≡ (s.new, [], result) }
+{
+    let SignAuthorization { op: o, tbs: _ } = auth;
+    match token_for(o, &s.tokens) {
+        None => Outcome::Stale(StaleReason::NoToken),
+        Some(t) => {
+            let kept = without(o, &s.tokens);
+            s.tokens = kept;
+            s.history.push(HistEntry::Invoked(o));
+            s.records.push(run_record(o, t, r));
+            Outcome::Applied
+        }
+    }
+}
+
+/// The signer drops the authorization it is handed unexecuted, by move: exactly the twin's
+/// `signer_step s (SignerDrop auth.op)`.
+#[total]
+pub fn signer_drop(s: &mut State, auth: SignAuthorization) -> Outcome
+    ensures { specs.op.signer_step s.old (specs.op.SignerDrop auth.op) ≡ (s.new, [], result) }
+{
+    let SignAuthorization { op: o, tbs: _ } = auth;
+    match token_for(o, &s.tokens) {
+        None => Outcome::Stale(StaleReason::NoToken),
+        Some(_) => {
+            let kept = without(o, &s.tokens);
+            s.tokens = kept;
+            s.history.push(HistEntry::NotInvoked(o));
+            Outcome::Applied
+        }
+    }
+}

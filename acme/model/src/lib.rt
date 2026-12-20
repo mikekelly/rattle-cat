@@ -1,0 +1,806 @@
+//! A's ACME operation sub-machine as checked Rattle (rattle-cat docs/PLAN.md §A.6).
+//!
+//! Every type here mirrors a record or a data type of the twin (acme/twin/specs/State.antt and
+//! Op.antt), and its `impl Model` value is that twin type, field by field: a `Vec` is the twin's
+//! list, a `u64` or `usize` its natural number. So the contracts of `op::op_transition` and of
+//! the signer stand-in (`op::signer_run`, `op::signer_drop`) are exactly the twin's `op_step` and
+//! `signer_step`, on the whole twin `State`, with no projection.
+//!
+//! The `State`'s fields are private: outside this crate a state changes only through the proved
+//! transitions. `SignAuthorization` is linear (no `Drop`, no `Clone`, private fields): only
+//! `op_transition` (row P1) makes one, inside its `Sign` effect, and only the signer stand-in
+//! takes it apart, by move.
+
+#![targets("x86_64-linux")]
+
+use core::marker::Model;
+
+pub mod op;
+pub mod fixture;
+
+// ---- Identifiers (§A.2: distinct newtypes, indices into the state's lists)
+
+#[derive(Drop, Copy, Clone)]
+pub struct AccountId {
+    pub ix: usize,
+}
+
+impl Model for AccountId {
+    ghost Value = { specs.st.AccountId };
+    ghost AccountId = { λ ix. record { ix = ix } };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct OrderId {
+    pub ix: usize,
+}
+
+impl Model for OrderId {
+    ghost Value = { specs.st.OrderId };
+    ghost OrderId = { λ ix. record { ix = ix } };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct AuthzId {
+    pub ix: usize,
+}
+
+impl Model for AuthzId {
+    ghost Value = { specs.st.AuthzId };
+    ghost AuthzId = { λ ix. record { ix = ix } };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct ChallengeId {
+    pub ix: usize,
+}
+
+impl Model for ChallengeId {
+    ghost Value = { specs.st.ChallengeId };
+    ghost ChallengeId = { λ ix. record { ix = ix } };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct OpId {
+    pub ix: usize,
+}
+
+impl Model for OpId {
+    ghost Value = { specs.st.OpId };
+    ghost OpId = { λ ix. record { ix = ix } };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct CertId {
+    pub ix: usize,
+}
+
+impl Model for CertId {
+    ghost Value = { specs.st.CertId };
+    ghost CertId = { λ ix. record { ix = ix } };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct EntryId {
+    pub ix: usize,
+}
+
+impl Model for EntryId {
+    ghost Value = { specs.st.EntryId };
+    ghost EntryId = { λ ix. record { ix = ix } };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct Serial {
+    pub value: u64,
+}
+
+impl Model for Serial {
+    ghost Value = { specs.st.Serial };
+    ghost Serial = { λ value. record { value = value } };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum IssuerId {
+    Root,
+    Intermediate,
+}
+
+impl Model for IssuerId {
+    ghost Value = { specs.st.IssuerId };
+    ghost Root = { specs.st.Root };
+    ghost Intermediate = { specs.st.Intermediate };
+}
+
+// ---- Abstract types (§A.2)
+
+#[derive(Drop)]
+pub struct Csr {
+    pub der: Vec<u8>,
+    pub public: Vec<u8>,
+    pub names: Vec<Vec<u8>>,
+}
+
+impl Model for Csr {
+    ghost Value = { specs.st.Csr };
+    ghost Csr = { λ der public names. record { der = der; public = public; names = names } };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum CsrError {
+    Malformed,
+    UnsupportedProfile,
+    NameMismatch,
+    KeyProhibited,
+    BadSignature,
+}
+
+impl Model for CsrError {
+    ghost Value = { specs.st.CsrError };
+    ghost Malformed = { specs.st.CsrMalformed };
+    ghost UnsupportedProfile = { specs.st.CsrUnsupportedProfile };
+    ghost NameMismatch = { specs.st.CsrNameMismatch };
+    ghost KeyProhibited = { specs.st.CsrKeyProhibited };
+    ghost BadSignature = { specs.st.CsrBadSignature };
+}
+
+#[derive(Drop)]
+pub struct Tbs {
+    pub issuer: IssuerId,
+    pub serial: Serial,
+    pub public: Vec<u8>,
+    pub names: Vec<Vec<u8>>,
+    pub not_before: u64,
+    pub not_after: u64,
+}
+
+impl Model for Tbs {
+    ghost Value = { specs.st.Tbs };
+    ghost Tbs = {
+        λ issuer serial public names not_before not_after. record {
+            issuer = issuer; serial = serial; public = public; names = names; not_before = not_before;
+            not_after = not_after }
+    };
+}
+
+#[derive(Drop)]
+pub struct Cert {
+    pub tbs: Tbs,
+    pub sig: Vec<u8>,
+}
+
+impl Model for Cert {
+    ghost Value = { specs.st.Cert };
+    ghost Cert = { λ tbs sig. record { tbs = tbs; sig = sig } };
+}
+
+// ---- Configuration (§A.3)
+
+#[derive(Drop, Copy, Clone)]
+pub enum Policy {
+    ApproveAll,
+    DenyAll,
+}
+
+impl Model for Policy {
+    ghost Value = { specs.st.Policy };
+    ghost ApproveAll = { specs.st.ApproveAll };
+    ghost DenyAll = { specs.st.DenyAll };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Profile {
+    ApprovedLeafProfile,
+}
+
+impl Model for Profile {
+    ghost Value = { specs.st.Profile };
+    ghost ApprovedLeafProfile = { specs.st.ApprovedLeafProfile };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Decision {
+    Approve(Profile),
+    Deny,
+}
+
+impl Model for Decision {
+    ghost Value = { specs.st.Decision };
+    ghost Approve = { λ p. specs.st.Approve p };
+    ghost Deny = { specs.st.Deny };
+}
+
+#[derive(Drop)]
+pub struct Config {
+    pub policy: Policy,
+    pub allowed: Vec<u8>,
+    pub reserved: Vec<u8>,
+    pub lifetime: u64,
+    pub max_accounts: u64,
+    pub max_orders: u64,
+    pub max_outstanding: u64,
+    pub serial_limit: u64,
+    pub issuer_not_after: u64,
+}
+
+impl Model for Config {
+    ghost Value = { specs.st.Config };
+    ghost Config = {
+        λ policy allowed reserved lifetime max_accounts max_orders max_outstanding serial_limit issuer_not_after. record {
+            policy = policy; allowed = allowed; reserved = reserved; lifetime = lifetime;
+            max_accounts = max_accounts; max_orders = max_orders; max_outstanding = max_outstanding;
+            serial_limit = serial_limit; issuer_not_after = issuer_not_after }
+    };
+}
+
+// ---- Replies, effects and outcomes (§A.4)
+
+#[derive(Drop, Copy, Clone)]
+pub enum CsrFault {
+    Kind(CsrError),
+    DerMismatch,
+}
+
+impl Model for CsrFault {
+    ghost Value = { specs.st.CsrFault };
+    ghost Kind = { λ k. specs.st.Kind k };
+    ghost DerMismatch = { specs.st.DerMismatch };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Problem {
+    Malformed,
+    BadPublicKey,
+    ServerInternal,
+    AccountDoesNotExist,
+    RejectedIdentifier,
+    Unauthorized,
+    OrderNotReady,
+    BadCsr(CsrFault),
+}
+
+impl Model for Problem {
+    ghost Value = { specs.st.Problem };
+    ghost Malformed = { specs.st.malformed };
+    ghost BadPublicKey = { specs.st.badPublicKey };
+    ghost ServerInternal = { specs.st.serverInternal };
+    ghost AccountDoesNotExist = { specs.st.accountDoesNotExist };
+    ghost RejectedIdentifier = { specs.st.rejectedIdentifier };
+    ghost Unauthorized = { specs.st.unauthorized };
+    ghost OrderNotReady = { specs.st.orderNotReady };
+    ghost BadCsr = { λ f. specs.st.badCSR f };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Resource {
+    AccountR(AccountId),
+    OrderR(OrderId),
+    AuthzR(AuthzId),
+    ChallengeR(ChallengeId),
+    CertR(CertId),
+    OrderListR(AccountId),
+}
+
+impl Model for Resource {
+    ghost Value = { specs.st.Resource };
+    ghost AccountR = { λ x. specs.st.AccountR x };
+    ghost OrderR = { λ x. specs.st.OrderR x };
+    ghost AuthzR = { λ x. specs.st.AuthzR x };
+    ghost ChallengeR = { λ x. specs.st.ChallengeR x };
+    ghost CertR = { λ x. specs.st.CertR x };
+    ghost OrderListR = { λ x. specs.st.OrderListR x };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum HttpReply {
+    Ok200(Resource),
+    Created201(Resource),
+    Fail(u64, Problem),
+}
+
+impl Model for HttpReply {
+    ghost Value = { specs.st.HttpReply };
+    ghost Ok200 = { λ r. specs.st.Ok200 r };
+    ghost Created201 = { λ r. specs.st.Created201 r };
+    ghost Fail = { λ n p. specs.st.Fail n p };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum StaleReason {
+    NoSuchId,
+    WrongStage,
+    Mismatch,
+    NoToken,
+}
+
+impl Model for StaleReason {
+    ghost Value = { specs.st.StaleReason };
+    ghost NoSuchId = { specs.st.NoSuchId };
+    ghost WrongStage = { specs.st.WrongStage };
+    ghost Mismatch = { specs.st.Mismatch };
+    ghost NoToken = { specs.st.NoToken };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Outcome {
+    Reply(HttpReply),
+    NoReply,
+    Applied,
+    Stale(StaleReason),
+}
+
+impl Model for Outcome {
+    ghost Value = { specs.st.Outcome };
+    ghost Reply = { λ r. specs.st.Reply r };
+    ghost NoReply = { specs.st.NoReply };
+    ghost Applied = { specs.st.Applied };
+    ghost Stale = { λ r. specs.st.Stale r };
+}
+
+// ---- State (§A.3)
+
+#[derive(Drop, Copy, Clone)]
+pub enum OrderStatus {
+    Pending,
+    Ready,
+    Processing,
+    Valid,
+    Invalid,
+}
+
+impl Model for OrderStatus {
+    ghost Value = { specs.st.OrderStatus };
+    ghost Pending = { specs.st.OrderPending };
+    ghost Ready = { specs.st.OrderReady };
+    ghost Processing = { specs.st.OrderProcessing };
+    ghost Valid = { specs.st.OrderValid };
+    ghost Invalid = { specs.st.OrderInvalid };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum AuthzStatus {
+    Pending,
+    Valid,
+    Invalid,
+}
+
+impl Model for AuthzStatus {
+    ghost Value = { specs.st.AuthzStatus };
+    ghost Pending = { specs.st.AuthzPending };
+    ghost Valid = { specs.st.AuthzValid };
+    ghost Invalid = { specs.st.AuthzInvalid };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum ChallengeStatus {
+    Pending,
+    Processing,
+    Valid,
+    Invalid,
+}
+
+impl Model for ChallengeStatus {
+    ghost Value = { specs.st.ChallengeStatus };
+    ghost Pending = { specs.st.ChallengePending };
+    ghost Processing = { specs.st.ChallengeProcessing };
+    ghost Valid = { specs.st.ChallengeValid };
+    ghost Invalid = { specs.st.ChallengeInvalid };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Stage {
+    PolicyPending,
+    Signing,
+    Executed,
+    Uncertain,
+    Committed,
+    Denied,
+    Lost,
+    NotExecuted,
+    Failed,
+    NoSerial,
+    PrepFailed,
+}
+
+impl Model for Stage {
+    ghost Value = { specs.st.Stage };
+    ghost PolicyPending = { specs.st.PolicyPending };
+    ghost Signing = { specs.st.Signing };
+    ghost Executed = { specs.st.Executed };
+    ghost Uncertain = { specs.st.Uncertain };
+    ghost Committed = { specs.st.Committed };
+    ghost Denied = { specs.st.Denied };
+    ghost Lost = { specs.st.Lost };
+    ghost NotExecuted = { specs.st.NotExecuted };
+    ghost Failed = { specs.st.Failed };
+    ghost NoSerial = { specs.st.NoSerial };
+    ghost PrepFailed = { specs.st.PrepFailed };
+}
+
+#[derive(Drop)]
+pub struct Account {
+    pub key: Vec<u8>,
+}
+
+impl Model for Account {
+    ghost Value = { specs.st.Account };
+    ghost Account = { λ key. record { key = key } };
+}
+
+#[derive(Drop)]
+pub struct Order {
+    pub account: AccountId,
+    pub names: Vec<Vec<u8>>,
+    pub status: OrderStatus,
+    pub created: u64,
+    pub expires: u64,
+    pub authzs: Vec<AuthzId>,
+    pub op: Option<OpId>,
+    pub cert: Option<CertId>,
+    pub error: Option<Problem>,
+}
+
+impl Model for Order {
+    ghost Value = { specs.st.Order };
+    ghost Order = {
+        λ account names status created expires authzs op cert error. record {
+            account = account; names = names; status = status; created = created; expires = expires;
+            authzs = authzs; op = op; cert = cert; error = error }
+    };
+}
+
+#[derive(Drop)]
+pub struct Authz {
+    pub order: OrderId,
+    pub account: AccountId,
+    pub name: Vec<u8>,
+    pub status: AuthzStatus,
+    pub created: u64,
+    pub expires: u64,
+    pub challenge: ChallengeId,
+}
+
+impl Model for Authz {
+    ghost Value = { specs.st.Authz };
+    ghost Authz = {
+        λ order account name status created expires challenge. record {
+            order = order; account = account; name = name; status = status; created = created;
+            expires = expires; challenge = challenge }
+    };
+}
+
+#[derive(Drop)]
+pub struct Challenge {
+    pub authz: AuthzId,
+    pub token: Vec<u8>,
+    pub status: ChallengeStatus,
+    pub attempt: u64,
+    pub validated: Option<u64>,
+    pub error: Option<Problem>,
+}
+
+impl Model for Challenge {
+    ghost Value = { specs.st.Challenge };
+    ghost Challenge = {
+        λ authz token status attempt validated error. record {
+            authz = authz; token = token; status = status; attempt = attempt; validated = validated;
+            error = error }
+    };
+}
+
+#[derive(Drop)]
+pub struct PolicyRequest {
+    pub op: OpId,
+    pub account: AccountId,
+    pub order: OrderId,
+    pub csr: Csr,
+    pub profile: Profile,
+}
+
+impl Model for PolicyRequest {
+    ghost Value = { specs.st.PolicyRequest };
+    ghost PolicyRequest = {
+        λ op account order csr profile. record {
+            op = op; account = account; order = order; csr = csr; profile = profile }
+    };
+}
+
+#[derive(Drop)]
+pub struct Reservation {
+    pub op: OpId,
+    pub order: OrderId,
+    pub account: AccountId,
+    pub issuer: IssuerId,
+    pub serial: Serial,
+    pub csr: Csr,
+    pub profile: Profile,
+    pub tbs: Tbs,
+}
+
+impl Model for Reservation {
+    ghost Value = { specs.st.Reservation };
+    ghost Reservation = {
+        λ op order account issuer serial csr profile tbs. record {
+            op = op; order = order; account = account; issuer = issuer; serial = serial; csr = csr;
+            profile = profile; tbs = tbs }
+    };
+}
+
+/// The state's record of an outstanding `SignAuthorization` (the twin's `tokens`).
+#[derive(Drop)]
+pub struct Token {
+    pub op: OpId,
+    pub tbs: Tbs,
+}
+
+impl Model for Token {
+    ghost Value = { specs.st.Token };
+    ghost Token = { λ op tbs. record { op = op; tbs = tbs } };
+}
+
+/// `Sign(SignAuthorization)`'s token: linear (no `Drop`, no `Clone`), with private fields, so
+/// only this crate makes one (`op::op_transition`, row P1) and only the signer stand-in
+/// (`op::signer_run`, `op::signer_drop`) takes one apart, by move. Its model is the twin's
+/// `Token`, the same value that P1 appends to the state's `tokens`.
+pub struct SignAuthorization {
+    op: OpId,
+    tbs: Tbs,
+}
+
+impl Model for SignAuthorization {
+    ghost Value = { specs.st.Token };
+    ghost SignAuthorization = { λ op tbs. record { op = op; tbs = tbs } };
+}
+
+impl SignAuthorization {
+    /// The operation it authorizes.
+    #[total]
+    pub fn op(&self) -> OpId
+        ensures { result ≡ self.now.op }
+    {
+        self.op
+    }
+
+    /// The serial of the TBS it authorizes.
+    #[total]
+    pub fn serial(&self) -> u64
+        ensures { result ≡ self.now.tbs.serial.value }
+    {
+        self.tbs.serial.value
+    }
+}
+
+#[derive(Drop)]
+pub struct SignRecord {
+    pub op: OpId,
+    pub tbs: Tbs,
+    pub sig: Vec<u8>,
+    pub ok: bool,
+}
+
+impl Model for SignRecord {
+    ghost Value = { specs.st.SignRecord };
+    ghost SignRecord = { λ op tbs sig ok. record { op = op; tbs = tbs; sig = sig; ok = ok } };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum HistEntry {
+    Invoked(OpId),
+    NotInvoked(OpId),
+}
+
+impl Model for HistEntry {
+    ghost Value = { specs.st.HistEntry };
+    ghost Invoked = { λ o. specs.st.Invoked o };
+    ghost NotInvoked = { λ o. specs.st.NotInvoked o };
+}
+
+#[derive(Drop)]
+pub struct Stored {
+    pub order: OrderId,
+    pub cert: Cert,
+}
+
+impl Model for Stored {
+    ghost Value = { specs.st.Stored };
+    ghost Stored = { λ order cert. record { order = order; cert = cert } };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub enum Origin {
+    Bootstrap,
+    Acme(OpId),
+}
+
+impl Model for Origin {
+    ghost Value = { specs.st.Origin };
+    ghost Bootstrap = { specs.st.Bootstrap };
+    ghost Acme = { λ o. specs.st.Acme o };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct Issued {
+    pub issuer: IssuerId,
+    pub serial: Serial,
+    pub origin: Origin,
+}
+
+impl Model for Issued {
+    ghost Value = { specs.st.Issued };
+    ghost Issued = { λ issuer serial origin. record { issuer = issuer; serial = serial; origin = origin } };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct NextSerial {
+    pub root: Serial,
+    pub intermediate: Serial,
+}
+
+impl Model for NextSerial {
+    ghost Value = { specs.st.NextSerial };
+    ghost NextSerial = { λ root intermediate. record { root = root; intermediate = intermediate } };
+}
+
+#[derive(Drop)]
+pub struct IssuerKeys {
+    pub root: Vec<u8>,
+    pub intermediate: Vec<u8>,
+}
+
+impl Model for IssuerKeys {
+    ghost Value = { specs.st.IssuerKeys };
+    ghost IssuerKeys = { λ root intermediate. record { root = root; intermediate = intermediate } };
+}
+
+#[derive(Drop)]
+pub struct Op {
+    pub order: OrderId,
+    pub account: AccountId,
+    pub request: PolicyRequest,
+    pub payload_der: Vec<u8>,
+    pub finalized_at: u64,
+    pub stage: Stage,
+    pub decision: Option<Decision>,
+    pub reservation: Option<Reservation>,
+    pub emitted: u64,
+    pub acks: u64,
+    pub signatures: u64,
+    pub commits: u64,
+}
+
+impl Model for Op {
+    ghost Value = { specs.st.Op };
+    ghost Op = {
+        λ order account request payload_der finalized_at stage decision reservation emitted acks signatures commits. record {
+            order = order; account = account; request = request; payload_der = payload_der;
+            finalized_at = finalized_at; stage = stage; decision = decision; reservation = reservation;
+            emitted = emitted; acks = acks; signatures = signatures; commits = commits }
+    };
+}
+
+/// The twin's `State`, field by field. Private: only this crate's proved functions change it.
+#[derive(Drop)]
+pub struct State {
+    accounts: Vec<Account>,
+    orders: Vec<Order>,
+    authzs: Vec<Authz>,
+    challenges: Vec<Challenge>,
+    ops: Vec<Op>,
+    store: Vec<Stored>,
+    issued: Vec<Issued>,
+    next_serial: NextSerial,
+    issuer_keys: IssuerKeys,
+    leaf_keys: Vec<Vec<u8>>,
+    csr_keys: Vec<Vec<u8>>,
+    tokens: Vec<Token>,
+    history: Vec<HistEntry>,
+    records: Vec<SignRecord>,
+    intermediate_der: Vec<u8>,
+}
+
+impl Model for State {
+    ghost Value = { specs.st.State };
+    ghost State = {
+        λ accounts orders authzs challenges ops store issued next_serial issuer_keys leaf_keys csr_keys tokens history records intermediate_der. record {
+            accounts = accounts; orders = orders; authzs = authzs; challenges = challenges; ops = ops;
+            store = store; issued = issued; next_serial = next_serial; issuer_keys = issuer_keys;
+            leaf_keys = leaf_keys; csr_keys = csr_keys; tokens = tokens; history = history;
+            records = records; intermediate_der = intermediate_der }
+    };
+}
+
+// ---- Effects and inputs of the sub-machine (Op.antt)
+
+/// The twin's `Effect`. Linear, since `Sign` holds the linear `SignAuthorization`.
+pub enum Effect {
+    ValidateChallenge(ChallengeId, u64, Vec<u8>, Vec<u8>),
+    EvaluatePolicy(PolicyRequest),
+    Sign(SignAuthorization),
+}
+
+impl Model for Effect {
+    ghost Value = { specs.op.Effect };
+    ghost ValidateChallenge = { λ c n t k. specs.op.ValidateChallenge c n t k };
+    ghost EvaluatePolicy = { λ r. specs.op.EvaluatePolicy r };
+    ghost Sign = { λ t. specs.op.Sign t };
+}
+
+#[derive(Drop, Copy, Clone)]
+pub struct SignError {
+    pub code: u64,
+}
+
+impl Model for SignError {
+    ghost Value = { specs.op.SignError };
+    ghost SignError = { λ code. record { code = code } };
+}
+
+#[derive(Drop)]
+pub enum Completion {
+    Signed(Vec<u8>, EntryId),
+    SignFailed(SignError),
+    SignUncertain,
+}
+
+impl Model for Completion {
+    ghost Value = { specs.op.Completion };
+    ghost Signed = { λ sig e. specs.op.Signed sig e };
+    ghost SignFailed = { λ err. specs.op.SignFailed err };
+    ghost SignUncertain = { specs.op.SignUncertain };
+}
+
+#[derive(Drop)]
+pub enum Finding {
+    FoundSignature(Vec<u8>, EntryId),
+    NotSigned,
+}
+
+impl Model for Finding {
+    ghost Value = { specs.op.Finding };
+    ghost FoundSignature = { λ sig e. specs.op.FoundSignature sig e };
+    ghost NotSigned = { specs.op.NotSigned };
+}
+
+#[derive(Drop)]
+pub enum OpInput {
+    PolicyResult(OpId, Decision),
+    PolicyLost(OpId),
+    SignExecuted(OpId),
+    SignNotExecuted(OpId),
+    SignCompleted(OpId, Completion),
+    Reconcile(OpId, Finding),
+}
+
+impl Model for OpInput {
+    ghost Value = { specs.op.OpInput };
+    ghost PolicyResult = { λ o d. specs.op.PolicyResult o d };
+    ghost PolicyLost = { λ o. specs.op.PolicyLost o };
+    ghost SignExecuted = { λ o. specs.op.SignExecuted o };
+    ghost SignNotExecuted = { λ o. specs.op.SignNotExecuted o };
+    ghost SignCompleted = { λ o c. specs.op.SignCompleted o c };
+    ghost Reconcile = { λ o f. specs.op.Reconcile o f };
+}
+
+#[derive(Drop)]
+pub enum SignerResult {
+    Produced(Vec<u8>),
+    SignerError,
+}
+
+impl Model for SignerResult {
+    ghost Value = { specs.op.SignerResult };
+    ghost Produced = { λ sig. specs.op.Produced sig };
+    ghost SignerError = { specs.op.SignerError };
+}
+
+/// `notBefore` and `notAfter` of a leaf (Op.antt `Window`).
+#[derive(Drop, Copy, Clone)]
+pub struct Window {
+    pub nb: u64,
+    pub na: u64,
+}
+
+impl Model for Window {
+    ghost Value = { specs.op.Window };
+    ghost Window = { λ nb na. record { nb = nb; na = na } };
+}

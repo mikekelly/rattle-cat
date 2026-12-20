@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# A's operation sub-machine as checked Rattle (rattle-cat docs/PLAN.md §A.6): the state, whose
+# `impl Model` values are the twin's records, and `op_transition` and the signer stand-in, whose
+# contracts are exactly the twin's `op_step` and `signer_step` (acme/twin/specs/Op.antt).
+rattle_library(
+    name = "cat_acme",
+    deps = [
+        "//acme/twin:cat_acme_twin",
+        "@rattle//library/std",
+    ],
+    visibility = ["//visibility:public"],
+)

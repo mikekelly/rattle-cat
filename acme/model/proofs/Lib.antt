@@ -1,0 +1,38 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from std.List use append-nil, append_assoc
+from native.List use get_elem?-eq-none
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], drop, eqb, false, length, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌
+from std.Path use refl, ap, sym
+from Rattle.cat_acme_twin.specs.State use bytes_eqb, names_eqb
+
+-- Lists of different lengths are never equal.
+pub bytes_eqb-lengths : (a b : List ℕ) → ¬ (length a ≡ length b) → bytes_eqb a b ≡ false
+bytes_eqb-lengths [] [] ne = absurd (ne refl)
+bytes_eqb-lengths [] (y ∷ ys) ne = refl
+bytes_eqb-lengths (x ∷ xs) [] ne = refl
+bytes_eqb-lengths (x ∷ xs) (y ∷ ys) ne =
+  grind (bytes_eqb-lengths xs ys (λ e. ne (ap suc e)))
+
+pub names_eqb-lengths : (a b : List (List ℕ)) → ¬ (length a ≡ length b) → names_eqb a b ≡ false
+names_eqb-lengths [] [] ne = absurd (ne refl)
+names_eqb-lengths [] (y ∷ ys) ne = refl
+names_eqb-lengths (x ∷ xs) [] ne = refl
+names_eqb-lengths (x ∷ xs) (y ∷ ys) ne =
+  grind (names_eqb-lengths xs ys (λ e. ne (ap suc e)))
+
+-- Dropping all of a list leaves nothing.
+pub drop-all : {A : Type 0} (xs : List A) (i : ℕ) → length xs ≤ i → drop i xs ≡ []
+drop-all [] i le = grind
+drop-all (x ∷ xs) zero le = absurd (omega only le)
+drop-all (x ∷ xs) (suc i) le = grind (drop-all xs i (omega only le))
+
+pub ruleset default_tactic =
+  (auto, append-nil, append_assoc, get_elem?-eq-none, drop_next, drop-all, bytes_eqb-lengths,
+   names_eqb-lengths)
