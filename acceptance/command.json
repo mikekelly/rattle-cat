@@ -1,0 +1,9 @@
+{
+  "comment": "The scenario command for --provider command. F replaces these paths when the drivers exist (rattle-http docs/WORKSTREAMS.md, F). {case}, {run_dir} and {out} are substituted. Each driver's executable and verdict are hashed by run.py and must match the evidence.",
+  "command": ["bazel-bin/app/scenario", "--case", "{case}", "--run-dir", "{run_dir}", "--evidence", "{out}"],
+  "drivers": {
+    "ca": {"executable": "bazel-bin/app/ca", "verdict": "bazel-bin/app/ca.verdict"},
+    "enroll": {"executable": "bazel-bin/app/enroll", "verdict": "bazel-bin/app/enroll.verdict"}
+  },
+  "timeout_s": 600
+}

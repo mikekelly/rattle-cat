@@ -1,0 +1,661 @@
+{
+ "acme": {
+  "injections": [
+   {
+    "operation": "finalize",
+    "point": "response_delivery"
+   }
+  ],
+  "issuers": [
+   {
+    "acme_sign_actions": 0,
+    "bootstrap_sign_actions": 2,
+    "role": "root",
+    "serials_allocated": 2
+   },
+   {
+    "acme_sign_actions": 1,
+    "bootstrap_sign_actions": 1,
+    "role": "intermediate",
+    "serials_allocated": 2
+   }
+  ],
+  "orders": [
+   {
+    "cert_der_sha256": "2b0f016013c17cb2707f44a2eba44632eef4057307fd6e55b3ec578229559590",
+    "commits": 1,
+    "final_status": "valid",
+    "id": "o1",
+    "identifiers": [
+     "example.test"
+    ],
+    "policy": "approve",
+    "sign_actions": 1,
+    "sign_effects_emitted": 1,
+    "signatures": 1
+   }
+  ],
+  "transitions": [
+   {
+    "cause": "new_account",
+    "from": "none",
+    "id": "a1",
+    "resource": "account",
+    "seq": 1,
+    "to": "valid"
+   },
+   {
+    "cause": "new_order",
+    "from": "none",
+    "id": "o1",
+    "resource": "order",
+    "seq": 2,
+    "to": "pending"
+   },
+   {
+    "cause": "new_order",
+    "from": "none",
+    "id": "z1",
+    "resource": "authz",
+    "seq": 3,
+    "to": "pending"
+   },
+   {
+    "cause": "new_order",
+    "from": "none",
+    "id": "h1",
+    "resource": "challenge",
+    "seq": 4,
+    "to": "pending"
+   },
+   {
+    "cause": "challenge_ack",
+    "from": "pending",
+    "id": "h1",
+    "resource": "challenge",
+    "seq": 5,
+    "to": "processing"
+   },
+   {
+    "cause": "challenge_valid",
+    "from": "processing",
+    "id": "h1",
+    "resource": "challenge",
+    "seq": 6,
+    "to": "valid"
+   },
+   {
+    "cause": "authz_valid",
+    "from": "pending",
+    "id": "z1",
+    "resource": "authz",
+    "seq": 7,
+    "to": "valid"
+   },
+   {
+    "cause": "authz_valid",
+    "from": "pending",
+    "id": "o1",
+    "resource": "order",
+    "seq": 8,
+    "to": "ready"
+   },
+   {
+    "cause": "finalize",
+    "from": "ready",
+    "id": "o1",
+    "resource": "order",
+    "seq": 9,
+    "to": "processing"
+   },
+   {
+    "cause": "reserve",
+    "from": "none",
+    "id": "r1",
+    "resource": "reservation",
+    "seq": 10,
+    "to": "signing"
+   },
+   {
+    "cause": "commit",
+    "from": "signing",
+    "id": "r1",
+    "resource": "reservation",
+    "seq": 11,
+    "to": "committed"
+   },
+   {
+    "cause": "commit",
+    "from": "processing",
+    "id": "o1",
+    "resource": "order",
+    "seq": 12,
+    "to": "valid"
+   }
+  ]
+ },
+ "boundaries": [
+  {
+   "crossed_by": "fixture",
+   "id": "B1"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B2"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B3"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B4"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B5"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B6"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B7"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B8"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B9"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B10"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B11"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B12"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B13"
+  },
+  {
+   "crossed_by": "fixture",
+   "id": "B14"
+  }
+ ],
+ "claims": [
+  {
+   "id": "T5-lost",
+   "status": "open"
+  }
+ ],
+ "connections": [
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c1",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "identity": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
+    "outcome": "validated"
+   },
+   "observer": "client",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c2",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "identity": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
+    "outcome": "validated"
+   },
+   "observer": "client",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c3",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "identity": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
+    "outcome": "validated"
+   },
+   "observer": "client",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c4",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "identity": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
+    "outcome": "validated"
+   },
+   "observer": "client",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c5",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "identity": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
+    "outcome": "validated"
+   },
+   "observer": "client",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c6",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "identity": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
+    "outcome": "validated"
+   },
+   "observer": "client",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c7",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "identity": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
+    "outcome": "validated"
+   },
+   "observer": "client",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c8",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "identity": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
+    "outcome": "validated"
+   },
+   "observer": "client",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c9",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "identity": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
+    "outcome": "validated"
+   },
+   "observer": "client",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c10",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "identity": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
+    "outcome": "validated"
+   },
+   "observer": "client",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "close_notify_received": true,
+   "conn_id": "c11",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "identity": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
+    "outcome": "validated"
+   },
+   "observer": "client",
+   "outcome": "completed",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  }
+ ],
+ "credentials": [
+  {
+   "der_sha256": "1bbf0282477016d49ddcf087a1a4aa7880712cedf1aaaf36b927de4cac03b7f1",
+   "public_key_alg": "ML-DSA-87",
+   "role": "root",
+   "serial_hex": "01",
+   "signature_alg": "ML-DSA-87",
+   "spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042"
+  },
+  {
+   "der_sha256": "858fe675d3e2f4f8a56cc3548a618bc84621026fa71736832bc69afd58e211fe",
+   "issuer_role": "root",
+   "public_key_alg": "ML-DSA-87",
+   "role": "intermediate",
+   "serial_hex": "02",
+   "signature_alg": "ML-DSA-87",
+   "spki_sha256": "16b099787245a01e865b6d6481a4dec2fce9d3a2a4e77a12928e9788e6520531"
+  },
+  {
+   "der_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
+   "dns_names": [
+    "cat.test"
+   ],
+   "issuer_role": "intermediate",
+   "public_key_alg": "ML-DSA-65",
+   "role": "bootstrap_leaf",
+   "serial_hex": "01",
+   "signature_alg": "ML-DSA-87",
+   "spki_sha256": "513c255116411ab088c78606f5bec079a4b170239024672166317130016cfc1e"
+  },
+  {
+   "der_sha256": "2b0f016013c17cb2707f44a2eba44632eef4057307fd6e55b3ec578229559590",
+   "dns_names": [
+    "example.test"
+   ],
+   "issuer_role": "intermediate",
+   "public_key_alg": "ML-DSA-65",
+   "role": "enrolled_leaf",
+   "serial_hex": "02",
+   "signature_alg": "ML-DSA-87",
+   "spki_sha256": "52ae04f2903efc3f9e0ab35cc76f04b55d3351e3895c3dd198b8c9ed50c5f7c5"
+  }
+ ],
+ "enrollment": {
+  "account_spki_sha256": "80f52cd2fc60295d2c562a6dccf92446dba7b3ce50f0426275891463faddc146",
+  "generated_leaf_spki_sha256": "52ae04f2903efc3f9e0ab35cc76f04b55d3351e3895c3dd198b8c9ed50c5f7c5"
+ },
+ "external_checks": [],
+ "fingerprint_observations": [
+  {
+   "der_sha256": "2b0f016013c17cb2707f44a2eba44632eef4057307fd6e55b3ec578229559590",
+   "spki_sha256": "52ae04f2903efc3f9e0ab35cc76f04b55d3351e3895c3dd198b8c9ed50c5f7c5",
+   "where": "ca_commit"
+  },
+  {
+   "der_sha256": "2b0f016013c17cb2707f44a2eba44632eef4057307fd6e55b3ec578229559590",
+   "spki_sha256": "52ae04f2903efc3f9e0ab35cc76f04b55d3351e3895c3dd198b8c9ed50c5f7c5",
+   "where": "acme_download"
+  }
+ ],
+ "health": null,
+ "http": [
+  {
+   "conn_id": "c1",
+   "delivered": true,
+   "method": "GET",
+   "route": "/directory",
+   "seq": 1,
+   "status": 200
+  },
+  {
+   "conn_id": "c2",
+   "delivered": true,
+   "method": "HEAD",
+   "route": "/acme/new-nonce",
+   "seq": 2,
+   "status": 200
+  },
+  {
+   "conn_id": "c3",
+   "delivered": true,
+   "method": "POST",
+   "route": "/acme/new-account",
+   "seq": 3,
+   "status": 201
+  },
+  {
+   "conn_id": "c4",
+   "delivered": true,
+   "method": "POST",
+   "route": "/acme/new-order",
+   "seq": 4,
+   "status": 201
+  },
+  {
+   "conn_id": "c5",
+   "delivered": true,
+   "method": "POST",
+   "post_as_get": true,
+   "route": "/acme/authz/{id}",
+   "seq": 5,
+   "status": 200
+  },
+  {
+   "conn_id": "c6",
+   "delivered": true,
+   "method": "POST",
+   "post_as_get": false,
+   "route": "/acme/chall/{id}",
+   "seq": 6,
+   "status": 200
+  },
+  {
+   "conn_id": "c7",
+   "delivered": true,
+   "method": "POST",
+   "post_as_get": true,
+   "route": "/acme/order/{id}",
+   "seq": 7,
+   "status": 200
+  },
+  {
+   "conn_id": "c8",
+   "delivered": false,
+   "method": "POST",
+   "post_as_get": false,
+   "route": "/acme/order/{id}/finalize",
+   "seq": 8,
+   "status": 200
+  },
+  {
+   "conn_id": "c9",
+   "delivered": true,
+   "method": "HEAD",
+   "route": "/acme/new-nonce",
+   "seq": 9,
+   "status": 200
+  },
+  {
+   "conn_id": "c10",
+   "delivered": true,
+   "method": "POST",
+   "post_as_get": true,
+   "route": "/acme/order/{id}",
+   "seq": 10,
+   "status": 200
+  },
+  {
+   "conn_id": "c11",
+   "delivered": true,
+   "method": "POST",
+   "post_as_get": true,
+   "route": "/acme/cert/{id}",
+   "seq": 11,
+   "status": 200
+  }
+ ],
+ "outcome": {
+  "case": "lost_reply",
+  "codes": [
+   "finalize_reply_lost",
+   "recovered_by_polling"
+  ],
+  "result": "pass"
+ },
+ "run": {
+  "fixture": {
+   "clock": true,
+   "entropy": true
+  },
+  "pins": [
+   {
+    "commit": "74185faa48d67e42f3b32d1404e2fdb7fa183626",
+    "module": "rattle_sha3"
+   },
+   {
+    "commit": "c8a2f372bf1d2ef11ce38808f30d88265876072d",
+    "module": "rattle_sha2"
+   },
+   {
+    "commit": "da3d2c75fd55c10c835331e4d2ad5212e61929d0",
+    "module": "rattle_mlkem"
+   },
+   {
+    "commit": "49998022bca3ce25831544485374f5f0ecf722de",
+    "module": "rattle_x25519"
+   },
+   {
+    "commit": "0d2f618c121f35fc06f8be172bfea60168e63bb7",
+    "module": "rattle_x25519mlkem768"
+   },
+   {
+    "commit": "f36032f396461e2c6e6f765230f46ea36685694d",
+    "module": "rattle_mldsa"
+   }
+  ],
+  "profile": {
+   "deviations": [
+    "tls-no-hrr",
+    "tls-no-keyupdate",
+    "tls-single-suite-group-scheme",
+    "acme-no-post-as-get-directory-newnonce",
+    "acme-no-es256",
+    "acme-no-revoke-keychange-contact",
+    "acme-one-identifier",
+    "x509-byte-equal-names",
+    "http-one-request-per-connection"
+   ],
+   "id": "rattle-cat-phase1-v1"
+  },
+  "provider": "fixture",
+  "rattle": {
+   "commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+   "compiler_sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
+  },
+  "revisions": [
+   {
+    "clean": true,
+    "commit": "0000000000000000000000000000000000000000",
+    "repo": "rattle-cat"
+   }
+  ],
+  "run_id": "0000000000000003",
+  "scenario": "lost_reply",
+  "started_utc": "2026-12-20T00:00:00Z"
+ },
+ "schema_version": 1
+}
