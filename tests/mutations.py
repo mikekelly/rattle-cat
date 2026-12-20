@@ -1,9 +1,11 @@
 """The planted bugs of A (rattle-cat docs/PLAN.md §A.8, corrected after Astra's review S4), as exact
-patches: applies bug ID to the working tree. Plants 1–9 are in the twin (acme/twin); plants m1–m9
-are in the implementation (acme/model, crate `cat_acme`), whose `transition` is proved equal to
-the twin's `step`.
+patches: applies bug ID to the working tree. Plants 1–12 are in the twin (acme/twin; 10–12 are
+the real denial and reserved-name plants of revision 3); plants m1–m9, m2b and m4b are in the
+implementation (acme/model, crate `cat_acme`), whose `transition` is proved equal to the twin's
+`step` (m2 and m4 are the arbitrary-state binding and accounting-only plants; m2b and m4b their
+reachable and effect-level counterparts, after Astra's A-R3 B2).
 
-    python3 -I tests/mutations.py ID          # plant bug ID (1–9: twin; m1–m9: implementation)
+    python3 -I tests/mutations.py ID          # plant bug ID (1–12: twin; m1–m9, m2b, m4b: implementation)
     python3 -I tests/mutations.py --check     # every patch matches exactly once, nothing written
 
 Plant only in a disposable checkout (CONVENTIONS.md, "Twins, mutation and planted bugs"; Astra
@@ -78,9 +80,9 @@ MODEL_BUGS = {
                      "        OrderStatus::Invalid => false,\n"
                      "    };\n"
                      "    if !order_is_ready(st) && !retry {\n        return refuse(403, Problem::OrderNotReady);\n    }\n    match csr {")]),
-    "m2": ("A completion accepted for a different operation: `entry_matches` drops the record's "
-           "operation binding, so another operation's ok record with the same TBS and signature "
-           "commits this one",
+    "m2": ("Arbitrary-state binding: `entry_matches` drops the record's operation binding, so "
+           "another operation's ok record with the same TBS and signature commits this one (no "
+           "reachable state has two operations with one TBS: serials are fresh)",
            [(M_OP, "    r.op.ix == o.ix && (r.ok && (tbs_eq(&r.tbs, t) && bytes_eq(&r.sig, sig)))",
                    "    r.ok && (tbs_eq(&r.tbs, t) && bytes_eq(&r.sig, sig))")]),
     "m3": ("The success reply before the commit: P6 checks the record, accepts the signature and "
@@ -98,11 +100,28 @@ MODEL_BUGS = {
                    "            }\n"
                    "            s.ops[o.ix].signatures = 1;\n"
                    "            (Vec::new(), Outcome::Reply(HttpReply::Ok200(Resource::OrderR(order))))\n")]),
-    "m4": ("Deny still emits Sign: P2 records the denial but counts the Sign effect as emitted "
-           "(the twin's `sign_effects_emitted` counter, `op.emitted`)",
+    "m4": ("Accounting only: P2 records the denial but counts a Sign effect as emitted "
+           "(`op.emitted = 1`, the twin's `sign_effects_emitted`); it returns no effect",
            [(M_OP, "                p.stage = Stage::Denied;\n                p.decision = Some(Decision::Deny);\n",
                    "                p.stage = Stage::Denied;\n                p.decision = Some(Decision::Deny);\n"
                    "                p.emitted = 1;\n")]),
+    "m2b": ("A reachable cross-operation completion: P6/P9 admit any successful indexed record whose "
+            "signature is the supplied one, bypassing both the record's operation and the "
+            "reservation's TBS (witness: `signed 0 2b 1` in tests/acme_traces.py two_op_records, "
+            "op 1's record presented for op 0)",
+            [(M_OP, "            if !entry_matches(&*s, e, o, &r.tbs, &sig) {\n",
+                    "            if !(e.ix < s.records.len() && (s.records[e.ix].ok && bytes_eq(&s.records[e.ix].sig, &sig))) {\n")]),
+    "m4b": ("Deny emits a genuine Sign: P2 returns `Effect::Sign(auth)` with the authorization P1 "
+            "would make (the next serial, the window), and `emitted` stays 0",
+            [(M_OP, "            fail_order(s, order, Problem::Unauthorized);\n"
+                    "            (Vec::new(), Outcome::Reply(HttpReply::Fail(403, Problem::Unauthorized)))\n",
+                    "            fail_order(s, order, Problem::Unauthorized);\n"
+                    "            let mut effects = Vec::new();\n"
+                    "            if let Some(w) = tbs_window(cfg, now) {\n"
+                    "                let r = reservation_of(&s.ops[o.ix], s.next_serial.intermediate, w);\n"
+                    "                effects.push(Effect::Sign(SignAuthorization { op: o, tbs: copy_tbs(&r.tbs) }));\n"
+                    "            }\n"
+                    "            (effects, Outcome::Reply(HttpReply::Fail(403, Problem::Unauthorized)))\n")]),
     "m5": ("A bootstrap and an ACME serial colliding: the intermediate's next serial starts at the "
            "bootstrap leaf's serial 1",
            [(M_FIX, "intermediate: Serial { value: 2 } },", "intermediate: Serial { value: 1 } },")]),
