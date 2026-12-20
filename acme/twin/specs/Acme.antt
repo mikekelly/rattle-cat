@@ -1,0 +1,456 @@
+-- The whole transition table (rattle-cat docs/PLAN.md §A.4): expiry (row X), the request rows
+-- R1–R11, `ChallengeResult` (row C), the operation sub-machine (Op.antt, rows P0–P10) and the
+-- signer (row S); the bootstrap state (§A.3), `step` and `run`.
+--
+-- Sources: RFC 8555 §7.1.3 (order objects), §7.1.4 (authorizations), §7.1.6 (status changes),
+-- §7.3 (accounts, §7.3.1 an existing key returns the existing account), §7.4 (orders and
+-- finalize), §7.5 (authorizations and challenges), §6.7 (problem types); ACME.md; INTERFACES.md
+-- I2 (`verify_csr`'s prohibited keys) and I4.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, ltb, not,
+    true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌||◌, ◌∷◌, ◌≡◌
+from native.List use get_elem?, set
+from Rattle.cat_acme_twin.specs.State use
+    Account, AccountId, AccountR, Applied, Authz, AuthzId, AuthzInvalid, AuthzPending, AuthzR,
+    AuthzStatus, AuthzValid, Bootstrap, CertId, CertR, Challenge, ChallengeId, ChallengeInvalid,
+    ChallengePending, ChallengeProcessing, ChallengeR, ChallengeStatus, ChallengeValid, Config,
+    Created201, Csr, CsrError, CsrKeyProhibited, CsrNameMismatch, DerMismatch, Executed, Fail,
+    HttpReply, Intermediate, Issued, Kind, Mismatch, NoReply, NoSuchId, Ok200, Op, OpId, Order,
+    OrderId, OrderInvalid, OrderListR, OrderPending, OrderProcessing, OrderR, OrderReady,
+    OrderStatus, OrderValid, Outcome, PolicyPending, PolicyRequest, ApprovedLeafProfile, Reply,
+    Root, Serial, Signing, Stage, Stale, State, Stored, Uncertain, WrongStage, accountDoesNotExist,
+    badCSR, badPublicKey, bytes_eqb, key_in, malformed, names_eqb, orderNotReady, order_at,
+    put_order, rejectedIdentifier, serverInternal, stage_is, unauthorized
+from Rattle.cat_acme_twin.specs.Op use
+    Effect, EvaluatePolicy, OpInput, SignerInput, ValidateChallenge, actions, op_step, signer_step,
+    stale, successes
+
+-- ---- Inputs
+
+pub data Principal : Type 0 where
+  ByAccount : AccountId → Principal
+  NewAccountKey : List ℕ → Principal
+
+-- The operation, its resource and its decoded payload (F's typed decode). `NewAccount` takes its
+-- key from the principal (`jwk`); its other fields are ignored (RFC 8555 §7.3).
+pub data Operation : Type 0 where
+  NewAccount : Operation
+  NewOrder : List (List ℕ) → Operation
+  GetAccount : AccountId → Operation
+  GetOrders : AccountId → Operation
+  GetOrder : OrderId → Operation
+  GetAuthz : AuthzId → Operation
+  GetChallenge : ChallengeId → Operation
+  -- the payload is any JSON object; its members are ignored
+  RespondChallenge : ChallengeId → Operation
+  GetCert : CertId → Operation
+  -- the order and the CSR's DER inside this request's payload
+  Finalize : OrderId → List ℕ → Operation
+  -- R11: anything else
+  OtherOperation : Operation
+
+pub record AcmeRequest : Type 0 where
+  pub principal : Principal
+  pub operation : Operation
+
+pub data Validity : Type 0 where
+  Valid : Validity
+  Invalid : Validity
+
+pub data Input : Type 0 where
+  -- `csr` is present only for `Finalize`: B's `verify_csr` result
+  Request : AcmeRequest → Option (Result Csr CsrError) → Input
+  ChallengeResult : ChallengeId → ℕ → Validity → Input
+  OpIn : OpInput → Input
+  SignerIn : SignerInput → Input
+
+-- ---- Row X: expiry
+
+abbrev pub order_open : OrderStatus → Bool
+order_open OrderPending = true
+order_open OrderReady = true
+order_open OrderProcessing = false
+order_open OrderValid = false
+order_open OrderInvalid = false
+
+abbrev pub order_is_pending : OrderStatus → Bool
+order_is_pending OrderPending = true
+order_is_pending OrderReady = false
+order_is_pending OrderProcessing = false
+order_is_pending OrderValid = false
+order_is_pending OrderInvalid = false
+
+abbrev pub authz_is_pending : AuthzStatus → Bool
+authz_is_pending AuthzPending = true
+authz_is_pending AuthzValid = false
+authz_is_pending AuthzInvalid = false
+
+abbrev pub authz_is_valid : AuthzStatus → Bool
+authz_is_valid AuthzPending = false
+authz_is_valid AuthzValid = true
+authz_is_valid AuthzInvalid = false
+
+-- A pending authorization whose time is up at `now`.
+abbrev pub authz_due : ℕ → Authz → Bool
+authz_due now z = authz_is_pending z.status && leb z.expires now
+
+-- Whether some authorization of the list is due at `now` (unknown ids are not).
+abbrev pub any_due : ℕ → List Authz → List AuthzId → Bool
+any_due now zs [] = false
+any_due now zs (i ∷ is) =
+  elim (get_elem? zs i.ix) [ None ↦ false | Some z ↦ authz_due now z ] || any_due now zs is
+
+abbrev pub expire_authz : ℕ → Authz → Authz
+expire_authz now z = cond (authz_due now z) (record z { status = AuthzInvalid }) z
+
+-- An order expires at its own `expires` if `pending` or `ready`, and with a due authorization if
+-- `pending`; both read the state before expiry, so expiry is one simultaneous step.
+abbrev pub expire_order : ℕ → List Authz → Order → Order
+expire_order now zs o =
+  cond ((order_open o.status && leb o.expires now) || (order_is_pending o.status && any_due now zs o.authzs))
+    (record o { status = OrderInvalid })
+    o
+
+abbrev pub expire_authzs : ℕ → List Authz → List Authz
+expire_authzs now [] = []
+expire_authzs now (z ∷ zs) = expire_authz now z ∷ expire_authzs now zs
+
+abbrev pub expire_orders : ℕ → List Authz → List Order → List Order
+expire_orders now zs [] = []
+expire_orders now zs (o ∷ os) = expire_order now zs o ∷ expire_orders now zs os
+
+abbrev pub expire : ℕ → State → State
+expire now s = record s {
+  orders = expire_orders now s.authzs s.orders; authzs = expire_authzs now s.authzs }
+
+-- ---- Lookups and ownership
+
+abbrev pub account_known : State → AccountId → Bool
+account_known s a = ltb a.ix (length s.accounts)
+
+abbrev pub same_account : AccountId → AccountId → Bool
+same_account a b = eqb a.ix b.ix
+
+-- The account of an existing account key, if any (the first).
+abbrev pub account_of_key : List ℕ → ℕ → List Account → Option AccountId
+account_of_key k i [] = None
+account_of_key k i (x ∷ xs) = cond (bytes_eqb x.key k) (Some (record { ix = i })) (account_of_key k (suc i) xs)
+
+abbrev pub account_keys : List Account → List (List ℕ)
+account_keys [] = []
+account_keys (x ∷ xs) = x.key ∷ account_keys xs
+
+-- I2's `prohibited`: every account key, both issuer keys and the `cat.test` leaf key.
+abbrev pub known_keys : State → List (List ℕ)
+known_keys s = account_keys s.accounts ++ (s.issuer_keys.root ∷ (s.issuer_keys.intermediate ∷ s.leaf_keys))
+
+abbrev pub owner_of_authz : State → AuthzId → Option AccountId
+owner_of_authz s z = elim (get_elem? s.authzs z.ix) [ None ↦ None | Some x ↦ Some x.account ]
+
+abbrev pub owner_of_challenge : State → ChallengeId → Option AccountId
+owner_of_challenge s c = elim (get_elem? s.challenges c.ix) [
+    None ↦ None
+  | Some x ↦ owner_of_authz s x.authz ]
+
+abbrev pub owner_of_cert : State → CertId → Option AccountId
+owner_of_cert s k = elim (get_elem? s.store k.ix) [
+    None ↦ None
+  | Some x ↦ elim (order_at s x.order) [ None ↦ None | Some o ↦ Some o.account ] ]
+
+abbrev pub not_found : State → State × List Effect × Outcome
+not_found s = (s, [], Reply (Fail 404 malformed))
+
+abbrev pub refuse : State → ℕ → Rattle.cat_acme_twin.specs.State.Problem → State × List Effect × Outcome
+refuse s code p = (s, [], Reply (Fail code p))
+
+abbrev pub answer : State → HttpReply → State × List Effect × Outcome
+answer s r = (s, [], Reply r)
+
+-- R5–R7, R9: unknown → 404; not the owner → 403 unauthorized (H9: before any status); else 200.
+abbrev pub owned_get : State → AccountId → Option AccountId → Rattle.cat_acme_twin.specs.State.Resource
+  → State × List Effect × Outcome
+owned_get s a owner res = elim owner [
+    None ↦ not_found s
+  | Some b ↦ cond (same_account a b) (answer s (Ok200 res)) (refuse s 403 unauthorized) ]
+
+-- ---- R1: newAccount
+
+abbrev pub new_account : Config → State → List ℕ → State × List Effect × Outcome
+new_account cfg s k = elim (account_of_key k 0 s.accounts) [
+    Some a ↦ answer s (Ok200 (AccountR a))
+  | None ↦
+      cond (key_in k (s.issuer_keys.root ∷ (s.issuer_keys.intermediate ∷ (s.leaf_keys ++ s.csr_keys))))
+        (refuse s 400 badPublicKey)
+        (cond (leb cfg.max_accounts (length s.accounts))
+          (refuse s 500 serverInternal)
+          ((record s { accounts = s.accounts ++ [ record { key = k } ] }), [],
+           Reply (Created201 (AccountR (record { ix = length s.accounts }))))) ]
+
+-- ---- R2: newOrder
+
+abbrev pub one_name : List (List ℕ) → Option (List ℕ)
+one_name [] = None
+one_name (n ∷ []) = Some n
+one_name (n ∷ m ∷ ns) = None
+
+abbrev pub create_order : Config → State → AccountId → List ℕ → ℕ → State
+create_order cfg s a n now = record s {
+  orders = s.orders ++ [ record {
+    account = a; names = [ n ]; status = OrderPending; created = now; expires = now + cfg.lifetime;
+    authzs = [ record { ix = length s.authzs } ]; op = None; cert = None; error = None } ];
+  authzs = s.authzs ++ [ record {
+    order = record { ix = length s.orders }; account = a; name = n; status = AuthzPending;
+    created = now; expires = now + cfg.lifetime; challenge = record { ix = length s.challenges } } ];
+  challenges = s.challenges ++ [ record {
+    authz = record { ix = length s.authzs }; status = ChallengePending; attempt = 0;
+    validated = None; error = None } ] }
+
+abbrev pub new_order : Config → State → AccountId → List (List ℕ) → ℕ → State × List Effect × Outcome
+new_order cfg s a ns now = elim (one_name ns) [
+    None ↦ refuse s 400 malformed
+  | Some n ↦
+      cond (bytes_eqb n cfg.reserved || not (bytes_eqb n cfg.allowed))
+        (refuse s 400 rejectedIdentifier)
+        (cond (leb cfg.max_orders (length s.orders))
+          (refuse s 500 serverInternal)
+          (create_order cfg s a n now, [],
+           Reply (Created201 (OrderR (record { ix = length s.orders }))))) ]
+
+-- ---- R8: respond to a challenge
+
+abbrev pub chal_is_pending : ChallengeStatus → Bool
+chal_is_pending ChallengePending = true
+chal_is_pending ChallengeProcessing = false
+chal_is_pending ChallengeValid = false
+chal_is_pending ChallengeInvalid = false
+
+abbrev pub chal_is_processing : ChallengeStatus → Bool
+chal_is_processing ChallengePending = false
+chal_is_processing ChallengeProcessing = true
+chal_is_processing ChallengeValid = false
+chal_is_processing ChallengeInvalid = false
+
+abbrev pub authz_pending_at : State → AuthzId → Bool
+authz_pending_at s z = elim (get_elem? s.authzs z.ix) [ None ↦ false | Some x ↦ authz_is_pending x.status ]
+
+abbrev pub respond : State → ChallengeId → State × List Effect × Outcome
+respond s c = elim (get_elem? s.challenges c.ix) [
+    None ↦ not_found s
+  | Some x ↦
+      cond (chal_is_pending x.status && authz_pending_at s x.authz)
+        (record s { challenges = set s.challenges c.ix
+                      (record x { status = ChallengeProcessing; attempt = x.attempt + 1 }) },
+         [ ValidateChallenge c (x.attempt + 1) ], Reply (Ok200 (ChallengeR c)))
+        (answer s (Ok200 (ChallengeR c))) ]
+
+-- ---- R10: finalize
+
+abbrev pub all_authzs_valid : ℕ → List Authz → List AuthzId → Bool
+all_authzs_valid now zs [] = true
+all_authzs_valid now zs (i ∷ is) =
+  elim (get_elem? zs i.ix) [ None ↦ false | Some z ↦ authz_is_valid z.status && ltb now z.expires ]
+  && all_authzs_valid now zs is
+
+abbrev pub order_is_ready : OrderStatus → Bool
+order_is_ready OrderPending = false
+order_is_ready OrderReady = true
+order_is_ready OrderProcessing = false
+order_is_ready OrderValid = false
+order_is_ready OrderInvalid = false
+
+-- Operations not yet resolved: policy pending, signing, executed or uncertain.
+abbrev pub open_stage : Stage → Bool
+open_stage st = stage_is st PolicyPending || (stage_is st Signing || (stage_is st Executed || stage_is st Uncertain))
+
+abbrev pub outstanding : List Op → ℕ
+outstanding [] = 0
+outstanding (p ∷ ps) = cond (open_stage p.stage) 1 0 + outstanding ps
+
+abbrev pub accept_finalize : State → AccountId → OrderId → Order → Csr → List ℕ → ℕ → State × List Effect × Outcome
+accept_finalize s a o x c der now =
+  (record s {
+     ops = s.ops ++ [ record {
+       order = o; account = a;
+       request = record { op = record { ix = length s.ops }; account = a; order = o; csr = c;
+                          profile = ApprovedLeafProfile };
+       payload_der = der; finalized_at = now; stage = PolicyPending; decision = None;
+       reservation = None; emitted = 0; acks = 0; signatures = 0; commits = 0 } ];
+     orders = set s.orders o.ix (record x { status = OrderProcessing; op = Some (record { ix = length s.ops }) });
+     csr_keys = s.csr_keys ++ [ c.public ] },
+   [ EvaluatePolicy (record { ix = length s.ops }) ], NoReply)
+
+abbrev pub finalize_csr : Config → State → AccountId → OrderId → Order → List ℕ → Csr → ℕ
+  → State × List Effect × Outcome
+finalize_csr cfg s a o x der c now =
+  cond (not (bytes_eqb c.der der)) (refuse s 400 (badCSR DerMismatch))
+  (cond (not (names_eqb c.names x.names)) (refuse s 400 (badCSR (Kind CsrNameMismatch)))
+  (cond (key_in c.public (known_keys s)) (refuse s 400 (badCSR (Kind CsrKeyProhibited)))
+  (cond (not (all_authzs_valid now s.authzs x.authzs)) (refuse s 403 orderNotReady)
+  (cond (leb cfg.max_outstanding (outstanding s.ops)) (refuse s 500 serverInternal)
+  (accept_finalize s a o x c der now)))))
+
+abbrev pub finalize : Config → State → AccountId → OrderId → List ℕ → Option (Result Csr CsrError) → ℕ
+  → State × List Effect × Outcome
+finalize cfg s a o der csr now = elim (order_at s o) [
+    None ↦ not_found s
+  | Some x ↦
+      cond (not (same_account a x.account)) (refuse s 403 unauthorized)
+      (cond (not (order_is_ready x.status)) (refuse s 403 orderNotReady)
+      (elim csr [
+          None ↦ refuse s 500 serverInternal
+        | Some r ↦ elim r [
+              Err k ↦ refuse s 400 (badCSR (Kind k))
+            | Ok c ↦ finalize_csr cfg s a o x der c now ] ])) ]
+
+-- ---- The request rows
+
+-- R2–R11 for an account principal (F resolved `kid`).
+abbrev pub account_request : Config → State → AccountId → Operation → Option (Result Csr CsrError) → ℕ
+  → State × List Effect × Outcome
+account_request cfg s a NewAccount csr now = refuse s 400 malformed
+account_request cfg s a (NewOrder ns) csr now =
+  cond (account_known s a) (new_order cfg s a ns now) (refuse s 400 accountDoesNotExist)
+account_request cfg s a (GetAccount b) csr now =
+  cond (account_known s b)
+    (cond (same_account a b) (answer s (Ok200 (AccountR b))) (refuse s 403 unauthorized))
+    (not_found s)
+account_request cfg s a (GetOrders b) csr now =
+  cond (account_known s b)
+    (cond (same_account a b) (answer s (Ok200 (OrderListR b))) (refuse s 403 unauthorized))
+    (not_found s)
+account_request cfg s a (GetOrder o) csr now =
+  owned_get s a (elim (order_at s o) [ None ↦ None | Some x ↦ Some x.account ]) (OrderR o)
+account_request cfg s a (GetAuthz z) csr now = owned_get s a (owner_of_authz s z) (AuthzR z)
+account_request cfg s a (GetChallenge c) csr now = owned_get s a (owner_of_challenge s c) (ChallengeR c)
+account_request cfg s a (RespondChallenge c) csr now = elim (owner_of_challenge s c) [
+    None ↦ not_found s
+  | Some b ↦ cond (same_account a b) (respond s c) (refuse s 403 unauthorized) ]
+account_request cfg s a (GetCert k) csr now = owned_get s a (owner_of_cert s k) (CertR k)
+account_request cfg s a (Finalize o der) csr now = finalize cfg s a o der csr now
+account_request cfg s a OtherOperation csr now = refuse s 400 malformed
+
+-- A `jwk` principal: R1 for newAccount, R2's `accountDoesNotExist` for newOrder, else R11.
+abbrev pub key_request : Config → State → List ℕ → Operation → State × List Effect × Outcome
+key_request cfg s k NewAccount = new_account cfg s k
+key_request cfg s k (NewOrder ns) = refuse s 400 accountDoesNotExist
+key_request cfg s k (GetAccount b) = refuse s 400 malformed
+key_request cfg s k (GetOrders b) = refuse s 400 malformed
+key_request cfg s k (GetOrder o) = refuse s 400 malformed
+key_request cfg s k (GetAuthz z) = refuse s 400 malformed
+key_request cfg s k (GetChallenge c) = refuse s 400 malformed
+key_request cfg s k (RespondChallenge c) = refuse s 400 malformed
+key_request cfg s k (GetCert c) = refuse s 400 malformed
+key_request cfg s k (Finalize o der) = refuse s 400 malformed
+key_request cfg s k OtherOperation = refuse s 400 malformed
+
+abbrev pub request : Config → State → AcmeRequest → Option (Result Csr CsrError) → ℕ
+  → State × List Effect × Outcome
+request cfg s q csr now = elim q.principal [
+    ByAccount a ↦ account_request cfg s a q.operation csr now
+  | NewAccountKey k ↦ key_request cfg s k q.operation ]
+
+-- ---- Row C: `ChallengeResult`
+
+-- Every authorization of the list valid (unknown ids are not).
+abbrev pub all_valid : List Authz → List AuthzId → Bool
+all_valid zs [] = true
+all_valid zs (i ∷ is) =
+  elim (get_elem? zs i.ix) [ None ↦ false | Some z ↦ authz_is_valid z.status ] && all_valid zs is
+
+-- After the authorization is set: a pending order with every authorization valid becomes ready.
+abbrev pub order_after_valid : State → Order → Order
+order_after_valid s o =
+  cond (order_is_pending o.status && all_valid s.authzs o.authzs) (record o { status = OrderReady }) o
+
+abbrev pub order_after_invalid : Order → Order
+order_after_invalid o = cond (order_is_pending o.status) (record o { status = OrderInvalid }) o
+
+abbrev pub map_order : State → OrderId → (Order → Order) → State
+map_order s o f = elim (order_at s o) [ None ↦ s | Some x ↦ put_order s o (f x) ]
+
+abbrev pub challenge_applies : State → Authz → AuthzId → ChallengeId → Validity → ℕ → Challenge → State
+challenge_applies s z zi c Valid now x =
+  let s1 : State = record s {
+        challenges = set s.challenges c.ix (record x { status = ChallengeValid; validated = Some now });
+        authzs = set s.authzs zi.ix (record z { status = AuthzValid }) } in
+  map_order s1 z.order (order_after_valid s1)
+challenge_applies s z zi c Invalid now x =
+  let s1 : State = record s {
+        challenges = set s.challenges c.ix (record x { status = ChallengeInvalid; error = Some unauthorized });
+        authzs = set s.authzs zi.ix (record z { status = AuthzInvalid }) } in
+  map_order s1 z.order order_after_invalid
+
+abbrev pub challenge_result : State → ChallengeId → ℕ → Validity → ℕ → State × List Effect × Outcome
+challenge_result s c n v now = elim (get_elem? s.challenges c.ix) [
+    None ↦ stale s NoSuchId
+  | Some x ↦
+      cond (not (chal_is_processing x.status)) (stale s WrongStage)
+      (cond (not (eqb n x.attempt)) (stale s Mismatch)
+      (elim (get_elem? s.authzs x.authz.ix) [
+          None ↦ stale s Mismatch
+        | Some z ↦
+            cond (authz_is_pending z.status)
+              (challenge_applies s z x.authz c v now x, [], Applied)
+              (stale s Mismatch) ])) ]
+
+-- ---- The step: expiry first, then the row
+
+abbrev pub dispatch : Config → State → Input → ℕ → State × List Effect × Outcome
+dispatch cfg s (Request q csr) now = request cfg s q csr now
+dispatch cfg s (ChallengeResult c n v) now = challenge_result s c n v now
+dispatch cfg s (OpIn i) now = op_step cfg s i now
+dispatch cfg s (SignerIn i) now = signer_step s i
+
+abbrev pub step : Config → State → Input → ℕ → State × List Effect × Outcome
+step cfg s i now = dispatch cfg (expire now s) i now
+
+-- A fold over a finite list of (input, now).
+pub record Event : Type 0 where
+  pub input : Input
+  pub now : ℕ
+
+abbrev pub run : Config → State → List Event → State
+run cfg s [] = s
+run cfg s (e ∷ es) = run cfg (step cfg s e.input e.now).0 es
+
+-- ---- Bootstrap (§A.3)
+
+abbrev pub bootstrap_state : List ℕ → List ℕ → List ℕ → State
+bootstrap_state root inter leaf = record {
+  accounts = []; orders = []; authzs = []; challenges = []; ops = []; store = [];
+  issued = [ record { issuer = Root; serial = record { value = 1 }; origin = Bootstrap },
+             record { issuer = Root; serial = record { value = 2 }; origin = Bootstrap },
+             record { issuer = Intermediate; serial = record { value = 1 }; origin = Bootstrap } ];
+  next_serial = record { root = record { value = 3 }; intermediate = record { value = 2 } };
+  issuer_keys = record { root = root; intermediate = inter }; leaf_keys = [ leaf ];
+  csr_keys = []; tokens = []; history = []; records = [] }
+
+-- None unless the root, intermediate and `cat.test` leaf keys are pairwise distinct (H11).
+abbrev pub bootstrap : Config → List ℕ → List ℕ → List ℕ → Option State
+bootstrap cfg root inter leaf =
+  cond (bytes_eqb root inter || (bytes_eqb root leaf || bytes_eqb inter leaf))
+    None
+    (Some (bootstrap_state root inter leaf))
+
+-- ---- The five counters of an operation (§A.3), and `acks`
+
+pub record Counters : Type 0 where
+  pub emitted : ℕ
+  pub actions : ℕ
+  pub successes : ℕ
+  pub signatures : ℕ
+  pub commits : ℕ
+  pub acks : ℕ
+
+abbrev pub counters : State → OpId → Counters
+counters s o = elim (get_elem? s.ops o.ix) [
+    None ↦ record { emitted = 0; actions = actions o s.history; successes = successes o s.records;
+                    signatures = 0; commits = 0; acks = 0 }
+  | Some p ↦ record { emitted = p.emitted; actions = actions o s.history;
+                      successes = successes o s.records; signatures = p.signatures;
+                      commits = p.commits; acks = p.acks } ]
+
+abbrev pub counts : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Counters
+counts e a s g c k = record { emitted = e; actions = a; successes = s; signatures = g; commits = c; acks = k }

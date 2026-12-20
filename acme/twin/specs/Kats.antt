@@ -1,0 +1,485 @@
+-- Known answers of the twin by evaluation (rattle-cat docs/PLAN.md §A.7): each trace from the
+-- bootstrap state, its outcomes, the order's status and the five counters (emitted, actions,
+-- successes, signatures, commits; then acks), as theorems that the kernel proves by `refl`.
+--
+-- Keys: root [1], intermediate [2], `cat.test` leaf [3], account keys [5] and [6], CSR key [9].
+-- Names: `example.test` is allowed, `cat.test` reserved. Time starts at 1000.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], false, length, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌
+from std.Path use refl
+from native.List use get_elem?
+from Rattle.cat_acme_twin.specs.State use
+    AccountId, AccountR, ApproveAll, Approve, ApprovedLeafProfile, Applied, AuthzInvalid, AuthzR,
+    AuthzStatus, CertId, CertR, ChallengeId, ChallengeR, Config, Created201, Csr, CsrBadSignature,
+    CsrKeyProhibited, CsrNameMismatch, DenyAll, Deny, DerMismatch, EntryId, Fail, Kind, Mismatch,
+    NoReply, NoSuchId, NoToken, Ok200, OpId, OrderId, OrderInvalid, OrderPending, OrderProcessing, OrderR, OrderReady,
+    OrderStatus, OrderValid, Outcome, Problem, Reply, Stale, State, WrongStage, accountDoesNotExist,
+    badCSR, badPublicKey, malformed, orderNotReady, phase1, rejectedIdentifier, serverInternal,
+    unauthorized
+from Rattle.cat_acme_twin.specs.Op use
+    Effect, EvaluatePolicy, FoundSignature, NotSigned, PolicyLost, PolicyResult, Produced,
+    Reconcile, Sign, SignCompleted, SignExecuted, SignNotExecuted, SignUncertain, Signed,
+    SignerDrop, SignerRun, ValidateChallenge
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ByAccount, ChallengeResult, Counters, Event, Finalize, GetAccount, GetAuthz,
+    GetCert, GetChallenge, GetOrder, Input, Invalid, NewAccount, NewAccountKey, NewOrder, OpIn,
+    Operation, Request, RespondChallenge, SignerIn, Valid, bootstrap, bootstrap_state, counters,
+    counts, run, step
+
+-- ---- Fixtures
+
+abbrev example_test : List ℕ
+example_test = [ 101, 120, 97, 109, 112, 108, 101, 46, 116, 101, 115, 116 ]
+
+abbrev cat_test : List ℕ
+cat_test = [ 99, 97, 116, 46, 116, 101, 115, 116 ]
+
+abbrev approve_cfg : Config
+approve_cfg = phase1 ApproveAll example_test cat_test 100000000
+
+abbrev deny_cfg : Config
+deny_cfg = phase1 DenyAll example_test cat_test 100000000
+
+abbrev s0 : State
+s0 = bootstrap_state [ 1 ] [ 2 ] [ 3 ]
+
+abbrev a0 : AccountId
+a0 = record { ix = 0 }
+
+abbrev a1 : AccountId
+a1 = record { ix = 1 }
+
+abbrev o0 : OrderId
+o0 = record { ix = 0 }
+
+abbrev op0 : OpId
+op0 = record { ix = 0 }
+
+abbrev c0 : ChallengeId
+c0 = record { ix = 0 }
+
+abbrev e0 : EntryId
+e0 = record { ix = 0 }
+
+abbrev k0 : CertId
+k0 = record { ix = 0 }
+
+abbrev at : Input → ℕ → Event
+at i t = record { input = i; now = t }
+
+abbrev req : AcmeRequest → Input
+req q = Request q None
+
+abbrev by : AccountId → Operation → AcmeRequest
+by a op = record { principal = ByAccount a; operation = op }
+
+abbrev good_csr : Csr
+good_csr = record { der = [ 7 ]; public = [ 9 ]; names = [ example_test ] }
+
+abbrev finalize_with : Csr → Input
+finalize_with c = Request (by a0 (Finalize o0 [ 7 ])) (Some (Ok c))
+
+-- Account 0, order 0 (authz 0, challenge 0), challenge answered and validated: order 0 `ready`.
+abbrev to_ready : List Event
+to_ready = [
+  at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
+  at (req (by a0 (NewOrder [ example_test ]))) 1000,
+  at (req (by a0 (RespondChallenge c0))) 1001,
+  at (ChallengeResult c0 1 Valid) 1002 ]
+
+abbrev to_policy : List Event
+to_policy = to_ready ++ [ at (finalize_with good_csr) 1003 ]
+
+abbrev to_signing : List Event
+to_signing = to_policy ++ [ at (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003 ]
+
+abbrev to_executed : List Event
+to_executed = to_signing ++ [
+  at (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003, at (OpIn (SignExecuted op0)) 1003 ]
+
+abbrev to_valid : List Event
+to_valid = to_executed ++ [ at (OpIn (SignCompleted op0 (Signed [ 42 ] e0))) 1003 ]
+
+abbrev outcome : Config → List Event → Input → ℕ → Outcome
+outcome cfg es i t = (step cfg (run cfg s0 es) i t).2
+
+abbrev effects : Config → List Event → Input → ℕ → List Effect
+effects cfg es i t = (step cfg (run cfg s0 es) i t).1
+
+abbrev status : Config → List Event → Option OrderStatus
+status cfg es = elim (get_elem? (run cfg s0 es).orders 0) [
+    None ↦ None
+  | Some x ↦ Some x.status ]
+
+abbrev order_error : Config → List Event → Option (Option Problem)
+order_error cfg es = elim (get_elem? (run cfg s0 es).orders 0) [
+    None ↦ None
+  | Some x ↦ Some x.error ]
+
+abbrev authz_status : Config → List Event → Option AuthzStatus
+authz_status cfg es = elim (get_elem? (run cfg s0 es).authzs 0) [
+    None ↦ None
+  | Some x ↦ Some x.status ]
+
+abbrev counters_after : Config → List Event → Counters
+counters_after cfg es = counters (run cfg s0 es) op0
+
+abbrev issued_after : Config → List Event → ℕ
+issued_after cfg es = length (run cfg s0 es).issued
+
+-- ---- Bootstrap
+
+pub bootstrap_distinct : bootstrap approve_cfg [ 1 ] [ 2 ] [ 3 ] ≡ Some s0
+bootstrap_distinct = refl
+
+pub bootstrap_refuses_shared_key : bootstrap approve_cfg [ 1 ] [ 2 ] [ 1 ] ≡ None
+bootstrap_refuses_shared_key = refl
+
+-- ---- success
+
+pub success_ready : status approve_cfg to_ready ≡ Some OrderReady
+success_ready = refl
+
+pub success_finalize_defers : outcome approve_cfg to_ready (finalize_with good_csr) 1003 ≡ NoReply
+success_finalize_defers = refl
+
+pub success_finalize_evaluates : effects approve_cfg to_ready (finalize_with good_csr) 1003 ≡ [ EvaluatePolicy op0 ]
+success_finalize_evaluates = refl
+
+pub success_policy_defers :
+  outcome approve_cfg to_policy (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003 ≡ NoReply
+success_policy_defers = refl
+
+pub success_signed_reply :
+  outcome approve_cfg to_executed (OpIn (SignCompleted op0 (Signed [ 42 ] e0))) 1003
+  ≡ Reply (Ok200 (OrderR o0))
+success_signed_reply = refl
+
+pub success_valid : status approve_cfg to_valid ≡ Some OrderValid
+success_valid = refl
+
+pub success_counters : counters_after approve_cfg to_valid ≡ counts 1 1 1 1 1 1
+success_counters = refl
+
+-- bootstrap's three serials and the one ACME serial
+pub success_issued : issued_after approve_cfg to_valid ≡ 4
+success_issued = refl
+
+-- ---- deny (DenyAll)
+
+pub deny_approve_stale :
+  outcome deny_cfg to_policy (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003 ≡ Stale Mismatch
+deny_approve_stale = refl
+
+pub deny_reply : outcome deny_cfg to_policy (OpIn (PolicyResult op0 Deny)) 1003 ≡ Reply (Fail 403 unauthorized)
+deny_reply = refl
+
+abbrev denied : List Event
+denied = to_policy ++ [ at (OpIn (PolicyResult op0 Deny)) 1003 ]
+
+pub deny_invalid : status deny_cfg denied ≡ Some OrderInvalid
+deny_invalid = refl
+
+pub deny_error : order_error deny_cfg denied ≡ Some (Some unauthorized)
+deny_error = refl
+
+pub deny_counters : counters_after deny_cfg denied ≡ counts 0 0 0 0 0 0
+deny_counters = refl
+
+pub deny_then_approve_stale :
+  outcome deny_cfg denied (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1004 ≡ Stale WrongStage
+deny_then_approve_stale = refl
+
+pub deny_no_serial : issued_after deny_cfg denied ≡ 3
+deny_no_serial = refl
+
+-- ---- lost_reply: the order and its certificate recovered by POST-as-GET, no second finalize
+
+pub lost_reply_order : outcome approve_cfg to_valid (req (by a0 (GetOrder o0))) 1004 ≡ Reply (Ok200 (OrderR o0))
+lost_reply_order = refl
+
+pub lost_reply_cert : outcome approve_cfg to_valid (req (by a0 (GetCert k0))) 1005 ≡ Reply (Ok200 (CertR k0))
+lost_reply_cert = refl
+
+abbrev recovered : List Event
+recovered = to_valid ++ [ at (req (by a0 (GetOrder o0))) 1004, at (req (by a0 (GetCert k0))) 1005 ]
+
+pub lost_reply_same_store : (run approve_cfg s0 recovered).store ≡ (run approve_cfg s0 to_valid).store
+lost_reply_same_store = refl
+
+pub lost_reply_same_orders : (run approve_cfg s0 recovered).orders ≡ (run approve_cfg s0 to_valid).orders
+lost_reply_same_orders = refl
+
+pub lost_reply_counters : counters_after approve_cfg recovered ≡ counts 1 1 1 1 1 1
+lost_reply_counters = refl
+
+-- ---- overlapping_finalize
+
+pub overlap_processing :
+  outcome approve_cfg to_policy (finalize_with good_csr) 1003 ≡ Reply (Fail 403 orderNotReady)
+overlap_processing = refl
+
+pub overlap_processing_state :
+  (step approve_cfg (run approve_cfg s0 to_policy) (finalize_with good_csr) 1003).0 ≡ run approve_cfg s0 to_policy
+overlap_processing_state = refl
+
+pub overlap_valid : outcome approve_cfg to_valid (finalize_with good_csr) 1004 ≡ Reply (Fail 403 orderNotReady)
+overlap_valid = refl
+
+pub overlap_valid_counters :
+  counters (step approve_cfg (run approve_cfg s0 to_valid) (finalize_with good_csr) 1004).0 op0 ≡ counts 1 1 1 1 1 1
+overlap_valid_counters = refl
+
+-- ---- uncertain (after_signing)
+
+abbrev uncertain : List Event
+uncertain = to_executed ++ [ at (OpIn (SignCompleted op0 SignUncertain)) 1003 ]
+
+pub uncertain_reply :
+  outcome approve_cfg to_executed (OpIn (SignCompleted op0 SignUncertain)) 1003 ≡ Reply (Fail 500 serverInternal)
+uncertain_reply = refl
+
+pub uncertain_processing : status approve_cfg uncertain ≡ Some OrderProcessing
+uncertain_processing = refl
+
+pub uncertain_counters : counters_after approve_cfg uncertain ≡ counts 1 1 1 0 0 1
+uncertain_counters = refl
+
+-- an hour later the order is still processing: it never expires
+pub uncertain_no_expiry :
+  status approve_cfg (uncertain ++ [ at (req (by a0 (GetOrder o0))) 9000 ]) ≡ Some OrderProcessing
+uncertain_no_expiry = refl
+
+pub uncertain_not_signed_stale : outcome approve_cfg uncertain (OpIn (Reconcile op0 NotSigned)) 1004 ≡ Stale Mismatch
+uncertain_not_signed_stale = refl
+
+pub uncertain_found :
+  outcome approve_cfg uncertain (OpIn (Reconcile op0 (FoundSignature [ 42 ] e0))) 1004 ≡ Applied
+uncertain_found = refl
+
+abbrev reconciled : List Event
+reconciled = uncertain ++ [ at (OpIn (Reconcile op0 (FoundSignature [ 42 ] e0))) 1004 ]
+
+pub uncertain_found_valid : status approve_cfg reconciled ≡ Some OrderValid
+uncertain_found_valid = refl
+
+pub uncertain_found_counters : counters_after approve_cfg reconciled ≡ counts 1 1 1 1 1 1
+uncertain_found_counters = refl
+
+pub uncertain_found_twice :
+  outcome approve_cfg reconciled (OpIn (Reconcile op0 (FoundSignature [ 42 ] e0))) 1005 ≡ Stale WrongStage
+uncertain_found_twice = refl
+
+-- a wrong signature does not reconcile
+pub uncertain_wrong_sig :
+  outcome approve_cfg uncertain (OpIn (Reconcile op0 (FoundSignature [ 43 ] e0))) 1004 ≡ Stale Mismatch
+uncertain_wrong_sig = refl
+
+-- ---- expiry
+
+abbrev ordered : List Event
+ordered = [
+  at (req (record { principal = NewAccountKey [ 5 ]; operation = NewOrder [] })) 1000,
+  at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
+  at (req (by a0 (NewOrder [ example_test ]))) 1000 ]
+
+pub expiry_before : status approve_cfg (ordered ++ [ at (req (by a0 (GetOrder o0))) 4599 ]) ≡ Some OrderPending
+expiry_before = refl
+
+pub expiry_after : status approve_cfg (ordered ++ [ at (req (by a0 (GetOrder o0))) 4600 ]) ≡ Some OrderInvalid
+expiry_after = refl
+
+pub expiry_authz : authz_status approve_cfg (ordered ++ [ at (req (by a0 (GetOrder o0))) 4600 ]) ≡ Some AuthzInvalid
+expiry_authz = refl
+
+-- a ready order not finalized within 3600 s
+pub expiry_ready : status approve_cfg (to_ready ++ [ at (req (by a0 (GetOrder o0))) 4600 ]) ≡ Some OrderInvalid
+expiry_ready = refl
+
+pub expiry_finalize : outcome approve_cfg to_ready (finalize_with good_csr) 4600 ≡ Reply (Fail 403 orderNotReady)
+expiry_finalize = refl
+
+pub expiry_finalize_counters :
+  counters (step approve_cfg (run approve_cfg s0 to_ready) (finalize_with good_csr) 4600).0 op0 ≡ counts 0 0 0 0 0 0
+expiry_finalize_counters = refl
+
+-- ---- injection points (ACME.md)
+
+-- before_reservation: no serial
+abbrev lost : List Event
+lost = to_policy ++ [ at (OpIn (PolicyLost op0)) 1003 ]
+
+pub before_reservation_reply : outcome approve_cfg to_policy (OpIn (PolicyLost op0)) 1003 ≡ Reply (Fail 500 serverInternal)
+before_reservation_reply = refl
+
+pub before_reservation_counters : counters_after approve_cfg lost ≡ counts 0 0 0 0 0 0
+before_reservation_counters = refl
+
+pub before_reservation_no_serial : issued_after approve_cfg lost ≡ 3
+before_reservation_no_serial = refl
+
+pub before_reservation_invalid : status approve_cfg lost ≡ Some OrderInvalid
+before_reservation_invalid = refl
+
+-- after_reservation: the token dropped, the serial burned
+abbrev dropped : List Event
+dropped = to_signing ++ [ at (SignerIn (SignerDrop op0)) 1003 ]
+
+pub after_reservation_reply : outcome approve_cfg dropped (OpIn (SignNotExecuted op0)) 1003 ≡ Reply (Fail 500 serverInternal)
+after_reservation_reply = refl
+
+abbrev not_executed : List Event
+not_executed = dropped ++ [ at (OpIn (SignNotExecuted op0)) 1003 ]
+
+pub after_reservation_counters : counters_after approve_cfg not_executed ≡ counts 1 0 0 0 0 0
+after_reservation_counters = refl
+
+pub after_reservation_serial_burned : issued_after approve_cfg not_executed ≡ 4
+after_reservation_serial_burned = refl
+
+pub after_reservation_invalid : status approve_cfg not_executed ≡ Some OrderInvalid
+after_reservation_invalid = refl
+
+-- a SignExecuted after a drop is stale
+pub after_reservation_executed_stale : outcome approve_cfg dropped (OpIn (SignExecuted op0)) 1003 ≡ Stale Mismatch
+after_reservation_executed_stale = refl
+
+-- after_signing: the `uncertain` trace, 1/1/1/0/0 (uncertain_counters)
+-- response_delivery: the `success` trace then a lost reply, 1/1/1/1/1 (lost_reply_counters)
+
+-- challenge_validation
+abbrev challenge_failed : List Event
+challenge_failed = [
+  at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
+  at (req (by a0 (NewOrder [ example_test ]))) 1000,
+  at (req (by a0 (RespondChallenge c0))) 1001,
+  at (ChallengeResult c0 1 Invalid) 1002 ]
+
+pub challenge_validation_order : status approve_cfg challenge_failed ≡ Some OrderInvalid
+challenge_validation_order = refl
+
+pub challenge_validation_authz : authz_status approve_cfg challenge_failed ≡ Some AuthzInvalid
+challenge_validation_authz = refl
+
+pub challenge_effect : effects approve_cfg [
+  at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
+  at (req (by a0 (NewOrder [ example_test ]))) 1000 ] (req (by a0 (RespondChallenge c0))) 1001
+  ≡ [ ValidateChallenge c0 1 ]
+challenge_effect = refl
+
+pub challenge_stale_attempt : outcome approve_cfg to_ready (ChallengeResult c0 1 Invalid) 1003 ≡ Stale WrongStage
+challenge_stale_attempt = refl
+
+-- ---- refusals
+
+pub refuse_reserved : outcome approve_cfg [ at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000 ]
+  (req (by a0 (NewOrder [ cat_test ]))) 1000 ≡ Reply (Fail 400 rejectedIdentifier)
+refuse_reserved = refl
+
+pub refuse_two_names : outcome approve_cfg [ at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000 ]
+  (req (by a0 (NewOrder [ example_test, example_test ]))) 1000 ≡ Reply (Fail 400 malformed)
+refuse_two_names = refl
+
+pub refuse_unknown_account : outcome approve_cfg [] (req (by a0 (NewOrder [ example_test ]))) 1000
+  ≡ Reply (Fail 400 accountDoesNotExist)
+refuse_unknown_account = refl
+
+pub refuse_issuer_key_account : outcome approve_cfg [] (req (record { principal = NewAccountKey [ 2 ]; operation = NewAccount })) 1000
+  ≡ Reply (Fail 400 badPublicKey)
+refuse_issuer_key_account = refl
+
+-- the CSR key [9] is accepted at finalize, so it may not become an account key
+pub refuse_csr_key_account : outcome approve_cfg to_valid (req (record { principal = NewAccountKey [ 9 ]; operation = NewAccount })) 1004
+  ≡ Reply (Fail 400 badPublicKey)
+refuse_csr_key_account = refl
+
+pub existing_account : outcome approve_cfg to_ready (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1003
+  ≡ Reply (Ok200 (AccountR a0))
+existing_account = refl
+
+-- a second account, 1, which owns nothing
+abbrev with_other : List Event
+with_other = to_valid ++ [ at (req (record { principal = NewAccountKey [ 6 ]; operation = NewAccount })) 1004 ]
+
+pub refuse_other_order : outcome approve_cfg with_other (req (by a1 (GetOrder o0))) 1005 ≡ Reply (Fail 403 unauthorized)
+refuse_other_order = refl
+
+pub refuse_other_authz : outcome approve_cfg with_other (req (by a1 (GetAuthz (record { ix = 0 })))) 1005 ≡ Reply (Fail 403 unauthorized)
+refuse_other_authz = refl
+
+pub refuse_other_challenge : outcome approve_cfg with_other (req (by a1 (GetChallenge c0))) 1005 ≡ Reply (Fail 403 unauthorized)
+refuse_other_challenge = refl
+
+pub refuse_other_respond : outcome approve_cfg with_other (req (by a1 (RespondChallenge c0))) 1005 ≡ Reply (Fail 403 unauthorized)
+refuse_other_respond = refl
+
+pub refuse_other_cert : outcome approve_cfg with_other (req (by a1 (GetCert k0))) 1005 ≡ Reply (Fail 403 unauthorized)
+refuse_other_cert = refl
+
+pub refuse_other_account : outcome approve_cfg with_other (req (by a1 (GetAccount a0))) 1005 ≡ Reply (Fail 403 unauthorized)
+refuse_other_account = refl
+
+-- ownership before status: a finalize of a valid order by a non-owner is `unauthorized`
+pub refuse_other_finalize : outcome approve_cfg with_other (Request (by a1 (Finalize o0 [ 7 ])) (Some (Ok good_csr))) 1005
+  ≡ Reply (Fail 403 unauthorized)
+refuse_other_finalize = refl
+
+pub refuse_unknown_order : outcome approve_cfg with_other (req (by a1 (GetOrder (record { ix = 7 })))) 1005 ≡ Reply (Fail 404 malformed)
+refuse_unknown_order = refl
+
+pub refuse_der_mismatch :
+  outcome approve_cfg to_ready (finalize_with (record { der = [ 8 ]; public = [ 9 ]; names = [ example_test ] })) 1003
+  ≡ Reply (Fail 400 (badCSR DerMismatch))
+refuse_der_mismatch = refl
+
+pub refuse_names_mismatch :
+  outcome approve_cfg to_ready (finalize_with (record { der = [ 7 ]; public = [ 9 ]; names = [ cat_test ] })) 1003
+  ≡ Reply (Fail 400 (badCSR (Kind CsrNameMismatch)))
+refuse_names_mismatch = refl
+
+pub refuse_account_key_csr :
+  outcome approve_cfg to_ready (finalize_with (record { der = [ 7 ]; public = [ 5 ]; names = [ example_test ] })) 1003
+  ≡ Reply (Fail 400 (badCSR (Kind CsrKeyProhibited)))
+refuse_account_key_csr = refl
+
+pub refuse_leaf_key_csr :
+  outcome approve_cfg to_ready (finalize_with (record { der = [ 7 ]; public = [ 3 ]; names = [ example_test ] })) 1003
+  ≡ Reply (Fail 400 (badCSR (Kind CsrKeyProhibited)))
+refuse_leaf_key_csr = refl
+
+pub refuse_bad_csr :
+  outcome approve_cfg to_ready (Request (by a0 (Finalize o0 [ 7 ])) (Some (Err CsrBadSignature))) 1003
+  ≡ Reply (Fail 400 (badCSR (Kind CsrBadSignature)))
+refuse_bad_csr = refl
+
+-- a badCSR leaves the order ready
+pub bad_csr_stays_ready :
+  status approve_cfg (to_ready ++ [ at (finalize_with (record { der = [ 8 ]; public = [ 9 ]; names = [ example_test ] })) 1003 ])
+  ≡ Some OrderReady
+bad_csr_stays_ready = refl
+
+pub refuse_no_csr : outcome approve_cfg to_ready (req (by a0 (Finalize o0 [ 7 ]))) 1003 ≡ Reply (Fail 500 serverInternal)
+refuse_no_csr = refl
+
+pub stale_unknown_op : outcome approve_cfg to_policy (OpIn (PolicyResult (record { ix = 3 }) (Approve ApprovedLeafProfile))) 1003
+  ≡ Stale NoSuchId
+stale_unknown_op = refl
+
+pub stale_sign_before_policy : outcome approve_cfg to_policy (OpIn (SignExecuted op0)) 1003 ≡ Stale WrongStage
+stale_sign_before_policy = refl
+
+-- a completion naming another operation's record: op 1 does not exist; and a record index
+-- past the log
+pub stale_other_op : outcome approve_cfg to_executed (OpIn (SignCompleted (record { ix = 1 }) (Signed [ 42 ] e0))) 1003
+  ≡ Stale NoSuchId
+stale_other_op = refl
+
+pub stale_other_entry : outcome approve_cfg to_executed (OpIn (SignCompleted op0 (Signed [ 42 ] (record { ix = 1 })))) 1003
+  ≡ Stale Mismatch
+stale_other_entry = refl
+
+pub stale_second_signer_run : outcome approve_cfg to_executed (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003
+  ≡ Stale NoToken
+stale_second_signer_run = refl
