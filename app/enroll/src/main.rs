@@ -452,7 +452,7 @@ fn origin_and_health(ids: &mut LogIds, dir: &str, root: &[u8], leaf: Vec<u8>, in
     }
     let done_file = path(dir, "external.done");
     let start = || std::fs::exists(done_file.as_str()).unwrap_or(false);
-    let body = b"ok\n".to_vec();
+    let body = b"rattle-cat ok\n".to_vec();
     let mut served: Vec<(u32, u16)> = Vec::new();
     let mut answer = |req: &Request, date: &[u8]| -> Option<Response> {
         let status: u16 = if req.target.as_slice() == b"/health" { 200 } else { 404 };
@@ -517,7 +517,7 @@ fn origin_and_health(ids: &mut LogIds, dir: &str, root: &[u8], leaf: Vec<u8>, in
         }
         if let Some(r) = f.response.as_ref() {
             seen.origin_http = true;
-            healthy = r.status == 200 && r.body.as_slice() == b"ok\n";
+            healthy = r.status == 200 && r.body.as_slice() == b"rattle-cat ok\n";
             ev.health = Some(format!(
                 "{{\"conn_id\":\"c{}\",\"status\":{},\"body_sha256\":\"{}\",\"accepted\":{}}}",
                 f.link.id % 100000,
