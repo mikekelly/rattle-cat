@@ -2074,6 +2074,28 @@ class ConnectionRecords(unittest.TestCase):
                         c.update(ending=ending, close_notify_received=False)
                 self.assertIn("exchange_connection_not_closed_in_order", self.codes("lost_reply", ev))
 
+    def test_each_injected_loss_matches_exactly_one_injection(self):
+        # Orchestrator (CR-9 #11): an injected_loss ending matches exactly one recorded
+        # response_delivery injection naming its response, and no injection matches two losses.
+        ev = load("lost_reply")
+        self.assertEqual(self.codes("lost_reply", ev), [])                      # the single match passes
+        ev = load("lost_reply")
+        ev["acme"]["injections"] = [{"point": "after_signing", "operation": "finalize"}]
+        self.assertIn("injected_loss_not_matched_to_one_injection", self.codes("lost_reply", ev))   # no match
+        ev = load("lost_reply")
+        ev["acme"]["injections"].append(dict(ev["acme"]["injections"][0]))
+        self.assertIn("injected_loss_not_matched_to_one_injection", self.codes("lost_reply", ev))   # two entries
+        ev = load("lost_reply")                                                  # one injection, two losses
+        ps = pairs(ev)
+        d, r = copy_pair(ps[7])
+        ps.insert(8, [d, r])
+        put(ev, ps)
+        for c in ev["closures"]:
+            if c["conn_id"] == d["conn_id"] and c["observer"] == "server":
+                c["ending"] = "injected_loss"
+        found = self.codes("lost_reply", ev)
+        self.assertIn("injection_matches_more_than_one_loss", found)
+
     def test_tuples(self):
         ev = load("success")
         ev["closures"][0]["tuple"] = dict(ev["closures"][0]["tuple"], server_port=41001)

@@ -226,7 +226,7 @@ def _external_connections(ev, f):
 def _connections(ev, f):
     source = "fixture" if ev["run"]["provider"] == "fixture" else "handshake"
     external = _external_connections(ev, f)
-    dropped = {r["conn_id"] for r in ev["http_responses"]
+    dropped = {r["conn_id"]: r["operation"] for r in ev["http_responses"]
                if r["disposition"] == "dropped" and r.get("injection") == "response_delivery"}
     hs, terminal, roles, observers, tuples = {}, {}, {}, {}, {}
     for kind in ("handshakes", "failures", "closures"):
@@ -312,6 +312,16 @@ def _connections(ev, f):
                 f.require(not t["close_notify_received"] or (other is not None and other["kind"] == "closures"
                                                              and other["close_notify_sent"]),
                           "close_notify_received_but_not_sent", cid)
+    # Each injected loss matches exactly one recorded response_delivery injection naming its
+    # response's operation, and no injection accounts for two losses (orchestrator, CR-9 #11).
+    losses = [(cid, dropped.get(cid)) for (cid, obs), t in terminal.items()
+              if t["kind"] == "closures" and t["ending"] == "injected_loss"]
+    entries = [i for i in ev["acme"]["injections"] if i["point"] == "response_delivery"]
+    for cid, op in losses:
+        f.require(sum(1 for i in entries if i["operation"] == op) == 1, "injected_loss_not_matched_to_one_injection", cid)
+    for i in entries:
+        f.require(sum(1 for _, op in losses if op == i["operation"]) <= 1, "injection_matches_more_than_one_loss",
+                  i["operation"])
     clients = {cid: c for (cid, obs), c in hs.items() if obs == "client"}
     return clients, hs, terminal
 

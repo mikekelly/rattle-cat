@@ -118,7 +118,9 @@ evidence can satisfy an acceptance case.
    `broken_adapter` (D-T9 (b)), and `truncated` (the peer ended without close_notify; none
    received). Every normal exchange closes `orderly` on both sides; the only exception is a
    response dropped under `response_delivery` (the lost finalize), whose server closure is
-   `injected_loss` and whose client closure is `orderly`. A `truncated`, `timeout` or
+   `injected_loss` and whose client closure is `orderly`. Each `injected_loss` ending matches exactly one recorded
+   `response_delivery` entry of `acme.injections` naming its response's operation, and no entry
+   accounts for two losses (orchestrator's condition, CR-9). A `truncated`, `timeout` or
    `broken_adapter` closure anywhere fails the run. `http_responses[].body_sha256` (optional) is the
    SHA-256 of the body the server produced; the origin's `/health` response must carry the
    health body's. The dropped finalize's own `injection` must be `response_delivery`. The cases compare the
