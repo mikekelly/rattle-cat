@@ -383,3 +383,9 @@ is_rec p = elim p [
 -- After a lost finalize reply, the client is in a phase of the recovery sequence.
 abbrev pub LostRec : Bool → Phase → Type 0
 LostRec l p = l ≡ true → is_rec p ≡ true
+
+-- The nonce a reply leaves the client (WIRE.md "Requests"): its `Replay-Nonce` if non-empty,
+-- otherwise none, so the next POST first fetches one; never an older nonce.
+abbrev pub latest : Option (List ℕ) → List ℕ
+latest None = []
+latest (Some n) = cond (eqb (length n) 0) [] n

@@ -809,6 +809,8 @@ impl Client {
             → (a : List ℕ) × (f : List ℕ) × (r.object ≡ specs.OOrder types.Valid a f (Some self.new.cert))
         }
         ensures certkept { result ≡ true → self.old.phase ≡ types.Downloading → self.new.cert ≡ self.old.cert }
+        // #15: a reply acted on leaves exactly its own `Replay-Nonce` (or none), never an older one.
+        ensures replay { result ≡ true → self.new.nonce ≡ specs.latest r.nonce }
         // (5) Denial: `403 unauthorized` on finalize stops the client, and so does an `invalid`
         // order.
         ensures denied {
