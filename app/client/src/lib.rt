@@ -817,7 +817,7 @@ impl Client {
         requires { (self.old.inflight ≡ false) × (specs.is_rest self.old.phase ≡ false) }
         ensures kept {
             (self.new.inflight ≡ false) × (self.new.fin ≡ self.old.fin) × (self.new.lost ≡ self.old.lost)
-            × (self.new.downloaded ≡ self.old.downloaded)
+            × (self.new.downloaded ≡ self.old.downloaded) × (self.new.dir_nonce ≡ self.old.dir_nonce)
         }
         ensures moved { specs.moves self.old.phase self.new.phase ≡ true }
         ensures order { (self.new.order ≡ self.old.order) ⊎ (self.old.phase ≡ types.Ordering) }
