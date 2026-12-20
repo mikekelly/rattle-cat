@@ -1,0 +1,310 @@
+-- The counting part of the inductive invariant (H1, H8): per operation, the signer's counts
+-- against the operation's own counters, and nothing in the signer's state for an operation that
+-- does not exist yet.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.Bool use eqb-eq-true_iff
+from native.List use get_elem?, set, lengths, elements, get_elem?-eq-none
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_front, at_end, at_bound, at_set, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_twin.specs.State use
+    ChallengeId, Config, Csr, CsrError, Decision, Invoked, NotInvoked, Op, OpId, PolicyPending, State, Token, stage_is
+from Rattle.cat_acme_twin.specs.Op use
+    Completion, Finding, OpInput, PolicyResult, PolicyLost, SignExecuted, SignNotExecuted, SignCompleted, Reconcile, op_step,
+    SignerDrop, SignerInput, SignerResult, SignerRun, actions, run_record, signer_step, successes,
+    token_for, without
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, bootstrap,
+    bootstrap_state, challenge_result, dispatch, expire, request, run, step
+from Rattle.cat_acme_laws.specs.Counts use
+    actions-append, drops, drops-append, entry-successes, invoked-actions, not_invoked-drops,
+    successes-append, token_for-toks, toks, toks-without, toks-append
+
+abbrev pub oid : ℕ → OpId
+oid i = record { ix = i }
+
+abbrev pub OpOk : State → ℕ → Op → Type 0
+OpOk s i p =
+  (actions (oid i) s.history + drops (oid i) s.history + toks (oid i) s.tokens ≤ p.emitted)
+  × (p.emitted ≤ 1)
+  × (successes (oid i) s.records ≤ actions (oid i) s.history)
+  × (p.acks ≤ actions (oid i) s.history)
+  × (p.commits ≤ p.signatures)
+  × (p.signatures ≤ successes (oid i) s.records)
+  × (p.signatures ≤ 1)
+  × (stage_is p.stage PolicyPending ≡ true → p.emitted ≡ 0)
+
+abbrev pub Fresh : State → ℕ → Type 0
+Fresh s j =
+  (actions (oid j) s.history ≡ 0) × (drops (oid j) s.history ≡ 0)
+  × (successes (oid j) s.records ≡ 0) × (toks (oid j) s.tokens ≡ 0)
+
+abbrev pub Inv1 : State → Type 0
+Inv1 s =
+  ((i : ℕ) (p : Op) → get_elem? s.ops i ≡ Some p → OpOk s i p)
+  × ((j : ℕ) → length s.ops ≤ j → Fresh s j)
+
+-- ---- Lists of operations
+
+pub ops-last : (l : List Op) (x : Op) (i : ℕ) (p : Op) → length l ≤ i → get_elem? (l ++ [ x ]) i ≡ Some p
+  → (i ≡ length l) × (x ≡ p)
+ops-last [] x zero p h e = (refl, grind only e)
+ops-last [] x (suc i) p h e = absurd (grind only e)
+ops-last (y ∷ l) x zero p h e = absurd (omega only h)
+ops-last (y ∷ l) x (suc i) p h e =
+  let r : (i ≡ length l) × (x ≡ p) = ops-last l x i p (omega only h) e in (ap suc r.0, r.1)
+
+pub ops-none : (l : List Op) (i : ℕ) (p : Op) → length l ≤ i → get_elem? l i ≡ Some p → ⊥
+ops-none l i p h e = grind only (get_elem?-eq-none l h, e)
+
+-- ---- Requests
+
+pub req-history : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → (request cfg s q c now).0.history ≡ s.history
+req-history cfg s q c now = grind_qf
+
+pub req-tokens : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → (request cfg s q c now).0.tokens ≡ s.tokens
+req-tokens cfg s q c now = grind_qf
+
+pub req-records : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → (request cfg s q c now).0.records ≡ s.records
+req-records cfg s q c now = grind_qf
+
+pub req-old : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (i : ℕ) → i < length s.ops → get_elem? (request cfg s q c now).0.ops i ≡ get_elem? s.ops i
+req-old cfg s q c now i h = grind (at_front)
+
+pub req-len : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → length s.ops ≤ length (request cfg s q c now).0.ops
+req-len cfg s q c now = grind (lengths)
+
+pub req-new : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (i : ℕ) (p : Op) → length s.ops ≤ i → get_elem? (request cfg s q c now).0.ops i ≡ Some p
+  → (i ≡ length s.ops) × (p.emitted + p.acks + p.signatures + p.commits ≡ 0)
+req-new cfg s q c now i p h e = grind (ops-last, ops-none)
+
+pub inv1-request : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → Inv1 s → Inv1 (request cfg s q c now).0
+inv1-request cfg s q c now inv = (ok, fr)
+  where
+    ok : (i : ℕ) (p : Op) → get_elem? (request cfg s q c now).0.ops i ≡ Some p → OpOk (request cfg s q c now).0 i p
+    ok i p e =
+      let cases : (i < length s.ops) ⊎ (length s.ops ≤ i) = omega in
+      elim cases [
+          inl lt ↦
+            let old : OpOk s i p = inv.0 i p (sym (req-old cfg s q c now i lt) ∙ e) in
+            rw (req-history cfg s q c now, req-tokens cfg s q c now, req-records cfg s q c now) old
+        | inr ge ↦
+            let f : Fresh s i = inv.1 i ge in
+            let z : p.emitted + p.acks + p.signatures + p.commits ≡ 0 = (req-new cfg s q c now i p ge e).1 in
+            rw (req-history cfg s q c now, req-tokens cfg s q c now, req-records cfg s q c now)
+              (omega only (f.0, f.1, f.3, z), omega only z, omega only (f.2, f.0), omega only (f.0, z),
+               omega only z, omega only (z, f.2), omega only z, λ _. omega only z) ]
+    fr : (j : ℕ) → length (request cfg s q c now).0.ops ≤ j → Fresh (request cfg s q c now).0 j
+    fr j h = rw (req-history cfg s q c now, req-tokens cfg s q c now, req-records cfg s q c now)
+      (inv.1 j (omega only (h, req-len cfg s q c now)))
+
+-- ---- Transport along a step that keeps the four parts
+
+pub inv1-frame : (s s' : State) → s'.ops ≡ s.ops → s'.history ≡ s.history → s'.tokens ≡ s.tokens
+  → s'.records ≡ s.records → Inv1 s → Inv1 s'
+inv1-frame s s' a b c d inv = rw (a, b, c, d) inv
+
+-- ---- The signer
+
+pub inv1-run : (s : State) (o : OpId) (t : Token) (r : SignerResult) → token_for o s.tokens ≡ Some t → Inv1 s
+  → Inv1 (record s { tokens = without o s.tokens; history = s.history ++ [ Invoked o ];
+                     records = s.records ++ [ run_record o t r ] })
+inv1-run s o t r q inv = (ok, fr)
+  where
+    ok : (i : ℕ) (p : Op) → get_elem? s.ops i ≡ Some p
+      → OpOk (record s { tokens = without o s.tokens; history = s.history ++ [ Invoked o ];
+                         records = s.records ++ [ run_record o t r ] }) i p
+    ok i p e =
+      let old : OpOk s i p = inv.0 i p e in
+      grind (actions-append (oid i) s.history (Invoked o), drops-append (oid i) s.history (Invoked o),
+             successes-append (oid i) s.records (run_record o t r), toks-without o (oid i) s.tokens,
+             token_for-toks o s.tokens t q)
+    fr : (j : ℕ) → length s.ops ≤ j
+      → Fresh (record s { tokens = without o s.tokens; history = s.history ++ [ Invoked o ];
+                          records = s.records ++ [ run_record o t r ] }) j
+    fr j h =
+      let f : Fresh s j = inv.1 j h in
+      let one : 1 ≤ toks o s.tokens = token_for-toks o s.tokens t q in
+      let cases : (o.ix < length s.ops) ⊎ (length s.ops ≤ o.ix) = omega in
+      elim cases [
+          inl lt ↦
+            grind (actions-append (oid j) s.history (Invoked o), drops-append (oid j) s.history (Invoked o),
+                   successes-append (oid j) s.records (run_record o t r), toks-without o (oid j) s.tokens)
+        | inr ge ↦ absurd (grind only ((inv.1 o.ix ge).3, one)) ]
+
+pub inv1-drop : (s : State) (o : OpId) (t : Token) → token_for o s.tokens ≡ Some t → Inv1 s
+  → Inv1 (record s { tokens = without o s.tokens; history = s.history ++ [ NotInvoked o ] })
+inv1-drop s o t q inv = (ok, fr)
+  where
+    ok : (i : ℕ) (p : Op) → get_elem? s.ops i ≡ Some p
+      → OpOk (record s { tokens = without o s.tokens; history = s.history ++ [ NotInvoked o ] }) i p
+    ok i p e =
+      let old : OpOk s i p = inv.0 i p e in
+      grind (actions-append (oid i) s.history (NotInvoked o), drops-append (oid i) s.history (NotInvoked o),
+             toks-without o (oid i) s.tokens, token_for-toks o s.tokens t q)
+    fr : (j : ℕ) → length s.ops ≤ j
+      → Fresh (record s { tokens = without o s.tokens; history = s.history ++ [ NotInvoked o ] }) j
+    fr j h =
+      let f : Fresh s j = inv.1 j h in
+      let one : 1 ≤ toks o s.tokens = token_for-toks o s.tokens t q in
+      let cases : (o.ix < length s.ops) ⊎ (length s.ops ≤ o.ix) = omega in
+      elim cases [
+          inl lt ↦
+            grind (actions-append (oid j) s.history (NotInvoked o), drops-append (oid j) s.history (NotInvoked o),
+                   toks-without o (oid j) s.tokens)
+        | inr ge ↦ absurd (grind only ((inv.1 o.ix ge).3, one)) ]
+
+pub inv1-signer : (s : State) (i : SignerInput) → Inv1 s → Inv1 (signer_step s i).0
+inv1-signer s (SignerRun o r) inv = go (token_for o s.tokens) refl
+  where
+    go : (x : Option Token) → token_for o s.tokens ≡ x → Inv1 (signer_step s (SignerRun o r)).0
+    go None q = rw q inv
+    go (Some t) q = rw q (inv1-run s o t r q inv)
+inv1-signer s (SignerDrop o) inv = go (token_for o s.tokens) refl
+  where
+    go : (x : Option Token) → token_for o s.tokens ≡ x → Inv1 (signer_step s (SignerDrop o)).0
+    go None q = rw q inv
+    go (Some t) q = rw q (inv1-drop s o t q inv)
+
+-- ---- The operation sub-machine
+
+abbrev pub input_op : OpInput → OpId
+input_op (PolicyResult o d) = o
+input_op (PolicyLost o) = o
+input_op (SignExecuted o) = o
+input_op (SignNotExecuted o) = o
+input_op (SignCompleted o c) = o
+input_op (Reconcile o f) = o
+
+pub op-history : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) → (op_step cfg s i t).0.history ≡ s.history
+op-history cfg s i t = grind_qf
+
+pub op-records : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) → (op_step cfg s i t).0.records ≡ s.records
+op-records cfg s i t = grind_qf
+
+pub op-len : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) → length (op_step cfg s i t).0.ops ≡ length s.ops
+op-len cfg s i t = grind (lengths)
+
+pub op-other : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) (j : ℕ) → eqb (input_op i).ix j ≡ false
+  → get_elem? (op_step cfg s i t).0.ops j ≡ get_elem? s.ops j
+op-other cfg s i t j d = grind (at_set_other)
+
+pub op-toks-other : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) (j : ℕ) → eqb (input_op i).ix j ≡ false
+  → toks (oid j) (op_step cfg s i t).0.tokens ≡ toks (oid j) s.tokens
+op-toks-other cfg s i t j d = grind (toks-append)
+
+pub op-self-policy : (cfg : Config) (s : State) (o : OpId) (d : Decision) (t : ℕ) (p p' : Op)
+  → get_elem? s.ops o.ix ≡ Some p → OpOk s o.ix p
+  → get_elem? (op_step cfg s (PolicyResult o d) t).0.ops o.ix ≡ Some p'
+  → OpOk (op_step cfg s (PolicyResult o d) t).0 o.ix p'
+op-self-policy cfg s o d t p p' e old e' = grind (at_set_same, at_bound, toks-append, lengths)
+
+pub op-self-lost : (cfg : Config) (s : State) (o : OpId) (t : ℕ) (p p' : Op)
+  → get_elem? s.ops o.ix ≡ Some p → OpOk s o.ix p
+  → get_elem? (op_step cfg s (PolicyLost o) t).0.ops o.ix ≡ Some p'
+  → OpOk (op_step cfg s (PolicyLost o) t).0 o.ix p'
+op-self-lost cfg s o t p p' e old e' = grind (at_set_same, at_bound, toks-append, lengths, invoked-actions, not_invoked-drops, entry-successes)
+
+pub op-self-executed : (cfg : Config) (s : State) (o : OpId) (t : ℕ) (p p' : Op)
+  → get_elem? s.ops o.ix ≡ Some p → OpOk s o.ix p
+  → get_elem? (op_step cfg s (SignExecuted o) t).0.ops o.ix ≡ Some p'
+  → OpOk (op_step cfg s (SignExecuted o) t).0 o.ix p'
+op-self-executed cfg s o t p p' e old e' = grind (at_set_same, at_bound, toks-append, lengths, invoked-actions, not_invoked-drops, entry-successes)
+
+pub op-self-not-executed : (cfg : Config) (s : State) (o : OpId) (t : ℕ) (p p' : Op)
+  → get_elem? s.ops o.ix ≡ Some p → OpOk s o.ix p
+  → get_elem? (op_step cfg s (SignNotExecuted o) t).0.ops o.ix ≡ Some p'
+  → OpOk (op_step cfg s (SignNotExecuted o) t).0 o.ix p'
+op-self-not-executed cfg s o t p p' e old e' = grind (at_set_same, at_bound, toks-append, lengths, invoked-actions, not_invoked-drops, entry-successes)
+
+pub op-self-completed : (cfg : Config) (s : State) (o : OpId) (c : Completion) (t : ℕ) (p p' : Op)
+  → get_elem? s.ops o.ix ≡ Some p → OpOk s o.ix p
+  → get_elem? (op_step cfg s (SignCompleted o c) t).0.ops o.ix ≡ Some p'
+  → OpOk (op_step cfg s (SignCompleted o c) t).0 o.ix p'
+op-self-completed cfg s o c t p p' e old e' = grind (at_set_same, at_bound, toks-append, lengths, invoked-actions, not_invoked-drops, entry-successes)
+
+pub op-self-reconcile : (cfg : Config) (s : State) (o : OpId) (f : Finding) (t : ℕ) (p p' : Op)
+  → get_elem? s.ops o.ix ≡ Some p → OpOk s o.ix p
+  → get_elem? (op_step cfg s (Reconcile o f) t).0.ops o.ix ≡ Some p'
+  → OpOk (op_step cfg s (Reconcile o f) t).0 o.ix p'
+op-self-reconcile cfg s o f t p p' e old e' = grind (at_set_same, at_bound, toks-append, lengths, invoked-actions, not_invoked-drops, entry-successes)
+
+pub op-self : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) (p p' : Op)
+  → get_elem? s.ops (input_op i).ix ≡ Some p → OpOk s (input_op i).ix p
+  → get_elem? (op_step cfg s i t).0.ops (input_op i).ix ≡ Some p'
+  → OpOk (op_step cfg s i t).0 (input_op i).ix p'
+op-self cfg s (PolicyResult o d) t = op-self-policy cfg s o d t
+op-self cfg s (PolicyLost o) t = op-self-lost cfg s o t
+op-self cfg s (SignExecuted o) t = op-self-executed cfg s o t
+op-self cfg s (SignNotExecuted o) t = op-self-not-executed cfg s o t
+op-self cfg s (SignCompleted o c) t = op-self-completed cfg s o c t
+op-self cfg s (Reconcile o f) t = op-self-reconcile cfg s o f t
+
+pub op-toks-fresh : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) (j : ℕ) → length s.ops ≤ j
+  → toks (oid j) (op_step cfg s i t).0.tokens ≡ toks (oid j) s.tokens
+op-toks-fresh cfg s i t j h = grind (toks-append, at_bound)
+
+pub inv1-op : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) → Inv1 s → Inv1 (op_step cfg s i t).0
+inv1-op cfg s i t inv = (ok, fr)
+  where
+    ok : (j : ℕ) (p' : Op) → get_elem? (op_step cfg s i t).0.ops j ≡ Some p' → OpOk (op_step cfg s i t).0 j p'
+    ok j p' e' = go (eqb (input_op i).ix j) refl
+      where
+        go : (b : Bool) → eqb (input_op i).ix j ≡ b → OpOk (op_step cfg s i t).0 j p'
+        go true q =
+          let jq : (input_op i).ix ≡ j = (eqb-eq-true_iff (input_op i).ix j).0 q in
+          subst (λ k. get_elem? (op_step cfg s i t).0.ops k ≡ Some p' → OpOk (op_step cfg s i t).0 k p') jq
+            (λ e2.
+              let below : (input_op i).ix < length s.ops =
+                    omega only (at_bound (op_step cfg s i t).0.ops (input_op i).ix e2, op-len cfg s i t) in
+              let found : (x : Op) × (get_elem? s.ops (input_op i).ix ≡ Some x) = has_some s.ops (input_op i).ix below in
+              op-self cfg s i t found.0 p' found.1 (inv.0 (input_op i).ix found.0 found.1) e2)
+            e'
+        go false q =
+          let e : get_elem? s.ops j ≡ Some p' = sym (op-other cfg s i t j q) ∙ e' in
+          let old : OpOk s j p' = inv.0 j p' e in
+          rw (op-history cfg s i t, op-records cfg s i t, op-toks-other cfg s i t j q) old
+    fr : (j : ℕ) → length (op_step cfg s i t).0.ops ≤ j → Fresh (op_step cfg s i t).0 j
+    fr j h =
+      let h2 : length s.ops ≤ j = omega only (h, op-len cfg s i t) in
+      rw (op-history cfg s i t, op-records cfg s i t, op-toks-fresh cfg s i t j h2) (inv.1 j h2)
+
+-- ---- The whole step, the fold, the bootstrap state
+
+pub chal-frame : (s : State) (c : ChallengeId) (n : ℕ) (v : Validity) (now : ℕ)
+  → ((challenge_result s c n v now).0.ops ≡ s.ops) × ((challenge_result s c n v now).0.history ≡ s.history)
+    × ((challenge_result s c n v now).0.tokens ≡ s.tokens) × ((challenge_result s c n v now).0.records ≡ s.records)
+chal-frame s c n v now = (grind_qf, grind_qf, grind_qf, grind_qf)
+
+pub inv1-dispatch : (cfg : Config) (s : State) (i : Input) (now : ℕ) → Inv1 s → Inv1 (dispatch cfg s i now).0
+inv1-dispatch cfg s (Request q c) now inv = inv1-request cfg s q c now inv
+inv1-dispatch cfg s (ChallengeResult c n v) now inv =
+  let f = chal-frame s c n v now in
+  inv1-frame s (challenge_result s c n v now).0 f.0 f.1 f.2 f.3 inv
+inv1-dispatch cfg s (OpIn i) now inv = inv1-op cfg s i now inv
+inv1-dispatch cfg s (SignerIn i) now inv = inv1-signer s i inv
+
+pub inv1-step : (cfg : Config) (s : State) (i : Input) (now : ℕ) → Inv1 s → Inv1 (step cfg s i now).0
+inv1-step cfg s i now inv = inv1-dispatch cfg (expire now s) i now (inv1-frame s (expire now s) refl refl refl refl inv)
+
+pub inv1-all : (cfg : Config) (s : State) (es : List Event) → Inv1 s → Inv1 (run cfg s es)
+inv1-all cfg s [] inv = inv
+inv1-all cfg s (e ∷ es) inv = inv1-all cfg (step cfg s e.input e.now).0 es (inv1-step cfg s e.input e.now inv)
+
+pub bootstrap-is : (cfg : Config) (root inter leaf : List ℕ) (s0 : State)
+  → bootstrap cfg root inter leaf ≡ Some s0 → s0 ≡ bootstrap_state root inter leaf
+bootstrap-is cfg root inter leaf s0 e = grind_qf only (e)
+
+pub inv1-bootstrap : (root inter leaf : List ℕ) → Inv1 (bootstrap_state root inter leaf)
+inv1-bootstrap root inter leaf = (λ i p e. absurd (grind only e), λ j h. (refl, refl, refl, refl))

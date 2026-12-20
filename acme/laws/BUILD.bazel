@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The laws of A's twin (rattle-cat docs/PLAN.md §A.5): H1–H12 and the retry equivalence, as
+# theorems about `run` from the bootstrap state, through one inductive invariant. A separate
+# crate, so that proofs never edit a file that the model's build reads. No code: a build checks
+# every theorem.
+rattle_library(
+    name = "cat_acme_laws",
+    deps = [
+        "//acme/twin:cat_acme_twin",
+        "@rattle//library/std",
+    ],
+)

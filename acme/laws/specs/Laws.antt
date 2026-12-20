@@ -1,0 +1,32 @@
+-- The history invariants (rattle-cat docs/PLAN.md §A.5), each over every finite input sequence
+-- from the bootstrap state: `run cfg s0 es` for any configuration, any keys and any list `es` of
+-- (input, now) events, with the signer's inputs among them.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.List use get_elem?
+from Rattle.cat_acme_twin.specs.State use Config, Op, State
+from Rattle.cat_acme_twin.specs.Op use actions, successes
+from Rattle.cat_acme_twin.specs.Acme use Event, bootstrap, run
+from Rattle.cat_acme_laws.specs.Inv1 use Inv1, OpOk, bootstrap-is, inv1-all, inv1-bootstrap, oid
+
+-- H1: for every operation (its id is its index i), at every state reached:
+--   commits ≤ signatures ≤ sign_successes ≤ sign_actions ≤ sign_effects_emitted ≤ 1,
+-- and the accepted `SignExecuted` inputs are at most sign_actions.
+pub H1 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0
+  → (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p
+  → (p.commits ≤ p.signatures)
+    × (p.signatures ≤ successes (oid i) (run cfg s0 es).records)
+    × (successes (oid i) (run cfg s0 es).records ≤ actions (oid i) (run cfg s0 es).history)
+    × (actions (oid i) (run cfg s0 es).history ≤ p.emitted)
+    × (p.emitted ≤ 1)
+    × (p.acks ≤ actions (oid i) (run cfg s0 es).history)
+H1 cfg root inter leaf s0 es b i p e =
+  let inv : Inv1 (run cfg s0 es) =
+        inv1-all cfg s0 es (rw (bootstrap-is cfg root inter leaf s0 b) (inv1-bootstrap root inter leaf)) in
+  let k : OpOk (run cfg s0 es) i p = inv.0 i p e in
+  (k.4, k.5, k.2, omega only (k.0), k.1, k.3)

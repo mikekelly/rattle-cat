@@ -1,0 +1,86 @@
+-- Counting over the signer's history, its records and the outstanding tokens: how each count
+-- moves when an entry is appended or a token removed.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, not, true, ℕ, ◌&&◌, ◌++◌, ◌+◌,
+    ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌
+from std.Path use refl
+from native.List use get_elem?
+from Rattle.cat_acme_twin.specs.State use
+    HistEntry, Invoked, NotInvoked, OpId, SignRecord, State, Tbs, Token, EntryId
+from Rattle.cat_acme_twin.specs.Op use
+    actions, entry_matches, invoked, invoked_of, not_invoked, not_invoked_of, record_matches,
+    successes, token_for, without
+
+-- `NotInvoked(op)` entries.
+abbrev pub drops : OpId → List HistEntry → ℕ
+drops o [] = 0
+drops o (h ∷ hs) = cond (not_invoked_of o h) 1 0 + drops o hs
+
+-- Outstanding tokens of op.
+abbrev pub toks : OpId → List Token → ℕ
+toks o [] = 0
+toks o (t ∷ ts) = cond (eqb t.op.ix o.ix) 1 0 + toks o ts
+
+pub actions-append : (o : OpId) (h : List HistEntry) (x : HistEntry)
+  → actions o (h ++ [ x ]) ≡ actions o h + cond (invoked_of o x) 1 0
+actions-append o [] x = grind
+actions-append o (y ∷ h) x = grind (actions-append o h x)
+
+pub drops-append : (o : OpId) (h : List HistEntry) (x : HistEntry)
+  → drops o (h ++ [ x ]) ≡ drops o h + cond (not_invoked_of o x) 1 0
+drops-append o [] x = grind
+drops-append o (y ∷ h) x = grind (drops-append o h x)
+
+pub successes-append : (o : OpId) (rs : List SignRecord) (r : SignRecord)
+  → successes o (rs ++ [ r ]) ≡ successes o rs + cond (eqb r.op.ix o.ix && r.ok) 1 0
+successes-append o [] r = grind
+successes-append o (y ∷ rs) r = grind (successes-append o rs r)
+
+pub toks-append : (o : OpId) (ts : List Token) (t : Token)
+  → toks o (ts ++ [ t ]) ≡ toks o ts + cond (eqb t.op.ix o.ix) 1 0
+toks-append o [] t = grind
+toks-append o (y ∷ ts) t = grind (toks-append o ts t)
+
+pub invoked-actions : (o : OpId) (h : List HistEntry) → invoked o h ≡ true → 1 ≤ actions o h
+invoked-actions o [] e = absurd (grind only e)
+invoked-actions o (y ∷ h) e = grind (invoked-actions o h)
+
+pub not_invoked-drops : (o : OpId) (h : List HistEntry) → not_invoked o h ≡ true → 1 ≤ drops o h
+not_invoked-drops o [] e = absurd (grind only e)
+not_invoked-drops o (y ∷ h) e = grind (not_invoked-drops o h)
+
+pub toks-without-same : (o : OpId) (ts : List Token) → toks o (without o ts) ≡ 0
+toks-without-same o [] = refl
+toks-without-same o (t ∷ ts) = grind (toks-without-same o ts)
+
+pub toks-without-other : (o j : OpId) (ts : List Token) → eqb o.ix j.ix ≡ false → toks j (without o ts) ≡ toks j ts
+toks-without-other o j [] d = refl
+toks-without-other o j (t ∷ ts) d = grind (toks-without-other o j ts d)
+
+pub token_for-toks : (o : OpId) (ts : List Token) (t : Token) → token_for o ts ≡ Some t → 1 ≤ toks o ts
+token_for-toks o [] t e = absurd (grind only e)
+token_for-toks o (u ∷ ts) t e = grind (token_for-toks o ts t)
+
+pub token_for-op : (o : OpId) (ts : List Token) (t : Token) → token_for o ts ≡ Some t → t.op.ix ≡ o.ix
+token_for-op o [] t e = absurd (grind only e)
+token_for-op o (u ∷ ts) t e = grind (token_for-op o ts t)
+
+pub match-successes : (o : OpId) (rs : List SignRecord) (i : ℕ) (r : SignRecord)
+  → get_elem? rs i ≡ Some r → (eqb r.op.ix o.ix && r.ok) ≡ true → 1 ≤ successes o rs
+match-successes o [] i r e m = absurd (grind only e)
+match-successes o (y ∷ rs) zero r e m = grind
+match-successes o (y ∷ rs) (suc i) r e m = grind (match-successes o rs i r e m)
+
+pub entry-successes : (s : State) (e : EntryId) (o : OpId) (t : Tbs) (sig : List ℕ)
+  → entry_matches s e o t sig ≡ true → 1 ≤ successes o s.records
+entry-successes s e o t sig m = go (get_elem? s.records e.ix) refl
+  where
+    go : (x : Option SignRecord) → get_elem? s.records e.ix ≡ x → 1 ≤ successes o s.records
+    go None q = absurd (grind only (m, q))
+    go (Some r) q = match-successes o s.records e.ix r q (grind only (m, q))
+
+pub toks-without : (o j : OpId) (ts : List Token) → toks j (without o ts) ≡ cond (eqb o.ix j.ix) 0 (toks j ts)
+toks-without o j [] = grind
+toks-without o j (t ∷ ts) = grind (toks-without o j ts)

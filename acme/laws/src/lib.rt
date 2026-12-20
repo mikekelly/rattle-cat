@@ -1,0 +1,3 @@
+//! The laws of A's ACME twin (`cat_acme_twin`): theorems in `specs/`, checked by the build.
+
+#![targets("x86_64-linux")]
