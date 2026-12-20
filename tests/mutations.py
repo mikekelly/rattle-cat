@@ -1,15 +1,18 @@
-"""The planted bugs of A's twin (rattle-cat docs/PLAN.md §A.8, corrected after Astra's review S4),
-as exact patches: applies bug N to the working tree.
+"""The planted bugs of A (rattle-cat docs/PLAN.md §A.8, corrected after Astra's review S4), as exact
+patches: applies bug ID to the working tree. Plants 1–9 are in the twin (acme/twin); plants m1–m9
+are in the implementation (acme/model, crate `cat_acme`), whose `transition` is proved equal to
+the twin's `step`.
 
-    python3 -I tests/mutations.py N           # plant bug N
+    python3 -I tests/mutations.py ID          # plant bug ID (1–9: twin; m1–m9: implementation)
     python3 -I tests/mutations.py --check     # every patch matches exactly once, nothing written
 
 Plant only in a disposable checkout (CONVENTIONS.md, "Twins, mutation and planted bugs"; Astra
 S7), never in the main one: `git -C ~/code/rattle-cat worktree add <dir> HEAD`, plant there, build
-`//acme/twin:cat_acme_twin //acme/laws:cat_acme_laws` through slice-lock, record which theorem
-fails first, then `git checkout -- acme` there; expunge and remove the worktree at the end.
-Each replacement must match exactly once, or nothing is written. The results are in
-docs/PROOFS.md, section A.
+`//acme/twin:cat_acme_twin //acme/laws:cat_acme_laws` (twin plants) or `//acme/model:cat_acme`
+(implementation plants) through slice-lock, record which theorem or goal fails first, then
+`git checkout -- acme` there; expunge and remove the worktree at the end. Each replacement must
+match exactly once, or nothing is written. The results are in docs/PROOFS.md, §A.2 (twin) and
+§A.3 (implementation).
 """
 
 import pathlib
@@ -18,6 +21,9 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OP = "acme/twin/specs/Op.antt"
 ACME = "acme/twin/specs/Acme.antt"
+M_ACME = "acme/model/src/acme.rt"
+M_OP = "acme/model/src/op.rt"
+M_FIX = "acme/model/src/fixture.rt"
 
 BUGS = {
     1: ("A second Sign for an order: finalize accepted whatever the order's status, so a second "
@@ -56,6 +62,72 @@ BUGS = {
                 "      cond (not (bytes_eqb n cfg.allowed))")]),
 }
 
+# The implementation's plants: each a code change a developer could make, against the contract
+# `(s.new, result.0, result.1) ≡ specs.acme.step cfg.now s.old input now` and the per-function
+# contracts that mirror the twin's definitions.
+MODEL_BUGS = {
+    "m1": ("A second Sign on a repeated finalize: a finalize on a `processing` order is treated as "
+           "a retry and accepted, creating a second operation (and a second Sign) for the order",
+           [(M_ACME, "    if !order_is_ready(s.orders[o.ix].status) {\n        return refuse(403, Problem::OrderNotReady);\n    }\n    match csr {",
+                     "    let st = s.orders[o.ix].status;\n"
+                     "    let retry = match st {\n"
+                     "        OrderStatus::Pending => false,\n"
+                     "        OrderStatus::Ready => false,\n"
+                     "        OrderStatus::Processing => true,\n"
+                     "        OrderStatus::Valid => false,\n"
+                     "        OrderStatus::Invalid => false,\n"
+                     "    };\n"
+                     "    if !order_is_ready(st) && !retry {\n        return refuse(403, Problem::OrderNotReady);\n    }\n    match csr {")]),
+    "m2": ("A completion accepted for a different operation: `entry_matches` drops the record's "
+           "operation binding, so another operation's ok record with the same TBS and signature "
+           "commits this one",
+           [(M_OP, "    r.op.ix == o.ix && (r.ok && (tbs_eq(&r.tbs, t) && bytes_eq(&r.sig, sig)))",
+                   "    r.ok && (tbs_eq(&r.tbs, t) && bytes_eq(&r.sig, sig))")]),
+    "m3": ("The success reply before the commit: P6 checks the record, accepts the signature and "
+           "replies 200, leaving the store insert and the order's `valid` to a later commit",
+           [(M_OP, "            // P6\n            let order = s.ops[o.ix].order;\n"
+                   "            commit_if(s, o, sig, e, Outcome::Reply(HttpReply::Ok200(Resource::OrderR(order))))\n",
+                   "            // P6: reply now; the certificate is stored by the commit that follows\n"
+                   "            let order = s.ops[o.ix].order;\n"
+                   "            let matched = match &s.ops[o.ix].reservation {\n"
+                   "                None => false,\n"
+                   "                Some(r) => entry_matches(&*s, e, o, &r.tbs, &sig),\n"
+                   "            };\n"
+                   "            if !matched {\n"
+                   "                return (Vec::new(), Outcome::Stale(StaleReason::Mismatch));\n"
+                   "            }\n"
+                   "            s.ops[o.ix].signatures = 1;\n"
+                   "            (Vec::new(), Outcome::Reply(HttpReply::Ok200(Resource::OrderR(order))))\n")]),
+    "m4": ("Deny still emits Sign: P2 records the denial but counts the Sign effect as emitted "
+           "(the twin's `sign_effects_emitted` counter, `op.emitted`)",
+           [(M_OP, "                p.stage = Stage::Denied;\n                p.decision = Some(Decision::Deny);\n",
+                   "                p.stage = Stage::Denied;\n                p.decision = Some(Decision::Deny);\n"
+                   "                p.emitted = 1;\n")]),
+    "m5": ("A bootstrap and an ACME serial colliding: the intermediate's next serial starts at the "
+           "bootstrap leaf's serial 1",
+           [(M_FIX, "intermediate: Serial { value: 2 } },", "intermediate: Serial { value: 1 } },")]),
+    "m6": ("`Reconcile(NotSigned)` accepted after `SignExecuted`: P10 trusts the `Uncertain` stage "
+           "and drops its `NotInvoked` guard",
+           [(M_OP, "        Finding::NotSigned => {\n            if !not_invoked(o, &s.history) {\n"
+                   "                return (Vec::new(), Outcome::Stale(StaleReason::Mismatch));\n            }\n",
+                   "        Finding::NotSigned => {\n")]),
+    "m7": ("A CSR whose DER is not the finalize payload's accepted: R10 compares only the lengths",
+           [(M_ACME, "    if !bytes_eq(&c.der, &der) {\n",
+                     "    if c.der.len() != der.len() {\n")]),
+    "m8": ("Ownership checked after status disclosure: R10 answers orderNotReady to a non-owner",
+           [(M_ACME, "    if a.ix != s.orders[o.ix].account.ix {\n        return refuse(403, Problem::Unauthorized);\n    }\n"
+                     "    if !order_is_ready(s.orders[o.ix].status) {\n        return refuse(403, Problem::OrderNotReady);\n    }\n",
+                     "    if !order_is_ready(s.orders[o.ix].status) {\n        return refuse(403, Problem::OrderNotReady);\n    }\n"
+                     "    if a.ix != s.orders[o.ix].account.ix {\n        return refuse(403, Problem::Unauthorized);\n    }\n")]),
+    "m9": ("Expiry not applied first: `transition` runs the row on the unexpired state and expires "
+           "afterwards (a response to a challenge whose authorization expired at `now` still emits "
+           "ValidateChallenge, and a late valid result still validates it)",
+           [(M_ACME, "    expire(s, now);\n    match input {\n", "    let out = match input {\n"),
+            (M_ACME, "        Input::OpIn(i) => op_transition(s, cfg, i, now),\n    }\n}",
+                     "        Input::OpIn(i) => op_transition(s, cfg, i, now),\n    };\n    expire(s, now);\n    out\n}")]),
+}
+BUGS.update(MODEL_BUGS)
+
 
 def patched(n):
     _, patches = BUGS[n]
@@ -74,9 +146,10 @@ def main():
             patched(n)
         print(f"all {len(BUGS)} patches match exactly once")
         return
-    if len(sys.argv) != 2 or not sys.argv[1].isdigit() or int(sys.argv[1]) not in BUGS:
-        raise SystemExit(f"usage: mutations.py N | --check, N one of {sorted(BUGS)}")
-    n = int(sys.argv[1])
+    arg = sys.argv[1] if len(sys.argv) == 2 else ""
+    n = int(arg) if arg.isdigit() else arg
+    if n not in BUGS:
+        raise SystemExit(f"usage: mutations.py ID | --check, ID one of {list(BUGS)}")
     for path, text in patched(n).items():
         (ROOT / path).write_text(text)
     print(f"planted bug {n}: {BUGS[n][0]}")

@@ -56,3 +56,42 @@ the ones the checker refused first, so the theorems built on them fail with them
 Finding: plant 9 shows that the twin's known answers alone miss a reserved name when the
 configuration's allowed and reserved names coincide; the laws, quantified over every
 configuration, catch it.
+
+### A.3 Planted bugs in the implementation (`tests/mutations.py` m1–m9, run in a disposable worktree)
+
+Crate `acme/model` (`cat_acme`): `transition` is proved equal to the twin's `step`, and every
+function under it carries the contract of the twin definition it mirrors, so a plant is refused by
+the contract of the function it touches. Campaign of 20 December 2026, 17:25–17:27 UTC, worktree
+`/home/ubuntu/code/rattle-cat-mut2` at `cc60c75` (baseline `bazel build //acme/model:cat_acme`
+green first; one plant at a time, `git checkout -- acme` between plants; output base expunged and
+worktree removed afterwards). Every plant was refused at "Checking the theorem of
+//acme/model:cat_acme" (a goal the tactic cannot prove, never a parse or type error). "Caught by"
+names the refused declaration and its first open goal, at the line of the planted source.
+
+| # | Bug | Where | Caught by (declaration: first open goal) |
+|---|---|---|---|
+| m1 | A second Sign on a repeated finalize: a finalize on a `processing` order treated as a retry and accepted (a second operation, a second Sign) | `acme.rt` `finalize` | `acme-finalize`: `returns` (line 686), `≡ specs.acme.finalize …` |
+| m2 | A completion accepted for a different operation: `entry_matches` drops `r.op = o`, so another operation's ok record with the same TBS and signature commits this one | `op.rt` `entry_matches` | `op-entry_matches`: `returns` (line 231), `≡ specs.op.entry_matches …` |
+| m3 | The success reply before the commit: P6 checks the record, sets `signatures = 1` and replies 200; the store insert and `valid` are left to a later commit | `op.rt` `sign_completed` | `op-sign_completed`: `returns` (line 536), `≡ specs.op.sign_completed …` |
+| m4 | Deny still emits Sign: P2 records the denial with `emitted = 1` (the `sign_effects_emitted` counter, as twin plant 4) | `op.rt` `policy_result` | `op-policy_result`: `returns` (line 385), `≡ specs.op.policy_result …` |
+| m5 | Bootstrap and ACME serials colliding: the intermediate's next serial starts at 1, the bootstrap leaf's | `fixture.rt` `bootstrap` | `fixture-bootstrap`: `returns` (line 70), `≡ specs.acme.bootstrap …` |
+| m6 | `Reconcile(NotSigned)` accepted after `SignExecuted`: P10 trusts the `Uncertain` stage and drops its `NotInvoked` guard | `op.rt` `reconcile` | `op-reconcile`: `returns` (line 551), `≡ specs.op.reconcile …` |
+| m7 | A CSR whose DER is not the finalize payload's accepted: R10 compares only the lengths | `acme.rt` `finalize_csr` | `acme-finalize_csr`: `returns-then-not-names_eq` (line 614), then `returns-then-key_in`, `returns-then-not-all_authzs_valid`, `returns-then-max_outstanding-outstanding` and the accepting `returns` (line 658) |
+| m8 | Ownership checked after status disclosure: R10 answers `orderNotReady` to a non-owner | `acme.rt` `finalize` | `acme-finalize`: `returns-then-not-order_is_ready` (line 669) |
+| m9 | Expiry not applied first: `transition` runs the row on the unexpired state and expires afterwards | `acme.rt` `transition` | `acme-transition`: `returns` (line 838), `≡ specs.acme.step …` |
+
+Each refused goal is false, not merely beyond the tactic. The witnesses are: m1, a `processing`
+order with valid authorizations (the twin refuses 403 orderNotReady; the code creates a second
+op). m2, a record of another op with the same TBS and signature. m3, the twin's P6 adds the
+certificate to the store and makes the order `valid`; the plant does neither. m4, `emitted` is 1
+where the twin's is 0. m5, `next_serial.intermediate` is 1 where the twin's is 2. m6, an
+`Uncertain` op without `NotInvoked` in the history (the twin answers stale Mismatch). m7, two
+equal-length, different DERs. m8, a non-owner finalizing a non-ready order (`unauthorized` vs
+`orderNotReady`). m9, `RespondChallenge` at `now` equal to the expiry of a pending authorization:
+the twin expires it and answers 200 without effects; the plant emits `ValidateChallenge`. (A
+finalize at the order's expiry instant is not a witness: R10's `now < authz.expires` refuses it
+either way.)
+
+Finding: none. Every mandatory A plant is refused by the refinement proof, at the function that
+contains it. The laws need no rerun for these, because they are theorems about the twin, and the
+implementation is proved equal to it.
