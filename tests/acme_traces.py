@@ -2,14 +2,13 @@
 
     python3 -I tests/acme_traces.py [bazel-bin/cli/acmecli]
 
-The driver (cli/src/main.rt) starts from the twin's state after Kats.antt's `to_policy` (account
-0, order 0 for example.test validated and finalized at 1003 with CSR key [9]; op 0 at
-PolicyPending), which acme/model/specs/Fixture.antt proves equal to `run cfg s0 to_policy`.
-Every state change goes through `op_transition` (the twin's `op_step`) or the signer stand-in
-(the twin's `signer_step`), and the counters are the twin's `counters`, printed as
-emitted/actions/successes/signatures/commits/acks. The expected lines are the twin's answers in
-acme/twin/specs/Kats.antt and OpKats.antt (cited by theorem name); the request rows, row C and
-expiry are not refined, so their inputs answer `unsupported` and nothing runs.
+The driver (cli/src/main.rt) starts from `cat_acme::fixture::bootstrap`, exactly the twin's
+`bootstrap` with Kats.antt's keys (root [1], intermediate [2], cat.test leaf [3], DER [4]), and
+every state change goes through `cat_acme::acme::transition` (exactly the twin's `step` for every
+input a u64 carries out) or the signer stand-in (exactly `signer_step`). The counters are the
+twin's `counters` of op 0 (of the input's op, for an op input), printed as
+emitted/actions/successes/signatures/commits/acks. Each expected line is the twin's answer in
+acme/twin/specs/Kats.antt or OpKats.antt, cited by theorem name.
 """
 
 import os
@@ -18,9 +17,13 @@ import sys
 
 DEFAULT_BINARY = "bazel-bin/cli/acmecli"
 
-# P1's Sign: op 0, intermediate serial 2 (Kats p1_sign).
-SIGN = "sign-0-2"
+EXAMPLE = b"example.test".hex()
+CAT = b"cat.test".hex()
+TOK = "4d"  # the challenge token [77] F generated
 SIG = "2a"  # the signer's signature [42]
+GOOD_CSR = f"ok 07 09 {EXAMPLE}"  # der [7], key [9], names [example.test]
+FINALIZE = f"by 0 finalize 0 07 {GOOD_CSR}"
+Z = "0/0/0/0/0/0"
 
 
 def run(binary, lines):
@@ -36,9 +39,19 @@ def require(ok, message):
         sys.exit(1)
 
 
-# Each trace: its config, then (input line, the twin's answer) pairs.
-TO_SIGNING = [
-    ("1003 policy 0 approve", f"noreply {SIGN} 1/0/0/0/0/0"),  # success_policy_defers, p1_sign
+# Kats.antt's prefixes, as (input line, the twin's answer).
+TO_READY = [
+    ("1000 key 05 new-account", f"reply-201-account-0 - {Z}"),
+    (f"1000 by 0 new-order {EXAMPLE} {TOK}", f"reply-201-order-0 - {Z}"),
+    ("1001 by 0 respond 0", f"reply-200-challenge-0 validate-0-1-{TOK}-05 {Z}"),  # challenge_effect
+    ("1002 challenge-result 0 1 valid", f"applied - {Z}"),
+    ("1002 order 0", "order ready - -"),  # success_ready
+]
+TO_POLICY = TO_READY + [
+    (f"1003 {FINALIZE}", f"noreply evaluate-0 {Z}"),  # success_finalize_defers, _evaluates
+]
+TO_SIGNING = TO_POLICY + [
+    ("1003 policy 0 approve", f"noreply sign-0-2 1/0/0/0/0/0"),  # success_policy_defers, p1_sign
 ]
 TO_EXECUTED = TO_SIGNING + [
     (f"1003 signer-run 0 produced {SIG}", "applied - 1/1/1/0/0/0"),
@@ -47,62 +60,78 @@ TO_EXECUTED = TO_SIGNING + [
 TO_VALID = TO_EXECUTED + [
     (f"1003 signed 0 {SIG} 0", "reply-200-order-0 - 1/1/1/1/1/1"),  # success_signed_reply
 ]
+ORDERED = [
+    (f"1000 key 05 new-order - {TOK}", f"reply-400-accountDoesNotExist - {Z}"),
+    ("1000 key 05 new-account", f"reply-201-account-0 - {Z}"),
+    (f"1000 by 0 new-order {EXAMPLE} {TOK}", f"reply-201-order-0 - {Z}"),
+]
 
 TRACES = {
     "success": ("approve", TO_VALID + [
         ("1003 order 0", "order valid 0 -"),  # success_valid
         ("1003 issued", "issued 4 store 1 tokens 0"),  # success_issued, success_counters
-        ("1003 cert 0", f"cert 2 {SIG}"),
+        ("1003 cert 0", f"cert 2 {SIG}"),  # success_chain
     ]),
-    "deny": ("deny", [
-        ("1003 policy 0 approve", "stale-mismatch - 0/0/0/0/0/0"),  # deny_approve_stale
-        ("1003 policy 0 deny", "reply-403-unauthorized - 0/0/0/0/0/0"),  # deny_reply, deny_counters
+    "deny": ("deny", TO_POLICY + [
+        ("1003 policy 0 approve", f"stale-mismatch - {Z}"),  # deny_approve_stale
+        ("1003 policy 0 deny", f"reply-403-unauthorized - {Z}"),  # deny_reply, deny_counters
         ("1003 order 0", "order invalid - unauthorized"),  # deny_invalid, deny_error
-        ("1004 policy 0 approve", "stale-wrongstage - 0/0/0/0/0/0"),  # deny_then_approve_stale
+        ("1004 policy 0 approve", f"stale-wrongstage - {Z}"),  # deny_then_approve_stale
         ("1004 issued", "issued 3 store 0 tokens 0"),  # deny_no_serial
     ]),
-    # response_delivery: the reply of the commit is lost; the order and its certificate are
-    # unchanged, and nothing can finalize, approve or sign again (R5/R9 are not refined).
+    # response_delivery: the commit's reply is lost; the order and its certificate are recovered
+    # by POST-as-GET, unchanged, and nothing finalizes, approves or signs again.
     "lost_reply": ("approve", TO_VALID + [
-        ("1004 get-order 0", "unsupported"),
-        ("1005 get-cert 0", "unsupported"),
-        ("1004 order 0", "order valid 0 -"),  # lost_reply_same_orders
+        ("1004 by 0 get-order 0", "reply-200-order-0 - 1/1/1/1/1/1"),  # lost_reply_order
+        ("1005 by 0 get-cert 0", "reply-200-cert-0 - 1/1/1/1/1/1"),  # lost_reply_cert
+        ("1005 order 0", "order valid 0 -"),  # lost_reply_same_orders
         ("1005 cert 0", f"cert 2 {SIG}"),  # lost_reply_same_store
-        (f"1005 signed 0 {SIG} 0", "stale-wrongstage - 1/1/1/1/1/1"),  # repeat_completion_stale
-        ("1005 policy 0 approve", "stale-wrongstage - 1/1/1/1/1/1"),
-        (f"1005 signer-run 0 produced {SIG}", "stale-notoken - 1/1/1/1/1/1"),
-        ("1005 finalize 0 07", "unsupported"),
         ("1005 issued", "issued 4 store 1 tokens 0"),  # lost_reply_counters
+        (f"1005 {FINALIZE}", "reply-403-orderNotReady - 1/1/1/1/1/1"),  # overlap_valid
+        (f"1005 signed 0 {SIG} 0", "stale-wrongstage - 1/1/1/1/1/1"),  # repeat_completion_stale
+        (f"1005 signer-run 0 produced {SIG}", "stale-notoken - 1/1/1/1/1/1"),
     ]),
-    # overlapping_finalize, at the operation level: a second approval while signing and after
-    # valid is stale, and a second signer run has no token, so a second Sign cannot happen.
-    "overlapping": ("approve", TO_SIGNING + [
+    "overlapping_finalize": ("approve", TO_POLICY + [
+        (f"1003 {FINALIZE}", f"reply-403-orderNotReady - {Z}"),  # overlap_processing(_state)
+        ("1003 issued", "issued 3 store 0 tokens 0"),
+    ] + TO_SIGNING[len(TO_POLICY):] + [
+        (f"1003 {FINALIZE}", "reply-403-orderNotReady - 1/0/0/0/0/0"),
         ("1003 policy 0 approve", "stale-wrongstage - 1/0/0/0/0/0"),
-        ("1003 finalize 0 07", "unsupported"),
         (f"1003 signer-run 0 produced {SIG}", "applied - 1/1/1/0/0/0"),
         (f"1003 signer-run 0 produced {SIG}", "stale-notoken - 1/1/1/0/0/0"),  # stale_second_signer_run
         ("1003 executed 0", "applied - 1/1/1/0/0/1"),
-        ("1003 executed 0", "stale-wrongstage - 1/1/1/0/0/1"),
         (f"1003 signed 0 {SIG} 0", "reply-200-order-0 - 1/1/1/1/1/1"),
-        ("1004 policy 0 approve", "stale-wrongstage - 1/1/1/1/1/1"),
+        (f"1004 {FINALIZE}", "reply-403-orderNotReady - 1/1/1/1/1/1"),  # overlap_valid(_counters)
         ("1004 issued", "issued 4 store 1 tokens 0"),
     ]),
-    # after_signing: P8 then P9 (uncertain_*).
+    # after_signing: P8, the order never expires, then P9 (uncertain_*).
     "uncertain": ("approve", TO_EXECUTED + [
         ("1003 uncertain 0", "reply-500-serverInternal - 1/1/1/0/0/1"),  # uncertain_reply, _counters
         ("1003 order 0", "order processing - -"),  # uncertain_processing
-        ("1004 not-signed 0", "stale-mismatch - 1/1/1/0/0/1"),  # uncertain_not_signed_stale
-        ("1004 found 0 2b 0", "stale-mismatch - 1/1/1/0/0/1"),  # uncertain_wrong_sig
-        (f"1004 found 0 {SIG} 0", "applied - 1/1/1/1/1/1"),  # uncertain_found, _found_counters
-        ("1004 order 0", "order valid 0 -"),  # uncertain_found_valid
-        (f"1005 found 0 {SIG} 0", "stale-wrongstage - 1/1/1/1/1/1"),  # uncertain_found_twice
-        ("1005 issued", "issued 4 store 1 tokens 0"),
+        ("9000 by 0 get-order 0", "reply-200-order-0 - 1/1/1/0/0/1"),
+        ("9000 order 0", "order processing - -"),  # uncertain_no_expiry
+        ("9000 not-signed 0", "stale-mismatch - 1/1/1/0/0/1"),  # uncertain_not_signed_stale
+        ("9000 found 0 2b 0", "stale-mismatch - 1/1/1/0/0/1"),  # uncertain_wrong_sig
+        (f"9000 found 0 {SIG} 0", "applied - 1/1/1/1/1/1"),  # uncertain_found(_counters)
+        ("9000 order 0", "order valid 0 -"),  # uncertain_found_valid
+        (f"9001 found 0 {SIG} 0", "stale-wrongstage - 1/1/1/1/1/1"),  # uncertain_found_twice
     ]),
-    "before_reservation": ("approve", [
-        ("1003 policy-lost 0", "reply-500-serverInternal - 0/0/0/0/0/0"),  # before_reservation_*
+    "expiry_pending": ("approve", ORDERED + [
+        ("4599 by 0 get-order 0", f"reply-200-order-0 - {Z}"),
+        ("4599 order 0", "order pending - -"),  # expiry_before
+        ("4600 by 0 get-order 0", f"reply-200-order-0 - {Z}"),
+        ("4600 order 0", "order invalid - -"),  # expiry_after
+        ("4600 authz 0", "authz invalid"),  # expiry_authz
+    ]),
+    "expiry_ready": ("approve", TO_READY + [
+        (f"4600 {FINALIZE}", f"reply-403-orderNotReady - {Z}"),  # expiry_finalize(_counters)
+        ("4600 order 0", "order invalid - -"),  # expiry_ready
+        ("4600 issued", "issued 3 store 0 tokens 0"),
+    ]),
+    "before_reservation": ("approve", TO_POLICY + [
+        ("1003 policy-lost 0", f"reply-500-serverInternal - {Z}"),  # before_reservation_*
         ("1003 issued", "issued 3 store 0 tokens 0"),  # before_reservation_no_serial
         ("1003 order 0", "order invalid - serverInternal"),  # before_reservation_invalid
-        ("1003 policy 0 approve", "stale-wrongstage - 0/0/0/0/0/0"),
     ]),
     "after_reservation": ("approve", TO_SIGNING + [
         ("1003 signer-drop 0", "applied - 1/0/0/0/0/0"),
@@ -110,7 +139,14 @@ TRACES = {
         ("1003 not-executed 0", "reply-500-serverInternal - 1/0/0/0/0/0"),  # after_reservation_*
         ("1003 issued", "issued 4 store 0 tokens 0"),  # after_reservation_serial_burned
         ("1003 order 0", "order invalid - serverInternal"),  # after_reservation_invalid
-        (f"1003 signer-run 0 produced {SIG}", "stale-notoken - 1/0/0/0/0/0"),
+    ]),
+    "challenge_validation": ("approve", TO_READY[:3] + [
+        ("1002 challenge-result 0 1 invalid", f"applied - {Z}"),
+        ("1002 order 0", "order invalid - -"),  # challenge_validation_order
+        ("1002 authz 0", "authz invalid"),  # challenge_validation_authz
+    ]),
+    "challenge_stale_attempt": ("approve", TO_READY + [
+        ("1003 challenge-result 0 1 invalid", f"stale-wrongstage - {Z}"),  # challenge_stale_attempt
     ]),
     "sign_failed": ("approve", TO_SIGNING + [
         ("1003 signer-run 0 error", "applied - 1/1/0/0/0/0"),
@@ -119,24 +155,82 @@ TRACES = {
         ("1003 sign-failed 0 1", "reply-500-serverInternal - 1/1/0/0/0/1"),  # sign_failed_*
         ("1003 order 0", "order invalid - serverInternal"),  # sign_failed_invalid
     ]),
-    # Astra's B1: no false uncertainty after a definite signing failure (b1_uncertain_stale).
     "b1_false_uncertainty": ("approve", TO_SIGNING + [
         ("1003 signer-run 0 error", "applied - 1/1/0/0/0/0"),
         ("1003 executed 0", "applied - 1/1/0/0/0/1"),
-        ("1003 uncertain 0", "stale-mismatch - 1/1/0/0/0/1"),
-        ("1003 order 0", "order processing - -"),
+        ("1003 uncertain 0", "stale-mismatch - 1/1/0/0/0/1"),  # b1_uncertain_stale
         ("1003 sign-failed 0 1", "reply-500-serverInternal - 1/1/0/0/0/1"),
+        ("1003 order 0", "order invalid - serverInternal"),  # b1_invalid, b1_counters
     ]),
-    "stale": ("approve", [
-        ("1003 policy 3 approve", "stale-nosuchid - 0/0/0/0/0/0"),  # stale_unknown_op
-        ("1003 executed 0", "stale-wrongstage - 0/0/0/0/0/0"),  # stale_sign_before_policy
-        ("1003 policy 0 deny", "stale-mismatch - 0/0/0/0/0/0"),  # p2_stale_under_approve
-    ] + TO_EXECUTED + [
-        (f"1003 signed 1 {SIG} 0", "stale-nosuchid - 0/0/0/0/0/0"),  # stale_other_op
+    "p1a_exhausted": ("approve 2 100000000", TO_POLICY + [
+        ("1003 policy 0 approve", f"reply-500-serverInternal - {Z}"),  # p1a_reply, p1a_no_sign
+        ("1003 issued", "issued 3 store 0 tokens 0"),  # p1a_no_serial_issued
+        ("1003 order 0", "order invalid - serverInternal"),  # p1a_invalid
+    ]),
+    "p1b_windowless": ("approve 9223372036854775808 900", TO_POLICY + [
+        ("1003 policy 0 approve", f"reply-500-serverInternal - {Z}"),  # p1b_reply, p1b_no_sign
+        ("1003 issued", "issued 4 store 0 tokens 0"),  # p1b_serial_burned
+        ("1003 order 0", "order invalid - serverInternal"),  # p1b_invalid
+    ]),
+    "finalize_pending": ("approve", ORDERED + [
+        (f"1001 {FINALIZE}", f"reply-403-orderNotReady - {Z}"),  # finalize_pending
+        ("1001 order 0", "order pending - -"),  # finalize_pending_stays
+    ]),
+    "deadline": ("approve", ORDERED[1:] + [
+        ("4599 by 0 respond 0", f"reply-200-challenge-0 validate-0-1-{TOK}-05 {Z}"),
+        ("4600 challenge-result 0 1 valid", f"stale-wrongstage - {Z}"),  # deadline_result_stale
+        ("4600 order 0", "order invalid - -"),  # deadline_order_invalid
+    ]),
+    "signer_untimed": ("approve", ORDERED + [
+        ("4600 signer-drop 0", f"stale-notoken - {Z}"),
+        ("4600 order 0", "order pending - -"),  # signer_untimed
+    ]),
+    "refusals": ("approve", [
+        (f"1000 by 0 new-order {EXAMPLE} {TOK}", f"reply-400-accountDoesNotExist - {Z}"),  # refuse_unknown_account
+        ("1000 key 02 new-account", f"reply-400-badPublicKey - {Z}"),  # refuse_issuer_key_account
+        ("1000 key 05 new-account", f"reply-201-account-0 - {Z}"),
+        (f"1000 by 0 new-order {CAT} {TOK}", f"reply-400-rejectedIdentifier - {Z}"),  # refuse_reserved
+        (f"1000 by 0 new-order {EXAMPLE},{EXAMPLE} {TOK}", f"reply-400-malformed - {Z}"),  # refuse_two_names
+        (f"1000 by 0 new-order {EXAMPLE} {TOK}", f"reply-201-order-0 - {Z}"),
+        ("1001 by 0 respond 0", f"reply-200-challenge-0 validate-0-1-{TOK}-05 {Z}"),
+        ("1002 challenge-result 0 1 valid", f"applied - {Z}"),
+        ("1003 key 05 new-account", f"reply-200-account-0 - {Z}"),  # existing_account
+        (f"1003 by 0 finalize 0 07 ok 08 09 {EXAMPLE}", f"reply-400-badCSR-derMismatch - {Z}"),  # refuse_der_mismatch
+        (f"1003 by 0 finalize 0 07 ok 07 09 {CAT}", f"reply-400-badCSR-nameMismatch - {Z}"),  # refuse_names_mismatch
+        (f"1003 by 0 finalize 0 07 ok 07 05 {EXAMPLE}", f"reply-400-badCSR-keyProhibited - {Z}"),  # refuse_account_key_csr
+        (f"1003 by 0 finalize 0 07 ok 07 03 {EXAMPLE}", f"reply-400-badCSR-keyProhibited - {Z}"),  # refuse_leaf_key_csr
+        ("1003 by 0 finalize 0 07 err bad-signature", f"reply-400-badCSR-badSignature - {Z}"),  # refuse_bad_csr
+        ("1003 by 0 finalize 0 07 none", f"reply-500-serverInternal - {Z}"),  # refuse_no_csr
+        ("1003 order 0", "order ready - -"),  # bad_csr_stays_ready
+        ("1003 policy 3 approve", "stale-nosuchid - 0/0/0/0/0/0"),
+    ] + TO_VALID[len(TO_READY):] + [
+        ("1004 key 09 new-account", "reply-400-badPublicKey - 1/1/1/1/1/1"),  # refuse_csr_key_account
+        ("1004 key 06 new-account", "reply-201-account-1 - 1/1/1/1/1/1"),
+        ("1005 by 1 get-order 0", "reply-403-unauthorized - 1/1/1/1/1/1"),  # refuse_other_order
+        ("1005 by 1 get-authz 0", "reply-403-unauthorized - 1/1/1/1/1/1"),  # refuse_other_authz
+        ("1005 by 1 get-challenge 0", "reply-403-unauthorized - 1/1/1/1/1/1"),  # refuse_other_challenge
+        ("1005 by 1 respond 0", "reply-403-unauthorized - 1/1/1/1/1/1"),  # refuse_other_respond
+        ("1005 by 1 get-cert 0", "reply-403-unauthorized - 1/1/1/1/1/1"),  # refuse_other_cert
+        ("1005 by 1 get-account 0", "reply-403-unauthorized - 1/1/1/1/1/1"),  # refuse_other_account
+        (f"1005 by 1 finalize 0 07 {GOOD_CSR}", "reply-403-unauthorized - 1/1/1/1/1/1"),  # refuse_other_finalize
+        ("1005 by 1 get-order 7", "reply-404-malformed - 1/1/1/1/1/1"),  # refuse_unknown_order
+        ("1005 by 1 other", "reply-400-malformed - 1/1/1/1/1/1"),
+    ]),
+    "stale_ops": ("approve", TO_POLICY + [
+        ("1003 policy 3 approve", f"stale-nosuchid - {Z}"),  # stale_unknown_op
+        ("1003 executed 0", f"stale-wrongstage - {Z}"),  # stale_sign_before_policy
+    ] + TO_EXECUTED[len(TO_POLICY):] + [
+        (f"1003 signed 1 {SIG} 0", f"stale-nosuchid - {Z}"),  # stale_other_op
         (f"1003 signed 0 {SIG} 1", "stale-mismatch - 1/1/1/0/0/1"),  # stale_other_entry
         ("1003 signed 0 2b 0", "stale-mismatch - 1/1/1/0/0/1"),  # p6_wrong_sig
         ("1003 signer-drop 0", "stale-notoken - 1/1/1/0/0/1"),
-        ("1003 challenge-result 0 1 invalid", "unsupported"),
+    ]),
+    # u64 overflow (specs/Cat.antt `fits`): fails closed where the twin's naturals go on.
+    "overflow": ("approve", [
+        ("1000 key 05 new-account", f"reply-201-account-0 - {Z}"),
+        (f"18446744073709551000 by 0 new-order {EXAMPLE} {TOK}", f"reply-500-serverInternal - {Z}"),
+        ("18446744073709551000 issued", "issued 3 store 0 tokens 0"),
+        ("18446744073709551000 order 0", "order none"),
     ]),
 }
 
@@ -145,17 +239,18 @@ def main():
     binary = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_BINARY
     require(os.access(binary, os.X_OK), f"{binary} is not an executable; build //cli:acmecli")
     checks = 0
-    for name, (policy, steps) in TRACES.items():
-        code, out = run(binary, [f"config {policy}"] + [line for line, _ in steps])
-        require(code == 0, f"{name}: exit status {code}")
+    for name, (config, steps) in TRACES.items():
+        code, out = run(binary, [f"config {config}"] + [line for line, _ in steps])
+        require(code == 0, f"{name}: exit status {code}, output {out!r}")
         want = ["ok"] + [answer for _, answer in steps]
         require(len(out) == len(want), f"{name}: {len(out)} lines, expected {len(want)}: {out!r}")
-        for (line, _), got, expected in zip([("config", None)] + steps, out, want):
+        for line, got, expected in zip(["config"] + [line for line, _ in steps], out, want):
             require(got == expected, f"{name}: {line!r} answered {got!r}, expected {expected!r}")
             checks += 1
     # Malformed input stops with status 2; a missing config is malformed.
     for lines in (["config maybe"], ["1003 policy 0 approve"], ["config approve", "1003 policy x approve"],
-                  ["config approve", "1003 policy 0 perhaps"], ["config approve", "now policy 0 approve"]):
+                  ["config approve", "1003 policy 0 perhaps"], ["config approve", "now issued"],
+                  ["config approve", "1000 by 0 finalize 0 07 ok 07 09"], ["config approve", "1000 key zz new-account"]):
         code, _ = run(binary, lines)
         require(code == 2, f"{lines!r}: exit status {code}, expected 2")
         checks += 1

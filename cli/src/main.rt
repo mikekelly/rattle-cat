@@ -148,9 +148,9 @@ mod text {
         a == b
     }
 
-    /// A decimal number of at most 19 digits that fits a u64.
+    /// A decimal number of at most 20 digits that fits a u64.
     pub fn decimal(text: &[u8]) -> Option<u64> {
-        if text.is_empty() || text.len() > 19 {
+        if text.is_empty() || text.len() > 20 {
             return None;
         }
         let mut n: u64 = 0;
