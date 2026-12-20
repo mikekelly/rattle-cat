@@ -187,6 +187,10 @@ pub struct Conn {
     alert_sent: bool,
     blocked: u32,
     kept: Option<Observed>,
+    http_dispatched: bool,
+    http_responded: bool,
+    http_delivered: bool,
+    appdata_bytes: usize,
 }
 
 /// The server's TLS configuration source (F-CR7).
@@ -248,6 +252,10 @@ fn new_conn(tls: Tls, side: Side, auth: &[u8]) -> Conn {
         alert_sent: false,
         blocked: 0,
         kept: None,
+        http_dispatched: false,
+        http_responded: false,
+        http_delivered: false,
+        appdata_bytes: 0,
     }
 }
 
@@ -368,6 +376,19 @@ impl Conn {
     pub fn alert_sent(&self) -> bool {
         self.alert_sent
     }
+    /// E's server dispatched a request on this connection (E's `Dispatch`, its read success).
+    pub fn http_dispatched(&self) -> bool {
+        self.http_dispatched
+    }
+    /// E's server wrote its whole response to the dispatched request and closed (E's `Close`
+    /// after `Responding`, no failure): the server side's success observation.
+    pub fn http_responded(&self) -> bool {
+        self.http_responded
+    }
+    /// E's client delivered a response (E's `Deliver`): the client side's success observation.
+    pub fn http_delivered(&self) -> bool {
+        self.http_delivered
+    }
     /// D2's observations of this connection (F-CR9), live or as kept at retirement.
     pub fn observed(&self) -> Option<Observed> {
         match self.tls.observed() {
@@ -405,6 +426,11 @@ impl Conn {
             Side::CReading(c) => c.admitted(),
             _ => self.read_stream.as_slice(),
         }
+    }
+    /// Every byte of TLS application data this connection received, admitted to E or not
+    /// (`admitted()` is what E was given; `ignored()` what arrived after E's read phase).
+    pub fn appdata_bytes(&self) -> usize {
+        self.appdata_bytes
     }
     /// Application data that E never consumed (after its read phase, or a pipelined rest).
     pub fn ignored(&self) -> usize {
@@ -549,6 +575,7 @@ impl Conn {
     }
 
     fn on_app_data(&mut self, d: &[u8], now: u64) {
+        self.appdata_bytes += d.len();
         if self.facts().is_none() {
             self.broken = Some(Broken::AppDataBeforeHandshake);
             return;
@@ -621,10 +648,12 @@ impl Conn {
                 HAction::NeedInput => {}
                 HAction::Write(_) => {}
                 HAction::Dispatch(req) => {
+                    self.http_dispatched = true;
                     self.request = Some(req);
                     self.end_reading();
                 }
                 HAction::Deliver(resp) => {
+                    self.http_delivered = true;
                     self.response = Some(resp);
                     self.end_reading();
                 }
@@ -633,6 +662,13 @@ impl Conn {
                     self.end_reading();
                 }
                 HAction::Close => {
+                    // The server's E closes after the whole response to its dispatched request
+                    // was acknowledged (E's `Responding` → `Closed`), with no E failure.
+                    if self.http_dispatched && self.http_failure.is_none() {
+                        if let Side::SWriting(_) = &self.side {
+                            self.http_responded = true;
+                        }
+                    }
                     self.end_reading();
                     self.side = Side::Gone;
                     self.app_close(now);

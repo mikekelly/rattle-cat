@@ -26,6 +26,17 @@ from Rattle.tls_engine.specs use AllDone, Once, hcs, apps
 from Rattle.tls_engine.specs.Lemmas.Run use pm-grow
 from RattleGenerated.Prelude use cond, not, false, ◌&&◌, ◌+◌, inl, inr
 
+-- `ClientTls`'s ownership invariant: the machine is a client's, and its log is the one whose
+-- identity `ClientTls` recorded at `new`.
+abbrev pub ClientOwner : Machine → ℕ → Type 0
+ClientOwner m id = elim m [ C c ↦ c.log.id ≡ id | S s ↦ ⊥ ]
+
+-- Extends keeps it.
+pub owner-ext : (m m' : Machine) (id : ℕ) → Extends m m' → ClientOwner m id → ClientOwner m' id
+owner-ext (C c) (C c') id e h = grind (e.1, h)
+owner-ext (C c) (S s) id e h = absurd e
+owner-ext (S s) m' id e h = absurd h
+
 -- `ClientTls`'s invariant, over the engine's `complete` flag and role state m: n completions
 -- so far, and the kept facts.
 abbrev pub ClientRun : Bool → Machine → ℕ → Option Facts → Type 0

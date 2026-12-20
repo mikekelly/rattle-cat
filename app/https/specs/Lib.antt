@@ -8,4 +8,4 @@ pub mod Feed
 pub mod Run
 
 pub from Rattle.cat_https.specs.Model use *
-pub from Rattle.cat_https.specs.Run use ClientRun
+pub from Rattle.cat_https.specs.Run use ClientRun, ClientOwner

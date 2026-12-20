@@ -381,12 +381,14 @@ pub struct ClientTls {
     tls: TClient,
     hcs: usize,
     facts: Option<HandshakeFacts>,
+    log_id: u64,
     ghost run: { specs.ClientRun tls.e.conn.complete tls.e.m hcs facts },
+    ghost owner: { specs.ClientOwner tls.e.m log_id },
 }
 
 impl Model for ClientTls {
-    ghost Value = { Bool × tlstypes.Machine × ℕ × Option tsp.Facts };
-    ghost ClientTls = { λ tls hcs facts. (tls.e.conn.complete, tls.e.m, hcs, facts) };
+    ghost Value = { Bool × tlstypes.Machine × ℕ × Option tsp.Facts × ℕ };
+    ghost ClientTls = { λ tls hcs facts log_id. (tls.e.conn.complete, tls.e.m, hcs, facts, log_id) };
 }
 
 impl ClientTls {
@@ -394,8 +396,14 @@ impl ClientTls {
     #[partial]
     pub fn new(cfg: ClientConfig, log: CryptoLog, e: ClientEntropy) -> ClientTls
         ensures { (result.2 ≡ 0) × (result.3 ≡ None) }
+        // D2's `Client::new` contract, carried: a client machine under exactly `cfg`, and the
+        // log's identity; with every later step's `extends`, the configuration and log identity
+        // of every later state.
+        ensures config { tlss.CCfgIs result.1 cfg }
+        ensures log { (result.4 ≡ log.id) × (result.0 ≡ false) }
     {
-        ClientTls { tls: TClient::new(cfg, log, e), hcs: 0, facts: None }
+        let log_id = log.id();
+        ClientTls { tls: TClient::new(cfg, log, e), hcs: 0, facts: None, log_id }
     }
 
     /// One `Client::step`. A `HandshakeComplete` is not returned: its facts are kept (the first
@@ -407,6 +415,10 @@ impl ClientTls {
         // No application data before the completion, on this concrete run from `Client::new`:
         // a step returns AppData only if this engine's completion facts were already kept.
         ensures order { (tlss.apps result.1 ≡ 0) ⊎ ((f : tsp.Facts) × (self.old.3 ≡ Some f)) }
+        // D2's `extends`, carried: same configuration and log identity, log and transcript only
+        // appended to.
+        ensures extends { tlss.Extends self.old.1 self.new.1 }
+        ensures same_log { self.new.4 ≡ self.old.4 }
     {
         let TStep { consumed, actions } = self.tls.step(ev, now);
         let mut rest = actions;
@@ -451,13 +463,23 @@ impl ClientTls {
     pub fn run(&self)
         ensures run { specs.ClientRun self.now.0 self.now.1 self.now.2 self.now.3 }
     {
-        let ClientTls { tls, hcs, facts } = self;
+        let ClientTls { tls, hcs, facts, log_id } = self;
     }
 
     /// E's request queue to TLS, through `ClientRead::send`, once this engine has completed
     /// (otherwise `Idle`, nothing sent).
     #[partial]
-    pub fn send(&mut self, read: &mut ClientRead, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent {
+    pub fn send(&mut self, read: &mut ClientRead, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures extends { tlss.Extends self.old.1 self.new.1 }
+        ensures same_log { self.new.4 ≡ self.old.4 }
+        // ClientRead::send's equations, carried (D2 exports no accepted-byte equation of its own:
+        // F-CR9's accepted sends are Open).
+        ensures accepted {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
+            → (sent.new ≡ sent.old ++ take k (drop read.old.acked read.old.req))
+              × ((read.new.http, st) ≡ eng.client_step read.old.http (eng.CWritten k))
+        }
+    {
         match &self.facts {
             Some(f) => read.send(&mut self.tls, f, sent, acts, now),
             None => Sent::Idle,

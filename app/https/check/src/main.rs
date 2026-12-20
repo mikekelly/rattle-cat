@@ -290,6 +290,9 @@ fn check_exchange(o: &Outcome) -> Result<(), String> {
     if o.server.app_eof() != Some(true) || o.client.app_eof() != Some(true) {
         return Err(format!("closure: client {:?} server {:?}", o.client.app_eof(), o.server.app_eof()));
     }
+    if !o.server.http_dispatched() || !o.server.http_responded() || !o.client.http_delivered() {
+        return Err(String::from("success observations missing on a completed exchange"));
+    }
     if o.client.sent().is_empty() || o.server.sent().is_empty() {
         return Err(String::from("nothing sent"));
     }
@@ -379,6 +382,9 @@ fn main() -> u8 {
                     v = Err(format!("admitted {} of {} sent", o.server.admitted().len(), o.client.sent().len()));
                 } else if o.server.admitted() != &o.client.sent()[..o.server.admitted().len()] {
                     v = Err(String::from("admitted is not a prefix of what the client sent"));
+                } else if o.server.http_dispatched() || o.server.http_responded() {
+                    // CR-9 #3, negative: a truncated request earns no http_server success.
+                    v = Err(String::from("a truncated request counted as served"));
                 }
                 report(n, v, &mut failures);
             }
@@ -398,7 +404,8 @@ fn main() -> u8 {
             if k > 0 {
                 server.net_written(k, NOW);
             }
-            if server.alert().is_none() || server.facts().is_some() || !server.admitted().is_empty() || server.take_request().is_some() {
+            if server.alert().is_none() || server.facts().is_some() || !server.admitted().is_empty() || server.take_request().is_some()
+                || server.http_dispatched() || server.http_responded() {
                 return Err(format!("alert {:?} facts {} admitted {}", server.alert(), server.facts().is_some(), server.admitted().len()));
             }
             if !server.finished() {
@@ -421,6 +428,9 @@ fn main() -> u8 {
                     v = Err(format!("client eof {:?}", o.client.app_eof()));
                 } else if o.client.http_failure().is_none() {
                     v = Err(String::from("E did not fail"));
+                } else if o.client.http_delivered() {
+                    // CR-9 #3, negative: a truncated response earns no http_client success.
+                    v = Err(String::from("a truncated response counted as delivered"));
                 }
                 report(n, v, &mut failures);
             }
@@ -468,7 +478,8 @@ fn loopback(w: &mut World, name: &str) -> Result<(), String> {
     let (ended, fetch) = origin_with_health(&mut srv, &mut w.ids, &mut answer, &start, &mut make, &check, deadline, 60);
     let f = fetch.ok_or("no fetch")?;
     if refuse {
-        if f.accepted != Some(false) || f.response.is_some() || srv.dispatched != 0 {
+        if f.accepted != Some(false) || f.response.is_some() || srv.dispatched != 0 || f.link.conn.http_delivered()
+            || ended.iter().any(|l| l.conn.http_dispatched() || l.conn.http_responded()) {
             return Err(format!("accepted {:?} response {} dispatched {}", f.accepted, f.response.is_some(), srv.dispatched));
         }
         return Ok(());
