@@ -4,10 +4,15 @@ from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use List, [], cond, true, false, ℕ, ◌++◌, ◌+◌, ◌≡◌, ◌∷◌, ◌<◌, ◌⊎◌, inl, inr
 from Rattle.cat_acme_twin.specs.State use Config, EntryId, State, Stored, SignRecord, IssuerId, Root, Intermediate, Tbs, bytes_eqb, names_eqb, issuer_eqb, tbs_eqb
 from native.Bool use eqb-eq-true_iff
-from native.List use get_elem?
+from native.List use get_elem?, lengths
 from std.Path use sym, ap
 from RattleGenerated.Prelude use Option, Some, None, eqb
-from Rattle.cat_dispatch.specs.Dispatch use commit_entry, timed, Grown
+from Rattle.cat_dispatch.specs.Dispatch use commit_entry, timed, Grown, DerInv, Issued
+from Rattle.cat_signer.specs use Info, prepared_for
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_front, at_end, at_bound
+from Rattle.cat_acme_twin.specs.Op use SignerRun, SignerDrop, SignerResult, run_record, has_token
+from Rattle.cat_acme_twin.specs.State use Token
+from RattleGenerated.Prelude use ◌<◌, ◌≤◌, ◌≢◌, length
 from Rattle.cat_acme_twin.specs.State use Op, OpId, Reservation, Stage, Executed, Uncertain, Outcome, stage_is, op_at, Reply, Ok200, OrderR, Applied
 from Rattle.cat_acme_twin.specs.Op use record_matches, commit_if, with_op, Completion, Finding, Step, PolicyResult, PolicyLost, SignExecuted, SignNotExecuted, SignCompleted, Reconcile, Signed, SignFailed, SignUncertain, FoundSignature, NotSigned
 from Rattle.cat_acme_twin.specs.Acme use expire
@@ -150,3 +155,118 @@ step-store cfg s (OpIn (Reconcile o (FoundSignature sig e))) now =
           (λ p. commit_if-store (expire now s) o p sig e Applied)) [
     inl a ↦ inl a
   | inr g ↦ inr ((sig, e), refl, g) ]
+
+-- ---- (f) The DER store relation across the dispatcher's steps.
+
+pub der-empty : (s : State) (i : Info) → s.records ≡ [] → s.store ≡ [] → DerInv s i [] []
+der-empty s i hr hs =
+  (grind (hr),
+   λ e r h ok. absurd (grind (hr, h)),
+   grind (hs),
+   λ k x h. absurd (grind (hs, h)))
+
+pub der-same : (s s2 : State) (i : Info) (is : List (Option Issued)) (cs : List ℕ)
+  → DerInv s i is cs → s2.records ≡ s.records → s2.store ≡ s.store → DerInv s2 i is cs
+der-same s s2 i is cs inv hr hs =
+  (grind (inv.0, hr),
+   λ e r h ok. inv.1 e r (grind (h, hr)) ok,
+   grind (inv.2, hs),
+   λ k x h. let w = inv.3 k x (grind (h, hs)) in (w.0, w.1, w.2, grind (w.3, hr), w.4, w.5, w.6))
+
+pub get-below : {A : Type 0} (xs : List A) (k : ℕ) (z : A) → get_elem? xs k ≡ Some z → k < length xs
+get-below [] k z h = absurd (grind (h))
+get-below (x ∷ xs) zero z h = grind
+get-below (x ∷ xs) (suc k) z h = grind (get-below xs k z (grind (h)))
+
+pub get-append : {A : Type 0} (xs : List A) (y z : A) (k : ℕ) → get_elem? (xs ++ [ y ]) k ≡ Some z
+  → ((k < length xs) × (get_elem? xs k ≡ Some z)) ⊎ ((k ≡ length xs) × (z ≡ y))
+get-append [] y z zero h = inr (refl, grind (h))
+get-append [] y z (suc k) h = absurd (grind (h))
+get-append (x ∷ xs) y z zero h = inl (grind, grind (h))
+get-append (x ∷ xs) y z (suc k) h =
+  elim (get-append xs y z k (grind (h))) [
+    inl a ↦ inl (grind (a.0), grind (a.1))
+  | inr b ↦ inr (grind (b.0), b.1) ]
+
+pub get-front : {A : Type 0} (xs : List A) (y z : A) (k : ℕ) → get_elem? xs k ≡ Some z → get_elem? (xs ++ [ y ]) k ≡ Some z
+get-front [] y z k h = absurd (grind (h))
+get-front (x ∷ xs) y z zero h = grind (h)
+get-front (x ∷ xs) y z (suc k) h = grind (get-front xs y z k (grind (h)))
+
+pub get-end : {A : Type 0} (xs : List A) (y : A) → get_elem? (xs ++ [ y ]) (length xs) ≡ Some y
+get-end [] y = refl
+get-end (x ∷ xs) y = grind (get-end xs y)
+
+-- A commit: the store grows by record e's certificate, which `certs` now names.
+pub der-grown : (s s2 : State) (i : Info) (is : List (Option Issued)) (cs : List ℕ) (e : EntryId)
+  → DerInv s i is cs → s2.records ≡ s.records → Grown s s2 e → DerInv s2 i is (cs ++ [ e.ix ])
+der-grown s s2 i is cs e inv hr g =
+  (grind (inv.0, hr),
+   λ e2 r h ok. inv.1 e2 r (grind (h, hr)) ok,
+   grind (inv.2, g.2, lengths),
+   λ k x2 h. elim (get-append s.store g.0 x2 k (grind (h, g.2))) [
+       inl a ↦
+         let w = inv.3 k x2 a.1 in
+         (w.0, w.1, get-front cs e.ix w.0 k w.2, grind (w.3, hr), w.4, w.5, w.6)
+     | inr b ↦
+         (e.ix, g.1, grind (b.0, inv.2, get-end cs e.ix), grind (g.3, hr), g.4, grind (b.1, g.5), grind (b.1, g.6)) ])
+
+-- A production record that signed: B's certificate joins `issued` at its index.
+pub der-signed : (s s2 : State) (i : Info) (is : List (Option Issued)) (cs : List ℕ) (r : SignRecord) (c : Issued)
+  → DerInv s i is cs → s2.store ≡ s.store → s2.records ≡ s.records ++ [ r ]
+  → r.sig ≡ c.2 → prepared_for r.tbs c.1 i → DerInv s2 i (is ++ [ Some c ]) cs
+der-signed s s2 i is cs r c inv hs hr sg pf =
+  (grind (inv.0, hr, lengths),
+   λ e2 r2 h ok. elim (get-append s.records r r2 e2 (grind (h, hr))) [
+       inl a ↦
+         let w = inv.1 e2 r2 a.1 ok in
+         (w.0, get-front is (Some c) (Some w.0) e2 w.1, w.2, w.3)
+     | inr b ↦
+         (c, grind (b.0, inv.0, get-end is (Some c)), grind (b.1, sg), grind (b.1, pf)) ],
+   grind (inv.2, hs),
+   λ k x h.
+     let w = inv.3 k x (grind (h, hs)) in
+     (w.0, w.1, w.2, grind (hr, get-front s.records r w.1 w.0 w.3), w.4, w.5, w.6))
+
+-- A production record that failed: no certificate.
+pub der-failed : (s s2 : State) (i : Info) (is : List (Option Issued)) (cs : List ℕ) (r : SignRecord)
+  → DerInv s i is cs → s2.store ≡ s.store → s2.records ≡ s.records ++ [ r ] → r.ok ≡ false
+  → DerInv s2 i (is ++ [ None ]) cs
+der-failed s s2 i is cs r inv hs hr nok =
+  (grind (inv.0, hr, lengths),
+   λ e2 r2 h ok. elim (get-append s.records r r2 e2 (grind (h, hr))) [
+       inl a ↦
+         let w = inv.1 e2 r2 a.1 ok in
+         (w.0, get-front is None (Some w.0) e2 w.1, w.2, w.3)
+     | inr b ↦ absurd (grind (b.1, ok, nok)) ],
+   grind (inv.2, hs),
+   λ k x h.
+     let w = inv.3 k x (grind (h, hs)) in
+     (w.0, w.1, w.2, grind (hr, get-front s.records r w.1 w.0 w.3), w.4, w.5, w.6))
+
+-- The signer's state update: a run appends one record and leaves the store; a drop leaves both.
+pub signer-run : (s s2 : State) (t : Token) (res : SignerResult) (fx : List _) (out : Outcome)
+  → signer_step s (SignerRun t res) ≡ (s2, fx, out) → (out ≡ Applied)
+  → (s2.store ≡ s.store) × (s2.records ≡ s.records ++ [ run_record t.op t res ])
+signer-run s s2 t res fx out h a = g (has_token t s.tokens) refl
+  where
+    g : (b : Bool) → has_token t s.tokens ≡ b
+      → (s2.store ≡ s.store) × (s2.records ≡ s.records ++ [ run_record t.op t res ])
+    g true r = (grind (h, r), grind (h, r))
+    g false r = absurd (grind (h, r, a))
+
+pub signer-drop : (s s2 : State) (t : Token) (fx : List _) (out : Outcome)
+  → signer_step s (SignerDrop t) ≡ (s2, fx, out) → (s2.store ≡ s.store) × (s2.records ≡ s.records)
+signer-drop s s2 t fx out h = g (has_token t s.tokens) refl
+  where
+    g : (b : Bool) → has_token t s.tokens ≡ b → (s2.store ≡ s.store) × (s2.records ≡ s.records)
+    g true r = (grind (h, r), grind (h, r))
+    g false r = (grind (h, r), grind (h, r))
+
+-- B's serial take changes only the counter, never the issuer information.
+pub take-keeps : (old new : List ℕ × List ℕ × Info × Info × (ℕ × ℕ)) (res : Option (ℕ × ℕ))
+  → ((a : ℕ × ℕ) → res ≡ Some a → (a ≡ old.4) × (new ≡ (old.0, old.1, old.2, old.3, (old.4.0, old.4.1 + 1))))
+  → (res ≡ None → new ≡ old)
+  → new.3 ≡ old.3
+take-keeps old new None t e = grind (e refl)
+take-keeps old new (Some a) t e = grind ((t a refl).1)

@@ -9,6 +9,8 @@ from Rattle.cat_auth.specs.Auth use lowered
 from Rattle.rfc9112.specs.Message use Field
 from Rattle.cat_acme_twin.specs.State use EntryId, State, Stored, SignRecord
 from native.List use get_elem?
+from Rattle.cat_signer.specs use Prepared, Info, prepared_for
+from RattleGenerated.Prelude use length
 from Rattle.cat_acme_twin.specs.Op use OpInput, SignCompleted, Reconcile, Signed, SignFailed, SignUncertain, FoundSignature, NotSigned, PolicyResult, PolicyLost, SignExecuted, SignNotExecuted
 from Rattle.cat_acme_twin.specs.Acme use Input, Request, ChallengeResult, OpIn, SignerIn
 
@@ -68,3 +70,20 @@ abbrev pub Grown : State → State → EntryId → Type 0
 Grown s s2 e =
   (x : Stored) × (r : SignRecord) × (s2.store ≡ s.store ++ [ x ]) × (get_elem? s.records e.ix ≡ Some r)
   × (r.ok ≡ true) × (x.cert.tbs ≡ r.tbs) × (x.cert.sig ≡ r.sig)
+
+-- B's `IssuedCertificate` model: its DER, its preparation, its signature, its log entry.
+abbrev pub Issued : Type 0
+Issued = List ℕ × Prepared × List ℕ × ℕ
+
+-- (f) The DER store relation: every ok production record of s has B's issued certificate (with
+-- its signature, prepared under the issuer i for the record's TBS); every committed certificate
+-- names the ok record whose TBS and signature it holds.
+abbrev pub DerInv : State → Info → List (Option Issued) → List ℕ → Type 0
+DerInv s i issued certs =
+  (length issued ≡ length s.records)
+  × ((e : ℕ) (r : SignRecord) → get_elem? s.records e ≡ Some r → r.ok ≡ true
+     → (c : Issued) × (get_elem? issued e ≡ Some (Some c)) × (r.sig ≡ c.2) × prepared_for r.tbs c.1 i)
+  × (length certs ≡ length s.store)
+  × ((k : ℕ) (x : Stored) → get_elem? s.store k ≡ Some x
+     → (e : ℕ) × (r : SignRecord) × (get_elem? certs k ≡ Some e) × (get_elem? s.records e ≡ Some r)
+       × (r.ok ≡ true) × (x.cert.tbs ≡ r.tbs) × (x.cert.sig ≡ r.sig))

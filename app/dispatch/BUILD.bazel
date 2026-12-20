@@ -19,6 +19,7 @@ rattle_library(
         "@rattle_http_shared//rattle_http_shared",
         "@rattle_pki//csr:pki_csr",
         "@rattle_pki//pki:pki_api",
+        "@rattle_pki//spec:pki_spec",
         "@rattle_pki//x509:pki_x509",
     ],
     visibility = ["//visibility:public"],

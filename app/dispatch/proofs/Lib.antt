@@ -5,14 +5,28 @@ from Rattle.core.specs.Lemmas.Auto use auto, with_lists
 from std.List use append-nil, append_assoc
 from Rattle.cat_dispatch.specs.Lemmas use nonce_count-append
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
-from Rattle.core.specs.Lemmas.Unsafe.Elements use at_end
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_end, has_some
+from native.List use lengths
 from Rattle.rattle_http_shared.specs.Msg use csr_self
 from Rattle.cat_acme.contracts use State-read-Hidden
 from Rattle.rattle_http_shared.contracts use keys-Public65-read-Hidden, keys-AccountKey-read-Hidden, sig-CryptoLog-read-Hidden, sig-LogIds-read-Hidden
 from Rattle.cat_nonce.contracts use NonceStore-read-Hidden
 from Rattle.pki_csr.contracts use VerifiedCsr-read-Hidden
+from Rattle.pki_api.contracts use IssuedCertificate-read-Hidden
 from Rattle.cat_signer.contracts use Signer-read-Hidden
+from Rattle.cat_dispatch.specs.Lemmas use der-empty, der-same, der-grown, der-signed, der-failed, step-records, step-store, take-keeps, signer-run, signer-drop
+from Rattle.cat_dispatch.specs.Dispatch use DerInv
+from Rattle.cat_acme_twin.specs.Acme use step
+from Rattle.cat_acme_twin.specs.Op use run_record, Produced, SignerError
+from Rattle.cat_signer.specs use prepared_for
+from std.Path use ap, sym, refl
+from RattleGenerated.Prelude use inl, inr, ◌≡◌, [], length, ◌<◌
+from Rattle.rattle_http_shared.contracts use keys-TlsLeafKey-read-Hidden
+from Rattle.pki_x509.contracts use issue-IssuerIds-read-Hidden, issue-SerialAlloc-read-Hidden, issue-PreparedCertificate-read-Hidden
+from Rattle.cat_acme.contracts use SignAuthorization-read-Hidden
 from Rattle.cat_dispatch.crate.needs use
+    impl-Ca-bootstrap-invariant_of-core-goal, step-invariant_of-result-3-goal,
+    execute-invariant_of-result-in-Produced-goal, execute-invariant_of-result-in-Failed-2-goal, cert_der-returns-goal,
     dispatch-finalize_input-i-requires-clause-verified-goal,
     impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-account-loop-i-preserved-goal,
     impl-KeyLookup-for-Keys-known_key-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-known_key-loop-i-preserved-goal
@@ -56,8 +70,115 @@ impl-KeyLookup-for-Keys-known_key-loop-i-preserved known =
 pub dispatch-finalize_input-i-requires-clause-verified {𝓁}
   : ⦃h1 : State-read-Hidden {𝓁}⦄ → ⦃h2 : keys-Public65-read-Hidden {𝓁}⦄ → ⦃h3 : keys-AccountKey-read-Hidden {𝓁}⦄
   → ⦃h4 : sig-CryptoLog-read-Hidden {𝓁}⦄ → ⦃h5 : sig-LogIds-read-Hidden {𝓁}⦄ → ⦃h6 : NonceStore-read-Hidden {𝓁}⦄
-  → ⦃h7 : VerifiedCsr-read-Hidden {𝓁}⦄ → ⦃h8 : Signer-read-Hidden {𝓁}⦄
+  → ⦃h7 : VerifiedCsr-read-Hidden {𝓁}⦄ → ⦃h8 : IssuedCertificate-read-Hidden {𝓁}⦄ → ⦃h9 : Signer-read-Hidden {𝓁}⦄
   → dispatch-finalize_input-i-requires-clause-verified-goal {𝓁}
 dispatch-finalize_input-i-requires-clause-verified generics known =
   let ok = known.verify_csr.ensures.ok known.in-Ok-verify_csr.field-0 known.in-Ok-verify_csr.is in
   (csr_self ok.0.0, ok.0.1, grind (ok.7, ok.8, at_end))
+
+-- (f) The bootstrap state has no record and no store: the DER store starts empty.
+pub impl-Ca-bootstrap-invariant_of-core {𝓁}
+  : ⦃h1 : State-read-Hidden {𝓁}⦄ → ⦃h2 : keys-TlsLeafKey-read-Hidden {𝓁}⦄ → ⦃h3 : sig-LogIds-read-Hidden {𝓁}⦄
+  → ⦃h4 : NonceStore-read-Hidden {𝓁}⦄ → ⦃h5 : VerifiedCsr-read-Hidden {𝓁}⦄ → ⦃h6 : issue-IssuerIds-read-Hidden {𝓁}⦄
+  → ⦃h7 : IssuedCertificate-read-Hidden {𝓁}⦄ → ⦃h8 : Signer-read-Hidden {𝓁}⦄
+  → impl-Ca-bootstrap-invariant_of-core-goal {𝓁}
+impl-Ca-bootstrap-invariant_of-core generics known =
+  let r = known.in-Some.field-0 in
+  let st = known.bootstrap.ensures.state r known.in-Some.is known.production_config-cfg.result in
+  let hs = known.into_parts-state.ensures.value in
+  let e0 = der-empty known.into_parts-state.result.0 r.0.3 (grind (st, hs)) (grind (st, hs)) in
+  record { der = grind (e0, known.new.ensures.value, known.new-2.ensures.value) }
+
+-- (f) After one transition: the records are A's timed input's (unchanged); the store is unchanged
+-- or grown by the commit that the input names, which `certs` now records; the issuer
+-- information is the signer's, whatever the serial take did.
+pub step-invariant_of-result-3 {𝓁}
+  : ⦃h1 : SignAuthorization-read-Hidden {𝓁}⦄ → ⦃h2 : State-read-Hidden {𝓁}⦄ → ⦃h3 : issue-SerialAlloc-read-Hidden {𝓁}⦄
+  → ⦃h4 : IssuedCertificate-read-Hidden {𝓁}⦄ → ⦃h5 : Signer-read-Hidden {𝓁}⦄
+  → step-invariant_of-result-3-goal {𝓁}
+step-invariant_of-result-3 generics known =
+  let inv = known.ranges.core-invariant.der in
+  let eqn = known.transition-effects.ensures.value in
+  let tm = known.timed-_timed.ensures in
+  let hr = step-records known.args.core.pair.cfg known.args.core.pair.acme known.args.input known.now-now.result
+             (grind (tm.value, tm.always)) in
+  let hr2 : known.borrow-transition.new.records ≡ known.args.core.pair.acme.records = grind (eqn, hr) in
+  let gs = step-store known.args.core.pair.cfg known.args.core.pair.acme known.args.input known.now-now.result in
+  let i3 : known.if-after-before.signer.3 ≡ known.args.core.pair.signer.3 =
+    elim known.if-after-before.branch [
+      inl way ↦ grind (way.signer-is)
+    | inr way ↦ grind (way.signer-is,
+        take-keeps known.args.core.pair.signer way.borrow-take_serial.new way.take_serial-alloc.result
+          way.take_serial-alloc.ensures.taken way.take_serial-alloc.ensures.exhausted) ] in
+  let d : DerInv known.borrow-transition.new known.args.core.pair.signer.3 known.args.core.issued known.if-store_count-held.certs =
+    elim known.if-store_count-held.branch [
+      inl way ↦ elim way.match-named.branch [
+          inl w2 ↦ elim gs [
+              inl same ↦ absurd (way.if-store_count-held.is (grind (same, eqn, known.store_count.ensures.value, known.store_count-held.ensures.value)))
+            | inr g ↦
+                let ce : g.0.1.ix ≡ w2.in-Some.field-0 = grind (g.1, w2.in-Some.is, known.commit_entry-named.ensures.value) in
+                let dg = der-grown known.args.core.pair.acme known.borrow-transition.new known.args.core.pair.signer.3
+                           known.args.core.issued known.args.core.certs g.0.1 inv hr2 (grind (g.2, eqn)) in
+                grind (dg, ce, w2.certs-is, way.certs-is, w2.push.ensures.value) ]
+        | inr w2 ↦ elim gs [
+              inl same ↦ absurd (way.if-store_count-held.is (grind (same, eqn, known.store_count.ensures.value, known.store_count-held.ensures.value)))
+            | inr g ↦ absurd (grind (g.1, w2.in-None.is, known.commit_entry-named.ensures.value)) ] ]
+    | inr way ↦ elim gs [
+          inl same ↦ grind (der-same known.args.core.pair.acme known.borrow-transition.new known.args.core.pair.signer.3
+                              known.args.core.issued known.args.core.certs inv hr2 (grind (same, eqn)), way.certs-is)
+        | inr g ↦ absurd (grind (g.2.2, eqn, way.if-store_count-held.is, known.store_count.ensures.value,
+                                 known.store_count-held.ensures.value, lengths)) ] ] in
+  record { der = grind (d, i3) }
+
+-- (f) A production record that signed: B's certificate joins the store's `issued` at the
+-- record's index, with its signature and its preparation for the record's TBS (F-M1's `produced`).
+pub execute-invariant_of-result-in-Produced {𝓁}
+  : ⦃h1 : SignAuthorization-read-Hidden {𝓁}⦄ → ⦃h2 : State-read-Hidden {𝓁}⦄ → ⦃h3 : sig-LogIds-read-Hidden {𝓁}⦄
+  → ⦃h4 : issue-PreparedCertificate-read-Hidden {𝓁}⦄ → ⦃h5 : IssuedCertificate-read-Hidden {𝓁}⦄ → ⦃h6 : Signer-read-Hidden {𝓁}⦄
+  → execute-invariant_of-result-in-Produced-goal {𝓁}
+execute-invariant_of-result-in-Produced generics known =
+  let inv = known.ranges.core-invariant.der in
+  let p = known.execute-_ran.ensures.produced known.in-Produced.field-0 known.in-Produced.field-1 known.in-Produced.field-2 known.in-Produced.is in
+  let sr = signer-run known.args.core.pair.acme known.borrow-execute.new known.args.auth (Produced known.in-Produced.field-0) [] known.execute-_ran.result.0 p.4 p.3 in
+  let c1 : known.in-Produced.field-2.1 ≡ known.args.prepared = grind (p.1) in
+  let c2 : known.in-Produced.field-2.2 ≡ known.in-Produced.field-0 = grind (p.1) in
+  let pf : prepared_for known.args.auth.tbs known.in-Produced.field-2.1 known.args.core.pair.signer.3 = rw c1 p.5 in
+  let d = der-signed known.args.core.pair.acme known.borrow-execute.new known.args.core.pair.signer.3 known.args.core.issued known.args.core.certs
+            (run_record known.args.auth.op known.args.auth (Produced known.in-Produced.field-0)) known.in-Produced.field-2
+            inv sr.0 sr.1 (sym c2) pf in
+  record { der = grind (d, known.push.ensures.value, known.execute-_ran.ensures.signer) }
+
+-- (f) A production record that failed: no certificate.
+pub execute-invariant_of-result-in-Failed-2 {𝓁}
+  : ⦃h1 : SignAuthorization-read-Hidden {𝓁}⦄ → ⦃h2 : State-read-Hidden {𝓁}⦄ → ⦃h3 : sig-LogIds-read-Hidden {𝓁}⦄
+  → ⦃h4 : issue-PreparedCertificate-read-Hidden {𝓁}⦄ → ⦃h5 : IssuedCertificate-read-Hidden {𝓁}⦄ → ⦃h6 : Signer-read-Hidden {𝓁}⦄
+  → execute-invariant_of-result-in-Failed-2-goal {𝓁}
+execute-invariant_of-result-in-Failed-2 generics known =
+  let inv = known.ranges.core-invariant.der in
+  let p = known.execute-_ran.ensures.failed known.in-Failed.field-0 known.in-Failed.is in
+  let sr = signer-run known.args.core.pair.acme known.borrow-execute.new known.args.auth SignerError [] known.execute-_ran.result.0 p.3 p.2 in
+  let d = der-failed known.args.core.pair.acme known.borrow-execute.new known.args.core.pair.signer.3 known.args.core.issued known.args.core.certs
+            (run_record known.args.auth.op known.args.auth SignerError) inv sr.0 sr.1 refl in
+  record { der = grind (d, known.push-in-Failed.ensures.value, known.execute-_ran.ensures.signer) }
+
+-- (f) I-5: the DER that `cert_der` lends for certificate k is B's `encode_cert(p.tbs, 87, sig)`
+-- of the certificate that the DER store holds for k's record, whose signature is the committed
+-- certificate's and whose preparation is B's encoding of the committed TBS.
+pub cert_der-returns {𝓁}
+  : ⦃h1 : State-read-Hidden {𝓁}⦄ → ⦃h2 : IssuedCertificate-read-Hidden {𝓁}⦄ → ⦃h3 : Signer-read-Hidden {𝓁}⦄
+  → cert_der-returns-goal {𝓁}
+cert_der-returns known =
+  elim known.match-deref.branch [
+    inl way ↦
+      let inv = known.ranges.core-invariant.der in
+      let hk : known.args.k < length known.args.core.now.pair.acme.store =
+        grind (known.if-k-len.is, known.len.ensures.value, inv.2) in
+      let xs = has_some known.args.core.now.pair.acme.store known.args.k hk in
+      let w = inv.3 known.args.k xs.0 xs.1 in
+      let ee : w.0 ≡ known.element-value.value = grind (w.2, known.element-value.is, known.deref-e.ensures.value) in
+      let v = inv.1 w.0 w.1 w.3 w.4 in
+      let cc : v.0 ≡ way.in-Some.field-0 =
+        grind (v.1, ee, known.element-value-2.is, known.deref.ensures.value, way.in-Some.is) in
+      rw (way.value-is)
+        (xs.0, xs.1, way.in-Some.field-0, way.der.ensures.assembled, grind (w.6, v.2, cc), rw (w.5, sym cc) v.3)
+  | inr way ↦ rw (way.value-is) tt ]

@@ -18,12 +18,13 @@ use core::marker::Model;
 use cat_acme::acme::{transition, AcmeRequest, Input, Operation, Principal as APrincipal, Validity};
 use cat_acme::{
     AccountId, AuthzId, CertId, ChallengeId, Completion, Config, Csr, CsrError, Decision, Effect,
-    HttpReply, OpId, OpInput, OrderId, Outcome, Policy, Problem, Profile, SignAuthorization, SignError, State,
+    HttpReply, OpId, OpInput, OrderId, Outcome, Policy, Problem, Profile, Resource, SignAuthorization, SignError, State,
 };
 use cat_auth::{authenticate, Payload, Payloads, Principal, Refusal, Route, Target};
 use cat_jose_api::{Jose, KeyLookup, ProtectedNonce};
 use cat_nonce::{NonceSource, NonceStore};
 use cat_signer::{Executed, Signer};
+use pki_api::IssuedCertificate;
 use cat_wire::render;
 use cat_wire::route::{route, Endpoint};
 use cat_wire::{Allow, CType, Head, Rendered};
@@ -36,6 +37,8 @@ use rattle_http_shared::sig::{self, CryptoLog, LogIds};
 ghost { from Rattle.cat_acme_twin.specs.State use bytes_eqb };
 ghost { use Rattle.rfc9112.specs.Message as msg };
 ghost { use Rattle.cat_acme.specs.Fixture as fixture };
+ghost { use Rattle.cat_signer.specs as signer_specs };
+ghost { use Rattle.pki_spec.specs.X509 as x509 };
 ghost { use Rattle.rattle_http_shared.specs.Sig as sg };
 ghost { use Rattle.rattle_http_shared.types as ht };
 ghost { from native.List use get_elem? };
@@ -101,16 +104,29 @@ pub enum Dispatched {
 /// (F-R2 B5): B's intermediate serial counter is A's `next_serial.intermediate`, and the
 /// configuration's serial limit is phase 1's 2^63; and the **production configuration** (PLAN.md
 /// §A.10, F-R2 B7): the configuration is the twin's `phase1 policy example.test cat.test
-/// not_after` with the bootstrap intermediate's `notAfter` (the issuer binding). A `Core` is
-/// rebuilt (and the invariants proved) after every transition and every signer execution.
+/// not_after` with the bootstrap intermediate's `notAfter` (the issuer binding). Rebuilt (and the
+/// invariants proved) after every transition and every signer execution.
 #[derive(Drop)]
-pub struct Core {
+pub struct Pair {
     acme: State,
     signer: Signer,
     cfg: Config,
     ghost serials: { signer.4.1 ≡ acme.next_serial.intermediate.value },
     ghost limit: { cfg.serial_limit ≡ 9223372036854775808 },
     ghost production: { cfg ≡ specs.st.phase1 cfg.policy fixture.example_test fixture.cat_test signer.3.4 },
+}
+
+/// The pair and the **DER store** (F-R2 B4, I-5; `specs.DerInv`): B's issued certificate per
+/// signer record (A's `EntryId`; `None` for a record that failed), and the record that each
+/// committed certificate (A's `CertId`) was committed from. Every ok production record has B's
+/// certificate, with its signature, prepared under the bootstrap intermediate for the record's
+/// TBS; every committed certificate names the ok record whose TBS and signature it holds.
+#[derive(Drop)]
+pub struct Core {
+    pair: Pair,
+    issued: Vec<Option<IssuedCertificate>>,
+    certs: Vec<usize>,
+    ghost der: { specs.DerInv pair.acme pair.signer.3 issued certs },
 }
 
 /// The CA. `core` is `None` only while a dispatch holds it (never between dispatches).
@@ -120,7 +136,6 @@ pub struct Ca {
     core: Option<Core>,
     transitions: u64,
     csrs: Vec<Option<VerifiedCsr>>,
-    ders: Vec<Vec<u8>>,
     validation: Validation,
     inject: Inject,
     base: Vec<u8>,
@@ -315,13 +330,13 @@ impl Ca {
         };
         let (state, leaf_key, root_der, inter_der, leaf_der, _log) = boot.into_parts();
         let cfg = cat_acme::production::production_config(policy, signer.int_info().not_after());
-        let core = Core { acme: state, signer, cfg };
+        let pair = Pair { acme: state, signer, cfg };
+        let core = Core { pair, issued: Vec::new(), certs: Vec::new() };
         let ca = Ca {
             nonces: NonceStore::new(),
             core: Some(core),
             transitions: 0,
             csrs: Vec::new(),
-            ders: Vec::new(),
             validation,
             inject,
             base: copy(base),
@@ -332,7 +347,7 @@ impl Ca {
     /// A's state (read only: counters, orders, the store); `None` never between dispatches.
     pub fn state(&self) -> Option<&State> {
         match &self.core {
-            Some(c) => Some(&c.acme),
+            Some(c) => Some(&c.pair.acme),
             None => None,
         }
     }
@@ -342,9 +357,12 @@ impl Ca {
         self.transitions
     }
 
-    /// The committed DER of certificate k.
+    /// The committed DER of certificate k (the DER store's, `cert_der`).
     pub fn der(&self, k: usize) -> Option<&[u8]> {
-        if k < self.ders.len() { Some(self.ders[k].as_slice()) } else { None }
+        match &self.core {
+            Some(c) => cert_der(c, k),
+            None => None,
+        }
     }
 
     /// Whether the injection point is still armed.
@@ -365,24 +383,36 @@ fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C
     // from the clock, and A's step ran at exactly that time (or, at the counter's end, no step).
     ensures stepped {
         transitions.new ≡ transitions.old + 1
-        → (result.0.acme, result.1, result.2) ≡ specs.acme.step core.cfg core.acme input result.3
+        → (result.0.pair.acme, result.1, result.2) ≡ specs.acme.step core.pair.cfg core.pair.acme input result.3
     }
     ensures saturated { (transitions.new ≡ transitions.old + 1 → ⊥) → (transitions.new ≡ transitions.old) × (result.0 ≡ core) }
-    ensures config { result.0.cfg ≡ core.cfg }
+    ensures config { result.0.pair.cfg ≡ core.pair.cfg }
 {
     let now = clock.now();
     if *transitions == u64::MAX {
         return (core, Vec::new(), Outcome::Reply(HttpReply::Fail(500, Problem::ServerInternal)), now, None);
     }
     *transitions += 1;
-    let Core { acme, signer, cfg } = core;
+    let Core { pair, issued, certs } = core;
+    let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let mut signer = signer;
+    let mut certs = certs;
+    let _timed = timed(&input);
+    let named = commit_entry(&input);
     let before = cat_acme::view::next_intermediate(&acme);
+    let held = cat_acme::view::store_count(&acme);
     let (effects, out) = transition(&mut acme, &cfg, input, now);
     let after = cat_acme::view::next_intermediate(&acme);
     let alloc = if after == before { None } else { signer.take_serial() };
-    (Core { acme, signer, cfg }, effects, out, now, alloc)
+    // (f) A commit (P6, P9) names the record it committed from.
+    if cat_acme::view::store_count(&acme) != held {
+        match named {
+            Some(e) => certs.push(e),
+            None => {}
+        }
+    }
+    (Core { pair: Pair { acme, signer, cfg }, issued, certs }, effects, out, now, alloc)
 }
 
 /// The effects of a step: at most one of each kind (A's rows emit at most one effect).
@@ -399,6 +429,8 @@ enum Pending {
 fn sort(s: &mut State, mut effects: Vec<Effect>, pending: Pending, auth: Option<SignAuthorization>)
     -> (Pending, Option<SignAuthorization>)
     ensures { s.new.next_serial ≡ s.old.next_serial }
+    ensures records { s.new.records ≡ s.old.records }
+    ensures store { s.new.store ≡ s.old.store }
 {
     match effects.pop() {
         None => {
@@ -419,16 +451,18 @@ fn sort(s: &mut State, mut effects: Vec<Effect>, pending: Pending, auth: Option<
 
 /// A step's effects on the core: the pending work and any authorization.
 fn sorted(core: Core, effects: Vec<Effect>) -> (Core, Pending, Option<SignAuthorization>) {
-    let Core { acme, signer, cfg } = core;
+    let Core { pair, issued, certs } = core;
+    let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let (p, a) = sort(&mut acme, effects, Pending::Nothing, None);
-    (Core { acme, signer, cfg }, p, a)
+    (Core { pair: Pair { acme, signer, cfg }, issued, certs }, p, a)
 }
 
 /// An authorization dropped unexecuted (`SignerDrop`), and a serial that no preparation took
 /// (never: every allocation here is P1's or P1b's) consumed on a refused preparation.
 fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc>) -> Core {
-    let Core { acme, signer, cfg } = core;
+    let Core { pair, issued, certs } = core;
+    let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     if let Some(a) = auth {
         let _ = cat_acme::signer::record_signer_drop(&mut acme, a);
@@ -436,7 +470,7 @@ fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc
     if let Some(a) = alloc {
         burn(signer.int_info(), a);
     }
-    Core { acme, signer, cfg }
+    Core { pair: Pair { acme, signer, cfg }, issued, certs }
 }
 
 /// A step whose only expected result is its outcome (no `Sign`, no allocation).
@@ -465,12 +499,12 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
         let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::PolicyLost(op)), clock);
         return (core, out, false);
     }
-    let d = decide(core.cfg.policy);
+    let d = decide(core.pair.cfg.policy);
     let denied = match d {
         Decision::Deny => true,
         Decision::Approve(_) => false,
     };
-    let pin = policy_input(&core.cfg, op);
+    let pin = policy_input(&core.pair.cfg, op);
     let (core, fx, out, now, alloc) = step(core, &mut ca.transitions, pin, clock);
     let (core, _, auth) = sorted(core, fx);
     let auth = match auth {
@@ -483,9 +517,9 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
                     let profile = pki_api::leaf::ApprovedLeafProfile {};
                     match csr_of(&ca.csrs, op) {
                         Some(v) => {
-                            let _ = pki_api::leaf::prepare_leaf(v, core.signer.int_info(), a, now, &profile);
+                            let _ = pki_api::leaf::prepare_leaf(v, core.pair.signer.int_info(), a, now, &profile);
                         }
-                        None => burn(core.signer.int_info(), a),
+                        None => burn(core.pair.signer.int_info(), a),
                     }
                     core
                 }
@@ -504,9 +538,9 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
     };
     let profile = pki_api::leaf::ApprovedLeafProfile {};
     let prepared = match csr_of(&ca.csrs, op) {
-        Some(v) => pki_api::leaf::prepare_leaf(v, core.signer.int_info(), alloc, now, &profile),
+        Some(v) => pki_api::leaf::prepare_leaf(v, core.pair.signer.int_info(), alloc, now, &profile),
         None => {
-            burn(core.signer.int_info(), alloc);
+            burn(core.pair.signer.int_info(), alloc);
             Err(pki_x509::issue::IssueError::Validity)
         }
     };
@@ -526,26 +560,22 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
     }
     let (core, executed) = execute(core, ids, auth, prepared, e);
     match executed {
-        Executed::Produced(sig, entry, cert) => {
+        Ran::Produced(sig, entry) => {
             let (core, _, _) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignExecuted(op)), clock);
             if let Inject::AfterSigning = ca.inject {
                 ca.inject = Inject::None;
                 let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignCompleted(op, Completion::SignUncertain)), clock);
                 return (core, out, false);
             }
-            let k = cat_acme::view::store_count(&core.acme);
             let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignCompleted(op, Completion::Signed(sig, entry))), clock);
-            if cat_acme::view::store_count(&core.acme) > k && ca.ders.len() == k {
-                ca.ders.push(copy(cert.der()));
-            }
             (core, out, false)
         }
-        Executed::Failed(_) => {
+        Ran::Failed => {
             let (core, _, _) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignExecuted(op)), clock);
             let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignCompleted(op, Completion::SignFailed(SignError { code: 1 }))), clock);
             (core, out, false)
         }
-        Executed::Dropped(_) => {
+        Ran::Dropped => {
             let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
             (core, out, false)
         }
@@ -554,13 +584,86 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
 
 /// The signer's one execution of an authorization (F-M1's `Signer::execute`), on the core.
 fn execute<E: Entropy>(core: Core, ids: &mut LogIds, auth: SignAuthorization, prepared: PreparedCertificate, e: &mut E)
-    -> (Core, Executed)
+    -> (Core, Ran)
 {
-    let Core { acme, signer, cfg } = core;
+    let Core { pair, issued, certs } = core;
+    let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let mut signer = signer;
+    let mut issued = issued;
     let (_ran, _log, executed) = signer.execute(ids, &mut acme, auth, prepared, e);
-    (Core { acme, signer, cfg }, executed)
+    match executed {
+        Executed::Produced(sig, entry, cert) => {
+            issued.push(Some(cert));
+            (Core { pair: Pair { acme, signer, cfg }, issued, certs }, Ran::Produced(sig, entry))
+        }
+        Executed::Failed(_) => {
+            issued.push(None);
+            (Core { pair: Pair { acme, signer, cfg }, issued, certs }, Ran::Failed)
+        }
+        Executed::Dropped(_) => (Core { pair: Pair { acme, signer, cfg }, issued, certs }, Ran::Dropped),
+    }
+}
+
+/// What one execution did, as the resolution needs it (the issued certificate stays in the
+/// core's DER store).
+#[derive(Drop)]
+enum Ran {
+    Produced(Vec<u8>, cat_acme::EntryId),
+    Failed,
+    Dropped,
+}
+
+/// Every input that `transition` takes is one of A's timed inputs.
+#[total]
+fn timed(i: &Input) -> bool
+    ensures { result ≡ specs.timed i.now }
+    ensures always { result ≡ true }
+{
+    match i {
+        Input::Request(_, _) => true,
+        Input::ChallengeResult(_, _, _) => true,
+        Input::OpIn(_) => true,
+    }
+}
+
+/// The entry that a commit input names (P6's and P9's), as `specs.commit_entry`.
+#[total]
+fn commit_entry(i: &Input) -> Option<usize>
+    ensures { result ≡ elim (specs.commit_entry i.now) [ None ↦ None | Some p ↦ Some p.1.ix ] }
+{
+    match i {
+        Input::OpIn(OpInput::SignCompleted(_, Completion::Signed(_, e))) => Some(e.ix),
+        Input::OpIn(OpInput::Reconcile(_, cat_acme::Finding::FoundSignature(_, e))) => Some(e.ix),
+        _ => None,
+    }
+}
+
+/// (f) The DER store's certificate k (I-5: the only source of rendered certificate bytes): B's
+/// assembled DER, `encode_cert(prepared.tbs, 87, sig)`, whose signature is the committed
+/// certificate's and whose preparation is B's encoding of the committed TBS under the bootstrap
+/// intermediate.
+fn cert_der(core: &Core, k: usize) -> Option<&[u8]>
+    ensures {
+        elim result [
+          None ↦ ⊤
+        | Some d ↦
+            (x : specs.st.Stored) × (get_elem? core.now.pair.acme.store k ≡ Some x) × (c : specs.Issued)
+            × (d.now ≡ x509.encode_cert c.1.0 87 c.2) × (x.cert.sig ≡ c.2)
+            × signer_specs.prepared_for x.cert.tbs c.1 core.now.pair.signer.3 ]
+    }
+{
+    if k >= core.certs.len() {
+        return None;
+    }
+    let e = core.certs[k];
+    if e >= core.issued.len() {
+        return None;
+    }
+    match &core.issued[e] {
+        Some(c) => Some(c.der()),
+        None => None,
+    }
 }
 
 fn csr_of(csrs: &[Option<VerifiedCsr>], op: OpId) -> Option<&VerifiedCsr> {
@@ -795,7 +898,7 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
     url.extend_from_slice(req.target.as_slice());
     let rt = Route { target, url };
     let keys = match &ca.core {
-        Some(c) => Keys::of(&c.acme, ca.base.as_slice(), match target { Target::NewAccount => true, _ => false }),
+        Some(c) => Keys::of(&c.pair.acme, ca.base.as_slice(), match target { Target::NewAccount => true, _ => false }),
         None => Keys { rows: Vec::new(), jwk: false },
     };
     let a = match authenticate(req, &rt, &mut ca.nonces, &mut log, &keys, jose, dec) {
@@ -836,7 +939,7 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         (Target::Finalize(o), Payload::Finalize(der)) => {
             // B's verify_csr against the order's one name, with A's known keys prohibited, in
             // this dispatch's log.
-            let name = match cat_acme::view::order(&core.acme, OrderId { ix: o }) {
+            let name = match cat_acme::view::order(&core.pair.acme, OrderId { ix: o }) {
                 Some(x) => {
                     if x.names.len() == 1 { Some(copy(x.names[0].as_slice())) } else { None }
                 }
@@ -845,7 +948,7 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
             match name {
                 None => Input::Request(AcmeRequest { principal: who, operation: Operation::Finalize(OrderId { ix: o }, der) }, None),
                 Some(name) => {
-                    let prohibited = cat_acme::view::known_keys(&core.acme);
+                    let prohibited = cat_acme::view::known_keys(&core.pair.acme);
                     match pki_csr::verify_csr(&mut log, der.as_slice(), name.as_slice(), prohibited.as_slice()) {
                         Ok(v) => {
                             let i = finalize_input(&log, who, o, der, &v);
@@ -866,10 +969,10 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         ca.core = Some(core);
         return respond(&mut ca.nonces, ca.base.as_slice(), src, render::internal(), date, Path::Early);
     }
-    let ops = cat_acme::view::op_count(&core.acme);
+    let ops = cat_acme::view::op_count(&core.pair.acme);
     let (core, pending, out) = step_plain(core, &mut ca.transitions, input, clock);
     // Keep the verified CSR by move beside A's operation (B7).
-    if cat_acme::view::op_count(&core.acme) > ops {
+    if cat_acme::view::op_count(&core.pair.acme) > ops {
         while ca.csrs.len() < ops {
             ca.csrs.push(None);
         }
@@ -906,7 +1009,11 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
                 Target::NewOrder => true,
                 _ => false,
             };
-            render::reply(&core.acme, ca.base.as_slice(), r, location, cursor, denied, ca.ders.as_slice())
+            let cert = match r {
+                HttpReply::Ok200(Resource::CertR(k)) => cert_der(&core, k.ix),
+                _ => None,
+            };
+            render::reply(&core.pair.acme, ca.base.as_slice(), r, location, cursor, denied, cert)
         }
         _ => render::internal(),
     };

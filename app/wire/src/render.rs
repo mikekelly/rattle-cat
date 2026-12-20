@@ -401,8 +401,9 @@ fn visible_orders(s: &State, a: usize) -> Vec<usize> {
 
 /// A's reply, rendered from the dispatch-end state `s`. `location`: the route is newAccount or
 /// newOrder (the reply names the created or existing resource); `cursor`: the orders page;
-/// `denied`: the reply resolves a denied finalize; `ders`: the committed DER per `CertId`.
-pub fn reply(s: &State, base: &[u8], r: HttpReply, location: bool, cursor: Option<usize>, denied: bool, ders: &[Vec<u8>]) -> Rendered {
+/// `denied`: the reply resolves a denied finalize; `cert`: for a `CertR` reply, the committed DER
+/// that the dispatcher's DER store holds for it (I-5: the only source of certificate bytes).
+pub fn reply(s: &State, base: &[u8], r: HttpReply, location: bool, cursor: Option<usize>, denied: bool, cert: Option<&[u8]>) -> Rendered {
     let (status, res) = match r {
         HttpReply::Fail(n, p) => {
             let mut body = Vec::new();
@@ -442,16 +443,15 @@ pub fn reply(s: &State, base: &[u8], r: HttpReply, location: bool, cursor: Optio
             }
             challenge_body(&mut body, s, base, ix)
         }
-        Resource::CertR(CertId { ix }) => {
-            if ix < ders.len() {
+        Resource::CertR(CertId { ix: _ }) => match cert {
+            Some(der) => {
                 h.ctype = CType::Pem;
-                pem_certificate(&mut body, ders[ix].as_slice());
+                pem_certificate(&mut body, der);
                 pem_certificate(&mut body, cat_acme::view::intermediate_der(s));
                 true
-            } else {
-                false
             }
-        }
+            None => false,
+        },
         Resource::OrderListR(AccountId { ix }) => {
             let all = visible_orders(s, ix);
             let start = match cursor {
