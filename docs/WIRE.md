@@ -182,7 +182,9 @@ The account's orders that are not `invalid`, in creation order, 16 per page. Tes
 (`max_orders`); `?cursor=0`, `?cursor=016`, `?cursor=x`, `?cursor=17` with 17 orders and
 `?cursor=256` with 256 are `400 malformed`; another account's page is `403` whatever its cursor.
 
-## Injection points (`--inject POINT`)
+## Injection points (in-memory harness only)
+
+Per-point injection belongs to `memrun`, selected by its `config` line (there is no `--inject` flag); the `ca` driver injects only `response_delivery`, for the `lost_reply` scenario (ACME.md, CR-9).
 
 Each fires once, on the operation named, and is then disarmed. Expected counters
 (emitted/actions/successes/signatures/commits/acks of the finalize's operation) are ACME.md's;

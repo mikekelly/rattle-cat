@@ -88,10 +88,11 @@ CONVENTIONS.md's; "given C's instance" until F-M5's adapter is linked by a prove
 | SHA-256 fingerprints | **Proved, given H-SHA256** for one-shot `sha2::sha256` with length ≤ 2^61 − 1 (C's rattle-sha2 `sha256` worktree `cd39a31`) | `app/wire` |
 | Signer: a fresh one-call log per execution; `Produced sig` iff entry 0 is the ok production entry; the TBS relation; the root key only in bootstrap; serials agree at bootstrap | **Proved** (I-R confinement by encapsulation: Reviewed) | `app/signer` |
 | Dispatcher, exactly as proved: (a) a `Response(_, Refused _)` result leaves the core and the transition counter unchanged; (b) every returned non-directory response has exactly one `Replay-Nonce` field (the field count, not the value's relation to the issued nonce); (c) the `Csr` passed to `transition` carries B's ok CsrSelf entry in this dispatch's fresh log and its DER equals the authenticated payload's; (e) B's intermediate serial counter equals A's after every step, P1b included; (f) the DER store relation and `cert_der` (rendered certificate bytes come only from the committed record's `encode_cert(prepared.tbs, 87, sig)`); (h) `step` samples the clock once and A's step ran at that time | **Proved** | `app/dispatch` |
+| The account-key association for T5 (3): that the account key of O_P, under which the finalize verified, is the key P generated | **Open** (owner F; final composition review finding 10) | THEOREM.md I-9 |
 | Dispatcher run invariant: authentication outcome (incl. `Dropped` after a failed nonce draw), the trace of transition calls, clock samples, preservation of the launch-selected policy across `bootstrap`/`step_plain`/`resolve`/`dispatch`, the issued-nonce relation, response construction; a postcondition tying a successful certificate response to the authenticated owner, the requested certificate id and the exact chain; the history refinement from the authenticated finalize through the stored CSR and the signer execution to the commit | **Open** (not required for phase 1; Astra final review findings 1 and 6) | `app/dispatch` |
 | Dispatcher (d) the configured policy is the only source of every stepped `PolicyResult` (a `requires` of `step`/`step_plain`, the only callers of `transition`), and H8 at the dispatcher (under `DenyAll` no step emits a `Sign`) | **Proved** (`a29e916`; plants f14, f14c, f14b refused by proof) | `app/dispatch`, `docs/PROOFS.md` §F.1 |
 | Dispatcher (g) `acks = sign_actions` at every dispatch boundary | **Tested only** (every memrun trace) | `tests/memrun.py` |
-| Client: at most one finalize; after a lost finalize the requests are a **prefix** of the recovery sequence (HEAD newNonce, POST-as-GET of the order, POST-as-GET of its certificate), and the exact sequence when `Recovered` is reached; `Downloaded`/`Installed` guards; stop on denial; every CA connection pinned to the bootstrap leaf | **Proved** (whether the certificate URL is carried through the trace theorem: see `docs/HANDOFF.md`) | `app/client` |
+| Client: at most one finalize — so no second finalize after a lost reply; **prefix safety**: after a lost finalize the requests are a prefix of the recovery sequence (HEAD newNonce, POST-as-GET of the order, POST-as-GET of its certificate), and a second lost reply stops the client; **exact recovery only on `Recovered`**; `Downloaded`/`Installed` guards; stop on denial; every CA connection pinned to the bootstrap leaf | **Proved** (whether the certificate URL is carried through the trace theorem: see `docs/HANDOFF.md`) | `app/client` |
 | HTTPS adapter: the read direction (E's state is the twin's `feed`/`feed_mixed` of the admitted stream); the write direction (offers are E's output prefix, acknowledged only after TLS consumed them); E is fed only with a `HandshakeFacts` (type-level); the `ClientTls` fold of D2's client steps (role, configuration and log identity as kept in its invariant; `client-history`, `client-at-most-once`, `client-no-early-appdata`) | **Proved**, as stated in `app/https/specs/`; the connection ordering (`conn.rs`) and the relation of TLS AppData to admitted HTTP input on non-reading states **Tested only** | `app/https` |
 | Stage 3 in memory (E + A + B + C + signer + dispatcher + client) | **Tested only**: with C's instance 22 scenarios / 494 checks (incl. C-CR4 cases), with the test instance 21 / 478; `memrun` `bc431e19…` rebuilt by the lead at `a29e916` | `tests/memrun.py` |
 | The exit gate (three fresh integration runs) | **Tested only** (the launcher's result, archived with evidence, manifest and build log) | `docs/HANDOFF.md` |
@@ -104,21 +105,21 @@ table, and refuses `open` in command evidence. Each status is the weakest link o
 chain in THEOREM.md, never stronger than the rows above, A's table or the providers' tables.
 **R-TLS-HIST** (the concrete TLS history: this connection's transcript, keys and validation time)
 and **R-APP** (the association of authenticated application bytes with requests and responses) are
-the named implementation refinements of THEOREM.md's ledger (CR-9) that the paper steps assume.
+the named implementation refinements of THEOREM.md's ledger (CR-9) that the paper steps assume. Hypothesis lists are THEOREM.md's "Rests on" column (at rattle-http `e765e63`) restricted to ledger names; T5's are its stated premises.
 
 | Id | Status | Review | Hypotheses | Weakest link |
 |---|---|---|---|---|
-| T5, T5-deny, T5-lost | reviewed | `astra-final-2026-12-20` | R-TLS-HIST, R-APP, A-ENT, A-CLK, A-RES, A-KEY, A-BOOT, A-RUN, H-WRAP-VERIFY, H-WRAP-SIGN, H-WRAP-KEYGEN, H-TAKEONCE, H-MLDSA-VERIFY, H-MLDSA-SIGN, H-MLDSA-KEYGEN, H-MLKEM, H-SHA256, H-AESGCM, H-HKDF, C-EUF-CMA-MLDSA65, C-EUF-CMA-MLDSA87, C-IND-CCA-MLKEM768, C-AEAD-AESGCM, C-PRF-HMAC-SHA384, C-CR-SHA2, C-TLS13-HANDSHAKE | the composition is a reviewed paper argument conditional on R-TLS-HIST and R-APP, over implications several of which are tested only |
-| I-1 | tested_only | — | H-WRAP-VERIFY | D2's client history is proved over abstract runs and F's fold is proved; the transcript/keys link (R-TLS-HIST), the connection ordering and part of F-CR9 are not |
-| I-2 | tested_only | — | — | E's theorems and F's adapter relations are proved; the AppData accounting and request association (R-APP) are not |
+| T5, T5-deny, T5-lost | reviewed | `astra-final-2026-12-20` | R-TLS-HIST, R-APP, A-ENT, A-CLK, A-RES, A-KEY, A-BOOT, A-RUN, H-WRAP-VERIFY, H-WRAP-SIGN, H-WRAP-KEYGEN, H-TAKEONCE, H-MLDSA-VERIFY, H-MLDSA-SIGN, H-MLDSA-KEYGEN, H-MLKEM, C-EUF-CMA-MLDSA65, C-EUF-CMA-MLDSA87, C-IND-CCA-MLKEM768, C-AEAD-AESGCM, C-PRF-HMAC-SHA384, C-CR-SHA2, C-TLS13-HANDSHAKE | the composition is a reviewed paper argument conditional on R-TLS-HIST and R-APP, over implications several of which are tested only |
+| I-1 | tested_only | — | A-BOOT, H-WRAP-VERIFY, R-TLS-HIST | D2's client history is proved over abstract runs and F's fold is proved; the transcript/keys link (R-TLS-HIST), the connection ordering and part of F-CR9 are not |
+| I-2 | tested_only | — | R-APP | E's theorems and F's adapter relations are proved; the AppData accounting and request association (R-APP) are not |
 | I-3 | proved_given | — | H-WRAP-VERIFY | B's `validate_server` with exact log framing |
-| I-4 | tested_only | — | A-BOOT | F's client states are proved; the association of replies with requests over the transport (R-APP) is tested |
+| I-4 | tested_only | — | A-BOOT, R-TLS-HIST, R-APP | F's client states are proved; the association of replies with requests over the transport (R-APP) is tested |
 | I-5 | tested_only | — | — | A's H6/H9 and the dispatcher's DER-store relation are proved; no dispatcher postcondition ties a successful certificate response to the authenticated owner, the requested id and the exact chain (Open) |
 | I-6 | tested_only | — | H-WRAP-SIGN | A's H1/H2/H5/H7/H11, the signer relation and the dispatcher's (c), (e), (f) are proved; the history refinement from the authenticated finalize to the commit is Open |
 | I-7 | tested_only | — | H-WRAP-VERIFY | `authenticate`'s success clauses and C's adapter are proved; F's `Jose` trait exports no exact refusal classification (C's exact refusal equations are not propagated), the refusal mapping has no functional contract, the route and account-table construction (`KeyLookup`) are outside the proved relation, and the authenticated request keeps only URL equality when it reaches A |
-| I-8, I-D, I-L | reviewed | `astra-final-2026-12-20` | R-TLS-HIST, R-APP, H-WRAP-VERIFY, H-MLDSA-VERIFY, C-EUF-CMA-MLDSA65, C-TLS13-HANDSHAKE, C-AEAD-AESGCM, A-KEY | paper steps conditional on R-TLS-HIST and R-APP, over A's H8/H5/H6, the dispatcher's (d)/H8 and the client's prefix and denial clauses |
-| I-9 | reviewed | `astra-final-2026-12-20` | R-TLS-HIST, H-WRAP-VERIFY, H-MLDSA-VERIFY, C-EUF-CMA-MLDSA65, A-KEY | paper step: K signs CSRs and CertificateVerify inputs only, which are distinguishable messages |
-| I-R | reviewed | `astra-final-2026-12-20` | H-MLDSA-VERIFY, C-EUF-CMA-MLDSA87, A-KEY | the root is used by the two bootstrap calls only (by encapsulation) |
+| I-8, I-D, I-L | reviewed | `astra-final-2026-12-20` | A-BOOT, H-WRAP-VERIFY, H-MLDSA-VERIFY, C-EUF-CMA-MLDSA65, C-TLS13-HANDSHAKE, C-AEAD-AESGCM, A-KEY, R-TLS-HIST, R-APP | paper steps conditional on R-TLS-HIST and R-APP, over A's H8/H5/H6, the dispatcher's (d)/H8 and the client's prefix and denial clauses |
+| I-9 | reviewed | `astra-final-2026-12-20` | H-WRAP-VERIFY, H-WRAP-SIGN, H-MLDSA-VERIFY, C-EUF-CMA-MLDSA65, A-KEY, R-TLS-HIST | paper step: K signs CSRs and CertificateVerify inputs only (key typing), which are distinguishable messages; which connection's transcript the input binds is R-TLS-HIST (through I-1) |
+| I-R | reviewed | `astra-final-2026-12-20` | H-WRAP-SIGN, H-WRAP-VERIFY, H-MLDSA-VERIFY, C-EUF-CMA-MLDSA87, A-KEY | the root is used by the two bootstrap calls only (by encapsulation) |
 | H1–H12 | proved | — | — | A's laws, linked by `acmecli` |
 | RETRY | tested_only | — | — | A's `Retry.RETRY` and F's AUTH-AFTER lemmas are proved; the composition over two signed requests is tested |
 
@@ -128,21 +129,26 @@ the named implementation refinements of THEOREM.md's ledger (CR-9) that the pape
 |---|---|---|---|
 | Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. `required items crossed by checked code: 0/30`, `0/21` and `0/24`. Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
 | Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Harness self-tests | `python3 -I tests/test_harness.py` | 147 tests OK (about 15 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v2 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 155 tests OK (about 20 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v2 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
 | Validate evidence | `python3 -I evidence/validate.py [--v1 \| --v2] FILE.json` | `valid (schema v2)`, or the first problem. Rejected values are never echoed. `--v2` (the launcher's path) refuses v1 evidence and `--v1` refuses v2. | — |
 | The mixed-chain recipe (S5) | `python3 -I acceptance/mixed_chain.py [--keep DIR]` | `mixed chain: pass`: OpenSSL 3.5.5 builds and verifies a chain of the profile's shape, and refuses another root and the wrong name | A-LAUNCH (OpenSSL is trusted test code) |
-| Trusted build of the drivers, then their build manifest | `../rattle-http/tools/slice-lock 16-23 -- sh -c 'bazel build //app/ca:ca //app/enroll:enroll && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
-| **Phase-1 gate** | `../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, every claim matching the claims matrix (none `open`), and every external check passed; the result is archived with the merged evidence, the manifest and the build log (`docs/HANDOFF.md`). Without slice-lock or a matching build manifest it refuses before launch, and no driver starts. | THEOREM.md's ledger: H-WRAP-*, H-TAKEONCE, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
+| Trusted build of the drivers, then their build manifest | `../rattle-http/tools/slice-lock 16-23 -- sh -c 'bazel build //app/ca:ca //app/enroll:enroll > bazel-bin/cat-build.log 2>&1 && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
+| **Phase-1 gate** | `../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, every claim matching the claims matrix (none `open`), and every external check passed; the result is archived with the merged evidence, the manifest and the build log (`docs/HANDOFF.md`). Without slice-lock or a matching build manifest it refuses before launch, and no driver starts. Every invocation archives its result (below). | THEOREM.md's ledger: H-WRAP-*, H-TAKEONCE, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
 
-**Mutation check of the harness (re-run for the F-R2 follow-ups).** Each of `cases.py`'s 114
-checks was neutralised alone (`f.require(True or …)`) in a scratch copy and the self-tests run
-with `-B`: none survives (the `Guards` class holds a plant naming each check that the other
-tests cover only redundantly). Thirty targeted mutations of `run.py`, `validate.py` and
-`mixed_chain.py` (ownership, fragment closure, bounds and duplicates, the 1 MiB fragment cap,
-the missing-manifest and missing-slice refusals, the version check, the s_client parser, the
-anchor file and its SPKI fingerprint, the s_client `-bind` attribution, the v2-only path) are each caught, except
-`-no-CApath -no-CAstore` alone, which is redundant by design with the launcher's empty
-`SSL_CERT_FILE`/`SSL_CERT_DIR`.
+**Gate archive (Astra final #16).** Each `--provider command` invocation writes
+`acceptance/archive/<started_utc>/` (ignored by git): every case's validated merged evidence
+(`CASE.evidence.json`, or `CASE.evidence.INVALID.json`), the manifest the launcher checked, the
+trusted build's log (`build_log` in `command.json`, `bazel-bin/cat-build.log`) and `report.json`.
+`run.started_utc` is taken when the run starts, before any check or launch. A build log without
+Bazel's `INFO: Build completed successfully` line is `build_log_missing_or_incomplete`, and the
+gate cannot pass.
+
+**Mutation check of the harness (re-run for CR-9).** Each of `cases.py`'s checks was neutralised
+alone (`f.require(True or …)`) in a scratch copy and the self-tests run with `-B`: none survives
+(the `Guards` class holds a plant naming each check that the other tests cover only
+redundantly). Targeted mutations of `run.py`, `validate.py` and `mixed_chain.py` are each
+caught, except `-no-CApath -no-CAstore` alone, which is redundant by design with the launcher's
+empty `SSL_CERT_FILE`/`SSL_CERT_DIR`.
 
 Regenerate the fixtures with `python3 -I fixtures/make_fixtures.py`. The harness needs only
 Python's standard library and, for the external checks, OpenSSL 3.5.5. Run it with `-I`.
@@ -164,16 +170,24 @@ They correlate events rather than test for their existence.
   alert from PLAN-D2 §4 or `no_alert_sent`; a certificate refusal's alert is PLAN-D2 §4.5's
   mapping of its `validation_error`; both observers agree on the decider, and the receiver saw
   the decider's alert or none. A `close_notify` received was sent, where both ends are Rattle
-  drivers. A connection with no Rattle client must be one of the launcher's own `s_client`
-  checks, named by its `observed.conn_id` (OpenSSL's client port, bound by the launcher), to
-  that check's server; its server-side records are kept, and its client keeps none.
+  drivers. Every record carries the connection's `tuple` (loopback addresses and ports, never
+  port 0), the same on both sides, and `conn_id` is `c` + its client port. A closure's `ending`
+  agrees with its flags (`orderly`: close_notify sent and received; `truncated`, `timeout`: none
+  received; `injected_loss`: only the server's, on a dropped response).
+- **External connections** (Astra final #12). A bijection, by server role and tuple: every
+  successful `s_client` check names its connection (`observed.conn_id` and `observed.tuple`,
+  OpenSSL's client port bound by the launcher and the port it dialled) and that connection has
+  the server's handshake and terminal record; every connection with no Rattle client is named by
+  exactly one check, to its server; its server-side records are kept, its client keeps none.
 - **HTTP** (B5). Each exchange is a server-produced `http_responses` record and a
   client-observed `http_deliveries` record on the same connection, with the same operation,
   method, route, POST-as-GET and resource. A received delivery has the response's status and
   problem; a delivery with no response read has no status, and its response is `dropped` under
   an injection the CA reports. Each server's order of responses is the client's order. The
   operation fixes the method, route, POST-as-GET and resource kind. Every exchange is on its
-  own authenticated connection to the right server, closed in order on both sides.
+  own authenticated connection to the right server, closed `orderly` on both sides; the only
+  exception is a response dropped under `response_delivery` (the lost finalize): the CA's
+  closure is `injected_loss`, the client's `orderly` or `truncated`.
 - **Resources** (B6). Transition ids are of their resource (`a`, `o`, `z`, `h`, `r`); every
   order with a history has a record and vice versa; each order record names its account,
   authz, challenge, and once committed its reservation and certificate (`k`), none shared; every
@@ -205,7 +219,9 @@ They correlate events rather than test for their existence.
   I-1–I-9, I-R; `deny`: T5-deny, I-D, I-5, I-8; `lost_reply`: T5-lost, I-L, I-4, I-5, I-6, I-8),
   each once. In command evidence none of them is `open`, and the theorem is not `proved` but
   lists at least its premises (A-ENT, A-CLK, A-RES, A-KEY, A-BOOT, A-RUN, H-WRAP-*, H-TAKEONCE,
-  H-MLDSA-*, H-MLKEM).
+  H-MLDSA-*, H-MLKEM). Every emitted claim equals its row of `acceptance/claims-matrix.json`
+  (the table "Claims emitted in integration evidence"): no extra, missing or stronger claim
+  (Astra final #13).
 - **External observations** (S5). Each passed `s_client` record negotiated the profile's
   version, suite, group, CertificateVerify scheme and ALPN, verified its target name, against an
   anchor whose DER and SPKI are the run's root's (the SPKI fingerprint is the SHA-256 of
