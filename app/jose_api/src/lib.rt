@@ -1,0 +1,227 @@
+//! C's frozen contract, stated as traits (rattle-cat docs/PLAN-F.md §2.2).
+//!
+//! F's crates (`cat_auth`, the dispatcher, the client) are proved for **every** implementation of
+//! `Jose` and `KeyLookup`. C's crate (`rattle-jose`, `jose_jws`) provides the instance at F-M5; the
+//! refinement obligation is that its contracts imply these clauses. Until then the test instance
+//! `cat_jose_fixture` (Tested only) is used by `memrun`.
+//!
+//! Each clause below is traced to its source, line by line, in the comments:
+//! - [I-C] rattle-http `docs/INTERFACES.md` "C's result" (frozen, revision 3);
+//! - [I-F] the same document, "F's binding", `authenticate(http_request, route)` steps 2–3;
+//! - [A-R] `docs/ACME.md` "Request errors, in dispatch order", rows 4–11;
+//! - [P]   `docs/PROFILE.md` "JOSE profile" and "Size limits";
+//! - [S]   a strengthening (INTERFACES.md: "A lead may strengthen a contract freely"), each
+//!         implied by C's planned contract (rattle-jose `docs/PLAN.md` §4) and needed by F's
+//!         theorem; listed in the F-M2 report for a change request to the frozen text.
+//!
+//! What contracts see: `specs.Header`, `specs.Verified`, `specs.KeyRef`, `specs.ProtectedNonce`
+//! (specs/Model.antt). `specs.jws.decode`, `specs.jws.signing_input` and `specs.jws.sig` of the
+//! frozen text are the trait's ghost members `decode`, `signing_input` and `sig`.
+
+#![targets("x86_64-linux")]
+
+use core::marker::Model;
+use rattle_http_shared::keys::{AccountKey, Public65, Rnd32};
+use rattle_http_shared::sig::CryptoLog;
+use rattle_http_shared::SignError;
+
+ghost { from native.List use get_elem? as entry_at };
+ghost { from Rattle.rattle_http_shared.specs.Sig use Entry as SigEntry };
+
+/// [I-C] `ProtectedHeader /* alg, nonce, url, Kid(Vec<u8>) | Jwk(Public65) */`: the key form.
+#[derive(Drop)]
+pub enum KeyRef {
+    Jwk(Public65),
+    Kid(Vec<u8>),
+}
+
+impl Model for KeyRef {
+    ghost Value = { specs.KeyRef };
+    ghost Jwk = { λ pk. specs.Jwk pk };
+    ghost Kid = { λ k. specs.Kid k };
+}
+
+/// [I-C] `ProtectedHeader`: `alg`, `nonce` (its text as received), `url` (as received), and
+/// `kid` or `jwk`.
+#[derive(Drop)]
+pub struct ProtectedHeader {
+    pub alg: Vec<u8>,
+    pub nonce: Vec<u8>,
+    pub url: Vec<u8>,
+    pub key: KeyRef,
+}
+
+impl Model for ProtectedHeader {
+    ghost Value = { specs.Header };
+    ghost ProtectedHeader = { λ alg nonce url key. specs.header alg nonce url key };
+}
+
+/// [I-C] `JwsVerified { header, payload, entry }`: the decoded header, the decoded payload bytes
+/// and the index of the verification's log entry. Its frozen ghost `ok` relates it to the body;
+/// here that relation is `verify_jws`'s `ok` clause, since the body is not a field.
+#[derive(Drop)]
+pub struct JwsVerified {
+    pub header: ProtectedHeader,
+    pub payload: Vec<u8>,
+    pub entry: usize,
+}
+
+impl Model for JwsVerified {
+    ghost Value = { specs.Verified };
+    ghost JwsVerified = { λ header payload entry. specs.verified header payload entry };
+}
+
+/// [I-F] step 2 / [A-R] rows 4–5: the bounded parse of the protected header only, as far as the
+/// nonce. `Unparseable` is row 4 (`malformed`, no nonce identified); `Missing` is row 5
+/// (`badNonce`); `NotText` (a `nonce` that is no JSON string) is `malformed`; `Nonce` is the
+/// nonce's text as received.
+#[derive(Drop)]
+pub enum ProtectedNonce {
+    Unparseable,
+    Missing,
+    NotText,
+    Nonce(Vec<u8>),
+}
+
+impl Model for ProtectedNonce {
+    ghost Value = { specs.ProtectedNonce };
+    ghost Unparseable = { specs.Unparseable };
+    ghost Missing = { specs.Missing };
+    ghost NotText = { specs.NotText };
+    ghost Nonce = { λ t. specs.NonceText t };
+}
+
+/// [A-R] rows 6–11 as C reports them (rattle-jose PLAN §5.1), and `LogFull` (C-CR1, proposed).
+#[derive(Clone, Copy)]
+pub enum JwsError {
+    /// rows 4 and 8 (and the key form, C-CR2): `400 malformed`
+    Malformed,
+    /// row 6: `400 badSignatureAlgorithm`
+    BadSignatureAlgorithm,
+    /// row 7: `400 badPublicKey`
+    BadPublicKey,
+    /// row 9: `401 unauthorized`
+    WrongUrl,
+    /// row 10: `400 accountDoesNotExist`
+    AccountDoesNotExist,
+    /// row 11: `401 unauthorized`
+    BadSignature,
+    /// the operation's log was full: `500 serverInternal`
+    LogFull,
+}
+
+/// How the client names its key in a JWS that it signs: `jwk` (newAccount) or `kid`.
+#[derive(Drop)]
+pub enum SignKey {
+    Jwk,
+    Kid(Vec<u8>),
+}
+
+impl Model for SignKey {
+    ghost Value = { specs.SignKey };
+    ghost Jwk = { specs.SignJwk };
+    ghost Kid = { λ k. specs.SignKid k };
+}
+
+/// Why `sign_jws` made no JWS.
+#[derive(Clone, Copy)]
+pub enum SignJwsError {
+    /// A nonce, url or kid that the profile cannot carry, or sizes beyond it: nothing signed.
+    Refused,
+    /// The I1 wrapper's error.
+    Sign(SignError),
+}
+
+/// [I-F] step 3, "key resolution through `KeyLookup`": what the route knows of keys. F implements
+/// it per route from A's state.
+pub trait KeyLookup {
+    /// kid ↦ (the account's index, its key), exactly when `kid` is that account's URL.
+    ghost accounts_of: { Self → List ℕ → Option (ℕ × List ℕ) };
+    /// Whether the route expects `jwk` (newAccount) rather than `kid` (RFC 8555 §6.2).
+    ghost jwk_route: { Self → Bool };
+    /// Whether a public key is already an account's key (ACME.md row 12, "newAccount for a known
+    /// key ignores every field", and row 14).
+    ghost known: { Self → List ℕ → Bool };
+
+    fn account(&self, kid: &[u8]) -> Option<(usize, Public65)>
+        ensures { result ≡ accounts_of self.now kid.now };
+
+    fn expects_jwk(&self) -> bool
+        ensures { result ≡ jwk_route self.now };
+
+    fn known_key(&self, pk: &Public65) -> bool
+        ensures { result ≡ known self.now pk.now };
+}
+
+/// C's JOSE operations, as F uses them.
+pub trait Jose {
+    /// [A-R] rows 4–5: the bounded parse of the protected header, as far as its nonce.
+    ghost protected_nonce: { List ℕ → specs.ProtectedNonce };
+    /// [P] `Replay-Nonce`: exactly 22 base64url characters, so 16 bytes; otherwise `None`
+    /// (`malformed`).
+    ghost nonce_value: { List ℕ → Option (List ℕ) };
+    /// [P] the text of a 16-byte nonce, as `Replay-Nonce` carries it.
+    ghost nonce_text: { List ℕ → List ℕ };
+    /// [I-C] `specs.jws.decode`: "the exact decoder of the JOSE profile: original components,
+    /// duplicate-free members, and `jwk` xor `kid`".
+    ghost decode: { List ℕ → Option (specs.Header × List ℕ) };
+    /// [I-C] `specs.jws.signing_input`: the original encoded `protected` ‖ "." ‖ the original
+    /// encoded `payload` (INTERFACES.md I1, purpose `Jws`).
+    ghost signing_input: { List ℕ → List ℕ };
+    /// [I-C] `specs.jws.sig`: the decoded signature.
+    ghost sig: { List ℕ → List ℕ };
+
+    /// [I-F] step 2: "a bounded parse of the protected header only: base64url and JSON within
+    /// the PROFILE limits".
+    fn decode_protected(&self, body: &[u8]) -> ProtectedNonce
+        ensures { result ≡ protected_nonce body.now };
+
+    /// [P] the nonce's 16 bytes from its text, or `None` for a malformed nonce ([A-R] row 5).
+    fn nonce_bytes(&self, text: &[u8]) -> Option<[u8; 16]>
+        ensures { result ≡ nonce_value text.now };
+
+    /// [P] the text of a nonce for `Replay-Nonce`.
+    fn nonce_string(&self, n: &[u8; 16]) -> Vec<u8>
+        ensures { result ≡ nonce_text n.now };
+
+    /// [I-C] `verify_jws(log: &mut CryptoLog, body: &[u8], expected_url: &[u8], keys: &impl
+    /// KeyLookup) -> Result<JwsVerified, JwsError>`.
+    fn verify_jws<K: KeyLookup>(&self, log: &mut CryptoLog, body: &[u8], expected_url: &[u8], keys: &K)
+        -> Result<JwsVerified, JwsError>
+        // [I-C] I1's "Every wrapper gives an exact old-to-new equation": the log keeps its id.
+        ensures id { log.new.id ≡ log.old.id }
+        ensures ok {
+            (j : specs.Verified) → result ≡ Ok j
+            -- [I-C] (j.header, j.payload) ≡ specs.jws.decode body.now
+            → (decode body.now ≡ Some (j.header, j.payload))
+            -- [I-C] × j.header.url ≡ expected_url.now
+              × (j.header.url ≡ expected_url.now)
+            -- [I-C] × j.header.alg ≡ "ML-DSA-65"
+              × (j.header.alg ≡ specs.ML_DSA_65)
+            -- [I-C] × log.new[j.entry] ≡ Entry(Verify, Jws, key_of j.header keys,
+            --                                  specs.jws.signing_input body.now, specs.jws.sig body.now, true)
+              × ((pk : List ℕ) × (specs.key_of j.header (K-KeyLookup.accounts_of keys.now) ≡ Some pk)
+                 × (entry_at log.new.entries j.entry ≡ Some (specs.verify_ok pk (signing_input body.now) (sig body.now))))
+        }
+        // [S1] the entry was appended during this call (I1 "O2 above the wrapper": "its index is
+        // at least the log length recorded at the operation's start"); C's plan: j.entry ≡
+        // length log.old.entries.
+        ensures appended { (j : specs.Verified) → result ≡ Ok j → length log.old.entries ≤ j.entry }
+        // [S2] the log is append-only (I1: "only this crate appends"; the wrappers' equations).
+        ensures kept {
+            (i : ℕ) (e : SigEntry) → entry_at log.old.entries i ≡ Some e
+            → entry_at log.new.entries i ≡ Some e
+        };
+
+    /// The client's JWS (INTERFACES.md "C's result": "`sign_jws` for the client"; rattle-jose
+    /// PLAN §4): the header (alg, nonce, url, jwk or kid) and payload, signed once through the I1
+    /// wrapper.
+    fn sign_jws(&self, log: &mut CryptoLog, k: &AccountKey, nonce: &[u8], url: &[u8], key: &SignKey, payload: &[u8], rnd: Rnd32)
+        -> Result<Vec<u8>, SignJwsError>
+        ensures id { log.new.id ≡ log.old.id }
+        ensures signed {
+            (b : List ℕ) → result ≡ Ok b
+            → (s : List ℕ) × (sig b ≡ s)
+              × (log.new.entries ≡ log.old.entries ++ [ specs.sign_ok k.now (signing_input b) s ])
+        };
+}

@@ -1,0 +1,65 @@
+-- C's results as F's contracts see them (rattle-http INTERFACES.md "C's result"; rattle-jose
+-- docs/PLAN.md §4 for the spellings). `specs.jws.decode`, `signing_input` and `sig` are not
+-- defined here: they are the `Jose` trait's ghost members, so F is proved for every decoder.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, true, ℕ, ◌≡◌, ◌∷◌
+from Rattle.rattle_http_shared.specs.Sig use Entry, entry
+from Rattle.rattle_http_shared.types use Jws, Sign, Verify
+
+-- The protected header's key: `jwk` (the AKP public key's 1,952 bytes) or `kid` (as received).
+pub data KeyRef : Type 0 where
+  Jwk : List ℕ → KeyRef
+  Kid : List ℕ → KeyRef
+
+-- INTERFACES.md: `ProtectedHeader /* alg, nonce, url, Kid(Vec<u8>) | Jwk(Public65) */`.
+pub record Header : Type 0 where
+  pub alg : List ℕ
+  pub nonce : List ℕ
+  pub url : List ℕ
+  pub key : KeyRef
+
+abbrev pub header : List ℕ → List ℕ → List ℕ → KeyRef → Header
+header a n u k = record { alg = a; nonce = n; url = u; key = k }
+
+-- INTERFACES.md: `JwsVerified { header, payload, entry }`.
+pub record Verified : Type 0 where
+  pub header : Header
+  pub payload : List ℕ
+  pub entry : ℕ
+
+abbrev pub verified : Header → List ℕ → ℕ → Verified
+verified h p e = record { header = h; payload = p; entry = e }
+
+-- The bounded parse of the protected header only (ACME.md rows 4–5): unparseable (row 4,
+-- `malformed`), no `nonce` member (row 5, `badNonce`), a `nonce` that is not a JSON string
+-- (`malformed`), or the nonce's text as received.
+pub data ProtectedNonce : Type 0 where
+  Unparseable : ProtectedNonce
+  Missing : ProtectedNonce
+  NotText : ProtectedNonce
+  NonceText : List ℕ → ProtectedNonce
+
+-- How the client names its key in a JWS it signs.
+pub data SignKey : Type 0 where
+  SignJwk : SignKey
+  SignKid : List ℕ → SignKey
+
+-- "ML-DSA-65" in ASCII (RFC 9964).
+abbrev pub ML_DSA_65 : List ℕ
+ML_DSA_65 = [ 77, 76, 45, 68, 83, 65, 45, 54, 53 ]
+
+-- INTERFACES.md `key_of j.header keys`: the `jwk`, or the key of the account that `kid` names
+-- (`accounts` is `KeyLookup`'s: kid ↦ (account index, account key)).
+abbrev pub key_of : Header → (List ℕ → Option (ℕ × List ℕ)) → Option (List ℕ)
+key_of h accounts = elim h.key [
+    Jwk pk ↦ Some pk
+  | Kid k ↦ elim (accounts k) [ None ↦ None | Some a ↦ Some a.1 ] ]
+
+-- INTERFACES.md `Entry(Verify, Jws, key, M, sig, true)` and `Entry(Sign, Jws, key, M, s, true)`.
+abbrev pub verify_ok : List ℕ → List ℕ → List ℕ → Entry
+verify_ok pk m s = entry Verify Jws pk m s true
+
+abbrev pub sign_ok : List ℕ → List ℕ → List ℕ → Entry
+sign_ok pk m s = entry Sign Jws pk m s true

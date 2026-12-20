@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# C's frozen contract (rattle-http INTERFACES.md "C's result" and "F's binding"), stated as the
+# traits `Jose` and `KeyLookup` with ghost members and clauses (rattle-cat docs/PLAN-F.md §2.2),
+# so that F's crates are proved for every implementation. C's crate provides the instance at
+# F-M5; until then the test instance `//app/jose_fixture` (Tested only).
+rattle_library(
+    name = "cat_jose_api",
+    deps = [
+        "@rattle//library/std",
+        "@rattle_http_shared//rattle_http_shared",
+    ],
+    visibility = ["//visibility:public"],
+)

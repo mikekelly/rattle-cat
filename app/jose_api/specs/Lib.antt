@@ -1,0 +1,6 @@
+-- The vocabulary of cat_jose_api's contracts: C's results as contracts see them (Model.antt),
+-- re-exported so that clauses name them `specs.NAME`.
+
+pub mod Model
+
+pub from Rattle.cat_jose_api.specs.Model use *
