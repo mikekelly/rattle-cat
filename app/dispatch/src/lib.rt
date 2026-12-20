@@ -15,6 +15,10 @@
 #![targets("x86_64-linux")]
 
 use core::marker::Model;
+
+mod trail;
+pub use trail::{cause_name, id_prefix, phase_name, resource_name, Transition, TRAIL_MAX};
+use trail::{append_bounded, kind_of, phases, transitions_of as trail_of};
 use cat_acme::acme::{transition, AcmeRequest, Input, Operation, Principal as APrincipal, Validity};
 use cat_acme::{
     AccountId, AuthzId, CertId, ChallengeId, Completion, Config, Csr, CsrError, Decision, Effect,
@@ -42,6 +46,7 @@ ghost { use Rattle.pki_spec.specs.X509 as x509 };
 ghost { use Rattle.rattle_http_shared.specs.Sig as sg };
 ghost { use Rattle.rattle_http_shared.types as ht };
 ghost { from native.List use get_elem? };
+ghost { from RattleGenerated.Prelude use take };
 
 /// The clock: sampled once per timed transition (PLAN-F revision 2, B7).
 pub trait Clock {
@@ -126,6 +131,7 @@ pub struct Core {
     pair: Pair,
     issued: Vec<Option<IssuedCertificate>>,
     certs: Vec<usize>,
+    trail: Vec<Transition>,
     ghost der: { specs.DerInv pair.acme pair.signer.3 issued certs },
 }
 
@@ -332,7 +338,7 @@ impl Ca {
         let (state, leaf_key, root_der, inter_der, leaf_der, _log) = boot.into_parts();
         let cfg = cat_acme::production::production_config(policy, signer.int_info().not_after());
         let pair = Pair { acme: state, signer, cfg };
-        let core = Core { pair, issued: Vec::new(), certs: Vec::new() };
+        let core = Core { pair, issued: Vec::new(), certs: Vec::new(), trail: Vec::new() };
         let ca = Ca {
             nonces: NonceStore::new(),
             core: Some(core),
@@ -351,6 +357,20 @@ impl Ca {
         match &self.core {
             Some(c) => Some(&c.pair.acme),
             None => None,
+        }
+    }
+
+    /// The evidence record of A's transitions (schema v2 `acme.transitions`, I5): one entry per
+    /// status change, appended at each `transition` call as `specs.transitions_of` of that call's
+    /// own state before, input and state after (`step`'s `trail` clause), in call order, at most
+    /// `TRAIL_MAX`. The emitter numbers them (`seq` = index + 1) and names their codes
+    /// (`resource_name`, `id_prefix`, `phase_name`, `cause_name`).
+    pub fn acme_transitions(&self) -> &[Transition]
+        ensures { elim self.now.core [ None ↦ result.now ≡ [] | Some c ↦ result.now ≡ c.trail ] }
+    {
+        match &self.core {
+            Some(c) => c.trail.as_slice(),
+            None => &[],
         }
     }
 
@@ -405,13 +425,20 @@ fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C
     }
     ensures saturated { (transitions.new ≡ transitions.old + 1 → ⊥) → (transitions.new ≡ transitions.old) × (result.0 ≡ core) }
     ensures config { result.0.pair.cfg ≡ core.pair.cfg }
+    // The evidence record (I5's emitter contract): this call's entries, `transitions_of` its own
+    // state before, its input and its state after, appended as far as the record has room.
+    ensures trail {
+        transitions.new ≡ transitions.old + 1
+        → result.0.trail ≡ core.trail ++ take (specs.TRAIL_MAX - length core.trail)
+            (specs.transitions_of core.pair.acme input result.0.pair.acme)
+    }
 {
     let now = clock.now();
     if *transitions == u64::MAX {
         return (core, Vec::new(), Outcome::Reply(HttpReply::Fail(500, Problem::ServerInternal)), now, None);
     }
     *transitions += 1;
-    let Core { pair, issued, certs } = core;
+    let Core { pair, issued, certs, trail } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let mut signer = signer;
@@ -420,7 +447,13 @@ fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C
     let named = commit_entry(&input);
     let before = cat_acme::view::next_intermediate(&acme);
     let held = cat_acme::view::store_count(&acme);
+    // The evidence record (I5): this call's own state before, input kind and state after.
+    let kind = kind_of(&input);
+    let ph_before = phases(&acme);
     let (effects, out) = transition(&mut acme, &cfg, input, now);
+    let ph_after = phases(&acme);
+    let mut trail = trail;
+    append_bounded(&mut trail, trail_of(kind, &ph_before, &ph_after));
     let after = cat_acme::view::next_intermediate(&acme);
     let alloc = if after == before { None } else { signer.take_serial() };
     // (f) A commit (P6, P9) names the record it committed from.
@@ -430,7 +463,7 @@ fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C
             None => {}
         }
     }
-    (Core { pair: Pair { acme, signer, cfg }, issued, certs }, effects, out, now, alloc)
+    (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, effects, out, now, alloc)
 }
 
 /// The effects of a step: at most one of each kind (A's rows emit at most one effect).
@@ -469,17 +502,17 @@ fn sort(s: &mut State, mut effects: Vec<Effect>, pending: Pending, auth: Option<
 
 /// A step's effects on the core: the pending work and any authorization.
 fn sorted(core: Core, effects: Vec<Effect>) -> (Core, Pending, Option<SignAuthorization>) {
-    let Core { pair, issued, certs } = core;
+    let Core { pair, issued, certs, trail } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let (p, a) = sort(&mut acme, effects, Pending::Nothing, None);
-    (Core { pair: Pair { acme, signer, cfg }, issued, certs }, p, a)
+    (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, p, a)
 }
 
 /// An authorization dropped unexecuted (`SignerDrop`), and a serial that no preparation took
 /// (never: every allocation here is P1's or P1b's) consumed on a refused preparation.
 fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc>) -> Core {
-    let Core { pair, issued, certs } = core;
+    let Core { pair, issued, certs, trail } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     if let Some(a) = auth {
@@ -488,7 +521,7 @@ fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc
     if let Some(a) = alloc {
         burn(signer.int_info(), a);
     }
-    Core { pair: Pair { acme, signer, cfg }, issued, certs }
+    Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }
 }
 
 /// A step whose only expected result is its outcome (no `Sign`, no allocation).
@@ -610,7 +643,7 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
 fn execute<E: Entropy>(core: Core, ids: &mut LogIds, auth: SignAuthorization, prepared: PreparedCertificate, e: &mut E)
     -> (Core, Ran)
 {
-    let Core { pair, issued, certs } = core;
+    let Core { pair, issued, certs, trail } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let mut signer = signer;
@@ -619,13 +652,13 @@ fn execute<E: Entropy>(core: Core, ids: &mut LogIds, auth: SignAuthorization, pr
     match executed {
         Executed::Produced(sig, entry, cert) => {
             issued.push(Some(cert));
-            (Core { pair: Pair { acme, signer, cfg }, issued, certs }, Ran::Produced(sig, entry))
+            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, Ran::Produced(sig, entry))
         }
         Executed::Failed(_) => {
             issued.push(None);
-            (Core { pair: Pair { acme, signer, cfg }, issued, certs }, Ran::Failed)
+            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, Ran::Failed)
         }
-        Executed::Dropped(_) => (Core { pair: Pair { acme, signer, cfg }, issued, certs }, Ran::Dropped),
+        Executed::Dropped(_) => (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail }, Ran::Dropped),
     }
 }
 

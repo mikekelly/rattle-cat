@@ -2,7 +2,11 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.cat_dispatch.crate.given use
-    impl-KeyLookup-for-Keys-account-given, impl-KeyLookup-for-Keys-known_key-given
+    impl-KeyLookup-for-Keys-account-given, impl-KeyLookup-for-Keys-known_key-given,
+    trail-acct_ph-given, trail-ord_ph-given, trail-authz_ph-given, trail-chal_ph-given, trail-res_ph-given,
+    trail-diff-given, trail-append_bounded-given
+from Rattle.cat_dispatch.specs.Trail use acct_ph, ord_ph, authz_ph, chal_ph, res_ph, dl, TRAIL_MAX
+from RattleGenerated.Prelude use take, ◌++◌
 from Rattle.cat_dispatch.specs.Dispatch use find_kid, known_in
 from RattleGenerated.Prelude use drop, length, ℕ, ◌-◌, ◌≡◌, ◌≤◌
 
@@ -17,4 +21,34 @@ abbrev pub impl-KeyLookup-for-Keys-known_key {𝓁} : impl-KeyLookup-for-Keys-kn
 impl-KeyLookup-for-Keys-known_key = record {
   loop-i = λ now. (now.i ≤ length now.self.now.0)
     × (known_in now.self.now.0 now.pk.now ≡ known_in (drop now.i now.self.now.0) now.pk.now);
+}
+
+-- The record's loops: what is done, then what is left, is the whole.
+abbrev pub trail-acct_ph {𝓁} : trail-acct_ph-given {𝓁, _}
+trail-acct_ph = record { loop-a = λ now. now.out ++ acct_ph now.a-iterator ≡ acct_ph now.xs.now; }
+
+abbrev pub trail-ord_ph {𝓁} : trail-ord_ph-given {𝓁, _}
+trail-ord_ph = record { loop-x = λ now. now.out ++ ord_ph now.x-iterator ≡ ord_ph now.xs.now; }
+
+abbrev pub trail-authz_ph {𝓁} : trail-authz_ph-given {𝓁, _}
+trail-authz_ph = record { loop-x = λ now. now.out ++ authz_ph now.x-iterator ≡ authz_ph now.xs.now; }
+
+abbrev pub trail-chal_ph {𝓁} : trail-chal_ph-given {𝓁, _}
+trail-chal_ph = record { loop-x = λ now. now.out ++ chal_ph now.x-iterator ≡ chal_ph now.xs.now; }
+
+abbrev pub trail-res_ph {𝓁} : trail-res_ph-given {𝓁, _}
+trail-res_ph = record { loop-x = λ now. now.out ++ res_ph now.x-iterator ≡ res_ph now.xs.now; }
+
+abbrev pub trail-diff {𝓁} : trail-diff-given {𝓁, _}
+trail-diff = record {
+  loop-i = λ now. (now.i ≤ length now.new.now)
+    × (now.out.old ++ dl now.r now.k (drop now.i now.old.now) (drop now.i now.new.now) now.i
+       ≡ now.args.out.old ++ dl now.r now.k now.old.now now.new.now 0);
+  loop-i-measure = λ now. length now.new - now.i;
+}
+
+abbrev pub trail-append_bounded {𝓁} : trail-append_bounded-given {𝓁, _}
+trail-append_bounded = record {
+  loop-x = λ now. now.trail.old ++ take (TRAIL_MAX - length now.trail.old) now.x-iterator
+    ≡ now.args.trail.old ++ take (TRAIL_MAX - length now.args.trail.old) now.xs;
 }

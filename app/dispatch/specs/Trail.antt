@@ -1,0 +1,195 @@
+-- The evidence projection of one A transition (rattle-cat docs/PLAN.md "Evidence projection";
+-- evidence/schema-v2.json `acme.transitions`; acceptance/cases.py ALLOWED_TRANSITIONS,
+-- REQUIRED_CAUSES, TRANSITION_SEQUENCES): `transitions_of s i s2` is what the call
+-- `transition(s, i) = s2` did, read from the twin's states before and after it.
+--
+-- Codes (the `ca` emitter's tables, `cat_dispatch::{resource,phase,cause}_name`):
+--   resource: 0 account, 1 order, 2 authz, 3 challenge, 4 reservation (id: A's index; a
+--             reservation's id is its operation's)
+--   phase:    0 none, 1 pending, 2 ready, 3 processing, 4 valid, 5 invalid, 6 signing,
+--             7 committed, 8 failed, 9 uncertain
+--   cause:    0 new_account, 1 new_order, 2 challenge_ack, 3 challenge_valid, 4 challenge_invalid,
+--             5 authz_valid, 6 authz_invalid, 7 finalize, 8 policy_approve, 9 policy_deny,
+--             10 reserve, 11 sign_completed, 12 sign_failed, 13 sign_uncertain, 14 commit,
+--             15 expiry, 16 reconcile
+--   input kind (what decides an ambiguous cause): 0 other, 1 a challenge result Invalid,
+--             2 Reconcile, 3 PolicyResult Deny, 4 PolicyLost, 5 SignCompleted Failed,
+--             6 SignNotExecuted
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, take, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌
+from std.List use map
+from Rattle.cat_acme_twin.specs.State use
+    State, Account, Order, Authz, Challenge, Op, OrderStatus, OrderPending, OrderReady, OrderProcessing,
+    OrderValid, OrderInvalid, AuthzStatus, AuthzPending, AuthzValid, AuthzInvalid, ChallengeStatus,
+    ChallengePending, ChallengeProcessing, ChallengeValid, ChallengeInvalid, Stage, PolicyPending,
+    Signing, Executed, Uncertain, Committed, Denied, Lost, NotExecuted, Failed, NoSerial, PrepFailed,
+    Decision, Approve, Deny
+from Rattle.cat_acme_twin.specs.Op use
+    OpInput, PolicyResult, PolicyLost, SignExecuted, SignNotExecuted, SignCompleted, Reconcile,
+    Completion, Signed, SignFailed, SignUncertain
+from Rattle.cat_acme_twin.specs.Acme use Input, Request, ChallengeResult, OpIn, SignerIn, Validity, Valid, Invalid
+
+from native.List use get_elem?
+from RattleGenerated.Prelude use ◌+◌, ◌≤◌, ◌<◌, ◌-◌, drop
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- One entry: resource, id, from, to, cause.
+pub record Tr : Type 0 where
+  pub res : ℕ
+  pub id : ℕ
+  pub from : ℕ
+  pub to : ℕ
+  pub cause : ℕ
+
+abbrev pub tr : ℕ → ℕ → ℕ → ℕ → ℕ → Tr
+tr r i f t c = record { res = r; id = i; from = f; to = t; cause = c }
+
+abbrev pub ophase : OrderStatus → ℕ
+ophase OrderPending = 1
+ophase OrderReady = 2
+ophase OrderProcessing = 3
+ophase OrderValid = 4
+ophase OrderInvalid = 5
+
+abbrev pub aphase : AuthzStatus → ℕ
+aphase AuthzPending = 1
+aphase AuthzValid = 4
+aphase AuthzInvalid = 5
+
+abbrev pub cphase : ChallengeStatus → ℕ
+cphase ChallengePending = 1
+cphase ChallengeProcessing = 3
+cphase ChallengeValid = 4
+cphase ChallengeInvalid = 5
+
+-- An operation's reservation (PLAN-F; A-R1 S6): none before P1 and after a denial, loss or
+-- refused preparation; signing while the token is out or executed; then committed, failed or
+-- uncertain.
+abbrev pub rphase : Stage → ℕ
+rphase PolicyPending = 0
+rphase Signing = 6
+rphase Executed = 6
+rphase Uncertain = 9
+rphase Committed = 7
+rphase Denied = 0
+rphase Lost = 0
+rphase NotExecuted = 8
+rphase Failed = 8
+rphase NoSerial = 0
+rphase PrepFailed = 0
+
+abbrev pub kind_of_op : OpInput → ℕ
+kind_of_op (PolicyResult o (Approve p)) = 0
+kind_of_op (PolicyResult o Deny) = 3
+kind_of_op (PolicyLost o) = 4
+kind_of_op (SignExecuted o) = 0
+kind_of_op (SignNotExecuted o) = 6
+kind_of_op (SignCompleted o (Signed s e)) = 0
+kind_of_op (SignCompleted o (SignFailed e)) = 5
+kind_of_op (SignCompleted o SignUncertain) = 0
+kind_of_op (Reconcile o f) = 2
+
+abbrev pub kind_of : Input → ℕ
+kind_of (Request q c) = 0
+kind_of (ChallengeResult c n Valid) = 0
+kind_of (ChallengeResult c n Invalid) = 1
+kind_of (OpIn i) = kind_of_op i
+kind_of (SignerIn i) = 0
+
+-- A reservation's cause, from its phases.
+abbrev pub rcause : ℕ → ℕ → ℕ
+rcause f t = cond (eqb t 7) (cond (eqb f 9) 16 14) (cond (eqb t 9) 13 (cond (eqb t 8) (cond (eqb f 9) 16 12) 10))
+
+-- To invalid: a challenge by its result (or expiry while pending); an authorization by the
+-- challenge result or expiry; an order in processing by the policy or the signer, otherwise by
+-- its authorization or expiry.
+abbrev pub icause : ℕ → ℕ → ℕ → ℕ
+icause r f k =
+  cond (eqb r 3) (cond (eqb f 3) (cond (eqb k 1) 4 15) 15)
+  (cond (eqb r 2) (cond (eqb k 1) 6 15)
+  (cond (eqb f 3) (cond (eqb k 3) 9 (cond (eqb k 4) 9 (cond (eqb k 2) 16 12))) (cond (eqb k 1) 6 15)))
+
+abbrev pub cause : ℕ → ℕ → ℕ → ℕ → ℕ
+cause r f t k =
+  cond (eqb f 0) (cond (eqb r 0) 0 (cond (eqb r 4) 10 1))
+  (cond (eqb r 4) (rcause f t)
+  (cond (eqb t 3) (cond (eqb r 3) 2 7)
+  (cond (eqb t 2) 5
+  (cond (eqb t 4) (cond (eqb r 3) 3 (cond (eqb r 2) 5 (cond (eqb k 2) 16 14)))
+  (cond (eqb t 5) (icause r f k) 15)))))
+
+abbrev pub emit : ℕ → ℕ → ℕ → ℕ → ℕ → List Tr
+emit r k i f t = cond (eqb f t) [] [ tr r i f t (cause r f t k) ]
+
+-- The changed entries of one kind of resource, from index i: the old phases (none past their
+-- end) against the new ones.
+abbrev pub dl : ℕ → ℕ → List ℕ → List ℕ → ℕ → List Tr
+dl r k [] [] i = []
+dl r k (o ∷ os) [] i = []
+dl r k [] (n ∷ ns) i = emit r k i 0 n ++ dl r k [] ns (suc i)
+dl r k (o ∷ os) (n ∷ ns) i = emit r k i o n ++ dl r k os ns (suc i)
+
+abbrev pub acct_ph : List Account → List ℕ
+acct_ph xs = map (λ a. 4) xs
+
+abbrev pub ord_ph : List Order → List ℕ
+ord_ph xs = map (λ o. ophase o.status) xs
+
+abbrev pub authz_ph : List Authz → List ℕ
+authz_ph xs = map (λ z. aphase z.status) xs
+
+abbrev pub chal_ph : List Challenge → List ℕ
+chal_ph xs = map (λ c. cphase c.status) xs
+
+abbrev pub res_ph : List Op → List ℕ
+res_ph xs = map (λ p. rphase p.stage) xs
+
+-- What one call of `transition` did: accounts, challenges, authorizations, reservations, then
+-- orders (so a challenge's validation reads challenge, authz, order, and a commit reservation,
+-- then order).
+abbrev pub transitions_of : State → Input → State → List Tr
+transitions_of s i s2 =
+  dl 0 (kind_of i) (acct_ph s.accounts) (acct_ph s2.accounts) 0
+  ++ (dl 3 (kind_of i) (chal_ph s.challenges) (chal_ph s2.challenges) 0
+  ++ (dl 2 (kind_of i) (authz_ph s.authzs) (authz_ph s2.authzs) 0
+  ++ (dl 4 (kind_of i) (res_ph s.ops) (res_ph s2.ops) 0
+  ++ dl 1 (kind_of i) (ord_ph s.orders) (ord_ph s2.orders) 0)))
+
+-- The per-run record holds at most this many entries (schema v2 `acme.transitions` maxItems).
+abbrev pub TRAIL_MAX : ℕ
+TRAIL_MAX = 256
+
+-- ---- Lemmas for the record's proofs
+
+
+pub drop-past : {A : Type 0} (l : List A) (i : ℕ) → length l ≤ i → drop i l ≡ []
+drop-past [] zero le = refl
+drop-past [] (suc i) le = refl
+drop-past (x ∷ xs) zero le = absurd (omega only le)
+drop-past (x ∷ xs) (suc i) le = drop-past xs i (omega only le)
+
+pub dl-nil : (r k : ℕ) (olds : List ℕ) (i : ℕ) → dl r k olds [] i ≡ []
+dl-nil r k [] i = refl
+dl-nil r k (o ∷ os) i = refl
+
+pub dl-step-in : (r k : ℕ) (old new : List ℕ) (i f t : ℕ)
+  → get_elem? old i ≡ Some f → get_elem? new i ≡ Some t
+  → dl r k (drop i old) (drop i new) i ≡ emit r k i f t ++ dl r k (drop (i + 1) old) (drop (i + 1) new) (i + 1)
+dl-step-in r k old new i f t hf ht =
+  let a : drop i old ≡ f ∷ drop (i + 1) old = drop_next old i hf in
+  let b : drop i new ≡ t ∷ drop (i + 1) new = drop_next new i ht in
+  let c : suc i ≡ i + 1 = omega in
+  rw (a, b, c) refl
+
+pub dl-step-out : (r k : ℕ) (old new : List ℕ) (i t : ℕ)
+  → length old ≤ i → get_elem? new i ≡ Some t
+  → dl r k (drop i old) (drop i new) i ≡ emit r k i 0 t ++ dl r k (drop (i + 1) old) (drop (i + 1) new) (i + 1)
+dl-step-out r k old new i t le ht =
+  let a : drop i old ≡ [] = drop-past old i le in
+  let a2 : drop (i + 1) old ≡ [] = drop-past old (i + 1) (omega only le) in
+  let b : drop i new ≡ t ∷ drop (i + 1) new = drop_next new i ht in
+  let c : suc i ≡ i + 1 = omega in
+  rw (a, a2, b, c) refl

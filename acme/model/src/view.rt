@@ -288,3 +288,40 @@ pub fn next_intermediate(s: &State) -> u64
 {
     s.next_serial.intermediate.value
 }
+
+/// The state's accounts, orders, authorizations, challenges and operations, read-only, each as
+/// the twin's list (for F's evidence projection: a transition's statuses before and after).
+#[total]
+pub fn accounts(s: &State) -> &[crate::Account]
+    ensures { result.now ≡ s.now.accounts }
+{
+    s.accounts.as_slice()
+}
+
+#[total]
+pub fn orders(s: &State) -> &[Order]
+    ensures { result.now ≡ s.now.orders }
+{
+    s.orders.as_slice()
+}
+
+#[total]
+pub fn authzs(s: &State) -> &[crate::Authz]
+    ensures { result.now ≡ s.now.authzs }
+{
+    s.authzs.as_slice()
+}
+
+#[total]
+pub fn challenges(s: &State) -> &[crate::Challenge]
+    ensures { result.now ≡ s.now.challenges }
+{
+    s.challenges.as_slice()
+}
+
+#[total]
+pub fn ops(s: &State) -> &[crate::Op]
+    ensures { result.now ≡ s.now.ops }
+{
+    s.ops.as_slice()
+}

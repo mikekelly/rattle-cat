@@ -1,0 +1,364 @@
+//! The evidence record of A's transitions (I5 emitter contract; schema v2 `acme.transitions`):
+//! for each call of `transition`, the entries `specs.transitions_of s i s2` of that call's own
+//! state before, input and state after (specs/Trail.antt), appended to a per-run record of at
+//! most `TRAIL_MAX` entries. Every function here is proved equal to its spec.
+
+use core::marker::Model;
+use cat_acme::acme::{Input, Validity};
+use cat_acme::{
+    Account, Authz, AuthzStatus, Challenge, ChallengeStatus, Completion, Decision, Op, OpInput, Order,
+    OrderStatus, Stage, State,
+};
+
+ghost { from std.List use map };
+ghost { from RattleGenerated.Prelude use take };
+
+/// The most entries the per-run record holds (schema v2 `acme.transitions` `maxItems`).
+pub const TRAIL_MAX: usize = 256;
+
+/// One entry: the resource (0 account, 1 order, 2 authz, 3 challenge, 4 reservation), A's index
+/// for it (a reservation's is its operation's), the phases before and after (0 none, 1 pending,
+/// 2 ready, 3 processing, 4 valid, 5 invalid, 6 signing, 7 committed, 8 failed, 9 uncertain) and
+/// the cause (specs/Trail.antt's table; `cause_name`).
+#[derive(Drop, Clone, Copy)]
+pub struct Transition {
+    pub resource: u8,
+    pub id: usize,
+    pub from: u8,
+    pub to: u8,
+    pub cause: u8,
+}
+
+impl Model for Transition {
+    ghost Value = { specs.Tr };
+    ghost Transition = { λ resource id from to cause. specs.tr resource id from to cause };
+}
+
+/// The schema's names for the codes, for the emitter.
+#[total]
+pub fn resource_name(r: u8) -> &'static [u8] {
+    match r {
+        0 => b"account",
+        1 => b"order",
+        2 => b"authz",
+        3 => b"challenge",
+        _ => b"reservation",
+    }
+}
+
+/// The id's prefix letter for a resource code (schema v2 B6 ids).
+#[total]
+pub fn id_prefix(r: u8) -> u8 {
+    match r {
+        0 => b'a',
+        1 => b'o',
+        2 => b'z',
+        3 => b'h',
+        _ => b'r',
+    }
+}
+
+#[total]
+pub fn phase_name(p: u8) -> &'static [u8] {
+    match p {
+        0 => b"none",
+        1 => b"pending",
+        2 => b"ready",
+        3 => b"processing",
+        4 => b"valid",
+        5 => b"invalid",
+        6 => b"signing",
+        7 => b"committed",
+        8 => b"failed",
+        _ => b"uncertain",
+    }
+}
+
+#[total]
+pub fn cause_name(c: u8) -> &'static [u8] {
+    match c {
+        0 => b"new_account",
+        1 => b"new_order",
+        2 => b"challenge_ack",
+        3 => b"challenge_valid",
+        4 => b"challenge_invalid",
+        5 => b"authz_valid",
+        6 => b"authz_invalid",
+        7 => b"finalize",
+        8 => b"policy_approve",
+        9 => b"policy_deny",
+        10 => b"reserve",
+        11 => b"sign_completed",
+        12 => b"sign_failed",
+        13 => b"sign_uncertain",
+        14 => b"commit",
+        15 => b"expiry",
+        _ => b"reconcile",
+    }
+}
+
+#[total]
+fn ophase(s: OrderStatus) -> u8
+    ensures { result ≡ specs.ophase s }
+{
+    match s {
+        OrderStatus::Pending => 1,
+        OrderStatus::Ready => 2,
+        OrderStatus::Processing => 3,
+        OrderStatus::Valid => 4,
+        OrderStatus::Invalid => 5,
+    }
+}
+
+#[total]
+fn aphase(s: AuthzStatus) -> u8
+    ensures { result ≡ specs.aphase s }
+{
+    match s {
+        AuthzStatus::Pending => 1,
+        AuthzStatus::Valid => 4,
+        AuthzStatus::Invalid => 5,
+    }
+}
+
+#[total]
+fn cphase(s: ChallengeStatus) -> u8
+    ensures { result ≡ specs.cphase s }
+{
+    match s {
+        ChallengeStatus::Pending => 1,
+        ChallengeStatus::Processing => 3,
+        ChallengeStatus::Valid => 4,
+        ChallengeStatus::Invalid => 5,
+    }
+}
+
+#[total]
+fn rphase(s: Stage) -> u8
+    ensures { result ≡ specs.rphase s }
+{
+    match s {
+        Stage::PolicyPending => 0,
+        Stage::Signing => 6,
+        Stage::Executed => 6,
+        Stage::Uncertain => 9,
+        Stage::Committed => 7,
+        Stage::Denied => 0,
+        Stage::Lost => 0,
+        Stage::NotExecuted => 8,
+        Stage::Failed => 8,
+        Stage::NoSerial => 0,
+        Stage::PrepFailed => 0,
+    }
+}
+
+/// What decides an ambiguous cause (specs.kind_of).
+#[total]
+pub fn kind_of(i: &Input) -> u8
+    ensures { result ≡ specs.kind_of i.now }
+{
+    match i {
+        Input::Request(_, _) => 0,
+        Input::ChallengeResult(_, _, Validity::Valid) => 0,
+        Input::ChallengeResult(_, _, Validity::Invalid) => 1,
+        Input::OpIn(OpInput::PolicyResult(_, Decision::Approve(_))) => 0,
+        Input::OpIn(OpInput::PolicyResult(_, Decision::Deny)) => 3,
+        Input::OpIn(OpInput::PolicyLost(_)) => 4,
+        Input::OpIn(OpInput::SignExecuted(_)) => 0,
+        Input::OpIn(OpInput::SignNotExecuted(_)) => 6,
+        Input::OpIn(OpInput::SignCompleted(_, Completion::Signed(_, _))) => 0,
+        Input::OpIn(OpInput::SignCompleted(_, Completion::SignFailed(_))) => 5,
+        Input::OpIn(OpInput::SignCompleted(_, Completion::SignUncertain)) => 0,
+        Input::OpIn(OpInput::Reconcile(_, _)) => 2,
+    }
+}
+
+#[total]
+fn acct_ph(xs: &[Account]) -> Vec<u8>
+    ensures { result ≡ specs.acct_ph xs.now }
+{
+    let mut out = Vec::new();
+    for a in xs {
+        let _ = a;
+        out.push(4);
+    }
+    out
+}
+
+#[total]
+fn ord_ph(xs: &[Order]) -> Vec<u8>
+    ensures { result ≡ specs.ord_ph xs.now }
+{
+    let mut out = Vec::new();
+    for x in xs {
+        out.push(ophase(x.status));
+    }
+    out
+}
+
+#[total]
+fn authz_ph(xs: &[Authz]) -> Vec<u8>
+    ensures { result ≡ specs.authz_ph xs.now }
+{
+    let mut out = Vec::new();
+    for x in xs {
+        out.push(aphase(x.status));
+    }
+    out
+}
+
+#[total]
+fn chal_ph(xs: &[Challenge]) -> Vec<u8>
+    ensures { result ≡ specs.chal_ph xs.now }
+{
+    let mut out = Vec::new();
+    for x in xs {
+        out.push(cphase(x.status));
+    }
+    out
+}
+
+#[total]
+fn res_ph(xs: &[Op]) -> Vec<u8>
+    ensures { result ≡ specs.res_ph xs.now }
+{
+    let mut out = Vec::new();
+    for x in xs {
+        out.push(rphase(x.stage));
+    }
+    out
+}
+
+/// The phases of a state's resources: accounts, challenges, authorizations, reservations, orders.
+#[derive(Drop)]
+pub struct Phases {
+    acct: Vec<u8>,
+    chal: Vec<u8>,
+    authz: Vec<u8>,
+    res: Vec<u8>,
+    ord: Vec<u8>,
+}
+
+impl Model for Phases {
+    ghost Value = { List ℕ × List ℕ × List ℕ × List ℕ × List ℕ };
+    ghost Phases = { λ acct chal authz res ord. (acct, chal, authz, res, ord) };
+}
+
+#[total]
+pub fn phases(s: &State) -> Phases
+    ensures {
+        result ≡ (specs.acct_ph s.now.accounts, specs.chal_ph s.now.challenges, specs.authz_ph s.now.authzs,
+                  specs.res_ph s.now.ops, specs.ord_ph s.now.orders)
+    }
+{
+    Phases {
+        acct: acct_ph(cat_acme::view::accounts(s)),
+        chal: chal_ph(cat_acme::view::challenges(s)),
+        authz: authz_ph(cat_acme::view::authzs(s)),
+        res: res_ph(cat_acme::view::ops(s)),
+        ord: ord_ph(cat_acme::view::orders(s)),
+    }
+}
+
+#[total]
+fn rcause(f: u8, t: u8) -> u8
+    ensures { result ≡ specs.rcause f t }
+{
+    if t == 7 {
+        if f == 9 { 16 } else { 14 }
+    } else if t == 9 {
+        13
+    } else if t == 8 {
+        if f == 9 { 16 } else { 12 }
+    } else {
+        10
+    }
+}
+
+#[total]
+fn icause(r: u8, f: u8, k: u8) -> u8
+    ensures { result ≡ specs.icause r f k }
+{
+    if r == 3 {
+        if f == 3 {
+            if k == 1 { 4 } else { 15 }
+        } else {
+            15
+        }
+    } else if r == 2 {
+        if k == 1 { 6 } else { 15 }
+    } else if f == 3 {
+        if k == 3 { 9 } else if k == 4 { 9 } else if k == 2 { 16 } else { 12 }
+    } else if k == 1 {
+        6
+    } else {
+        15
+    }
+}
+
+#[total]
+fn cause(r: u8, f: u8, t: u8, k: u8) -> u8
+    ensures { result ≡ specs.cause r f t k }
+{
+    if f == 0 {
+        if r == 0 { 0 } else if r == 4 { 10 } else { 1 }
+    } else if r == 4 {
+        rcause(f, t)
+    } else if t == 3 {
+        if r == 3 { 2 } else { 7 }
+    } else if t == 2 {
+        5
+    } else if t == 4 {
+        if r == 3 { 3 } else if r == 2 { 5 } else if k == 2 { 16 } else { 14 }
+    } else if t == 5 {
+        icause(r, f, k)
+    } else {
+        15
+    }
+}
+
+/// Appends the changed entries of one kind of resource (`specs.dl r k old new 0`).
+#[total]
+fn diff(out: &mut Vec<Transition>, r: u8, k: u8, old: &[u8], new: &[u8])
+    ensures { out.new ≡ out.old ++ specs.dl r k old.now new.now 0 }
+{
+    let mut i = 0;
+    while i < new.len() {
+        let f = if i < old.len() { old[i] } else { 0 };
+        let t = new[i];
+        if f != t {
+            out.push(Transition { resource: r, id: i, from: f, to: t, cause: cause(r, f, t, k) });
+        }
+        i += 1;
+    }
+}
+
+/// `specs.transitions_of`, from the phases before and after one call and its input's kind.
+#[total]
+pub fn transitions_of(k: u8, before: &Phases, after: &Phases) -> Vec<Transition>
+    ensures {
+        result ≡ specs.dl 0 k before.now.0 after.now.0 0 ++ (specs.dl 3 k before.now.1 after.now.1 0
+          ++ (specs.dl 2 k before.now.2 after.now.2 0 ++ (specs.dl 4 k before.now.3 after.now.3 0
+          ++ specs.dl 1 k before.now.4 after.now.4 0)))
+    }
+{
+    let mut out = Vec::new();
+    diff(&mut out, 0, k, before.acct.as_slice(), after.acct.as_slice());
+    diff(&mut out, 3, k, before.chal.as_slice(), after.chal.as_slice());
+    diff(&mut out, 2, k, before.authz.as_slice(), after.authz.as_slice());
+    diff(&mut out, 4, k, before.res.as_slice(), after.res.as_slice());
+    diff(&mut out, 1, k, before.ord.as_slice(), after.ord.as_slice());
+    out
+}
+
+/// The record with as many of `xs` appended as fit below `TRAIL_MAX` entries.
+#[total]
+pub fn append_bounded(trail: &mut Vec<Transition>, xs: Vec<Transition>)
+    ensures { trail.new ≡ trail.old ++ take (specs.TRAIL_MAX - length trail.old) xs }
+{
+    for x in xs.as_slice() {
+        if trail.len() < TRAIL_MAX {
+            trail.push(*x);
+        }
+    }
+}

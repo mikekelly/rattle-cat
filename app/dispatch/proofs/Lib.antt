@@ -31,6 +31,10 @@ from Rattle.cat_dispatch.crate.needs use
     impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-account-loop-i-preserved-goal,
     impl-KeyLookup-for-Keys-known_key-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-known_key-loop-i-preserved-goal
 
+from Rattle.cat_dispatch.crate.needs use trail-diff-loop-i-preserved-goal
+from Rattle.cat_dispatch.specs.Trail use dl, emit, dl-step-in, dl-step-out
+from RattleGenerated.Prelude use drop, ◌++◌, ◌+◌, ◌<◌, length
+
 pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc, nonce_count-append)
 
 pub impl-KeyLookup-for-Keys-account-returns-then-bytes_eq {𝓁} : impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal {𝓁}
@@ -182,3 +186,25 @@ cert_der-returns known =
       rw (way.value-is)
         (xs.0, xs.1, way.in-Some.field-0, way.der.ensures.assembled, grind (w.6, v.2, cc), rw (w.5, sym cc) v.3)
   | inr way ↦ rw (way.value-is) tt ]
+
+-- The record's diff: one index further, the entry at i (if its phases differ) moved from what is
+-- left to what is done.
+pub trail-diff-loop-i-preserved {𝓁} : trail-diff-loop-i-preserved-goal {𝓁}
+trail-diff-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let i = known.loop-i.i in
+  let old = known.args.old.now in
+  let new = known.args.new.now in
+  let f = known.if-i-len.f in
+  let t = known.element-new.value in
+  let lt : i < length new = omega (known.loop-i-test.is, known.len.ensures.value) in
+  let step : dl known.args.r known.args.k (drop i old) (drop i new) i
+      ≡ emit known.args.r known.args.k i f t ++ dl known.args.r known.args.k (drop (i + 1) old) (drop (i + 1) new) (i + 1) =
+    elim known.if-i-len.branch [
+      inl way ↦ rw (way.f-is) (dl-step-in known.args.r known.args.k old new i way.element-old.value t way.element-old.is known.element-new.is)
+    | inr way ↦ rw (way.f-is) (dl-step-out known.args.r known.args.k old new i t (omega (way.if-i-len.is, known.len-2.ensures.value)) known.element-new.is) ] in
+  let pushed : known.if-f-t.out ≡ known.loop-i.out ++ emit known.args.r known.args.k i f t =
+    elim known.if-f-t.branch [
+      inl way ↦ grind (way.push.ensures.value, way.out-is, way.if-f-t.is, way.cause.ensures.value)
+    | inr way ↦ grind (way.out-is, way.if-f-t.is, append-nil known.loop-i.out) ] in
+  (omega (known.i.is, lt), grind (inv.1, step, pushed, known.i.is, append_assoc))
