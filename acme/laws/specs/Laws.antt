@@ -9,11 +9,17 @@ from RattleGenerated.Prelude use
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?
 from Rattle.cat_acme_twin.specs.State use
-    Account, Config, DenyAll, Ok200, Op, Order, OrderId, OrderR, Reply, State, bytes_eqb, key_in, order_at
-from Rattle.cat_acme_twin.specs.Op use OpInput, actions, op_step, successes
+    Account, Config, DenyAll, Ok200, Op, OpId, Order, OrderId, OrderR, Reply, State, Uncertain, bytes_eqb,
+    key_in, order_at, stage_is
+from Rattle.cat_acme_twin.specs.Op use
+    NotSigned, OpInput, Reconcile, actions, invoked, not_invoked, op_step, successes
 from Rattle.cat_acme_twin.specs.Acme use Event, OpIn, bootstrap, bootstrap_state, expire, run, step
-from Rattle.cat_acme_laws.specs.Link use InvL, invl-all, invl-bootstrap, invl-expire, invl-op, is_valid, reply-valid
+from Rattle.cat_acme_laws.specs.Link use links, InvL, invl-all, invl-bootstrap, invl-expire, invl-op, is_valid, reply-valid
 from Rattle.cat_acme_laws.specs.Sound use Committed5, valid_ok-sound
+from Rattle.cat_acme_laws.specs.Ops use AllOps, allops-reached, q4, q4-new, q4-self
+from Rattle.cat_acme_laws.specs.Counts use drops, invoked-actions, not_invoked-drops
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from Rattle.cat_acme_laws.specs.Steps use is_stale
 from Rattle.cat_acme_laws.specs.Keys use Inv11, inv11-all, inv11-bootstrap, issuer_leaf, keys-fixed
 from Rattle.cat_acme_laws.specs.Deny use Inv8, approves, inv8-all
 from Rattle.cat_acme_laws.specs.Inv1 use Inv1, OpOk, bootstrap-is, inv1-all, inv1-bootstrap, oid
@@ -114,3 +120,79 @@ H5-reply cfg root inter leaf s0 es b i now o h =
       go (Some x) r v post =
         let iv : is_valid x.status ≡ true = grind only (r, v) in
         (x, r, iv, valid_ok-sound (op_step cfg (expire now (run cfg s0 es)) i now).0 o.ix x (grind only (post.2 o.ix x r, iv)))
+
+pub inv1-reached : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0 → Inv1 (run cfg s0 es)
+inv1-reached cfg root inter leaf s0 es b =
+  inv1-all cfg s0 es (rw (bootstrap-is cfg root inter leaf s0 b) (inv1-bootstrap root inter leaf))
+
+-- H4: at every state reached, an operation at `Uncertain` has sign_effects_emitted 1 and is the
+-- only operation of its order; ...
+pub H4-uncertain : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0
+  → (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → stage_is p.stage Uncertain ≡ true
+  → (p.emitted ≡ 1)
+    × ((i' : ℕ) (p' : Op) → get_elem? (run cfg s0 es).ops i' ≡ Some p' → p'.order ≡ p.order → i' ≡ i)
+H4-uncertain cfg root inter leaf s0 es b i p e u =
+  let k = (inv1-reached cfg root inter leaf s0 es b).0 i p e in
+  let a4 : q4 cfg p ≡ true = allops-reached q4 q4-new q4-self cfg root inter leaf s0 es b i p e in
+  let l = invl-reached cfg root inter leaf s0 es b in
+  (grind only (k.0, k.1, k.3, a4, u),
+   λ i' p' e' same.
+     let li : links (run cfg s0 es) p.order i ≡ true = l.0 i p e in
+     let lj : links (run cfg s0 es) p'.order i' ≡ true = l.0 i' p' e' in
+     sym (grind (li, lj, same)))
+
+-- ... a `NotInvoked(op)` in the signer's history excludes an `Invoked(op)` (the token was used
+-- once); ...
+pub H4-once : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0
+  → (o : OpId) → not_invoked o (run cfg s0 es).history ≡ true → invoked o (run cfg s0 es).history ≡ false
+H4-once cfg root inter leaf s0 es b o n = go (invoked o (run cfg s0 es).history) refl
+  where
+    go : (x : Bool) → invoked o (run cfg s0 es).history ≡ x → invoked o (run cfg s0 es).history ≡ false
+    go false r = r
+    go true r =
+      let inv = inv1-reached cfg root inter leaf s0 es b in
+      let a1 : 1 ≤ actions o (run cfg s0 es).history = invoked-actions o (run cfg s0 es).history r in
+      let d1 : 1 ≤ drops o (run cfg s0 es).history = not_invoked-drops o (run cfg s0 es).history n in
+      let cases : (o.ix < length (run cfg s0 es).ops) ⊎ (length (run cfg s0 es).ops ≤ o.ix) = omega in
+      elim cases [
+          inl lt ↦
+            let f = has_some (run cfg s0 es).ops o.ix lt in
+            let k = inv.0 o.ix f.0 f.1 in
+            absurd (grind only (k.0, k.1, a1, d1))
+        | inr ge ↦ absurd (grind only ((inv.1 o.ix ge).0, a1)) ]
+
+-- ... and `Reconcile(op, NotSigned)` (P10) is never enabled: at an `Uncertain` operation no
+-- `NotInvoked` is recorded, and the input is stale at every state reached, at any time.
+pub H4-no-not-signed : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0
+  → (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → stage_is p.stage Uncertain ≡ true
+  → not_invoked (oid i) (run cfg s0 es).history ≡ false
+H4-no-not-signed cfg root inter leaf s0 es b i p e u = go (not_invoked (oid i) (run cfg s0 es).history) refl
+  where
+    go : (x : Bool) → not_invoked (oid i) (run cfg s0 es).history ≡ x → not_invoked (oid i) (run cfg s0 es).history ≡ false
+    go false r = r
+    go true r =
+      let k = (inv1-reached cfg root inter leaf s0 es b).0 i p e in
+      let a4 : q4 cfg p ≡ true = allops-reached q4 q4-new q4-self cfg root inter leaf s0 es b i p e in
+      let d1 = not_invoked-drops (oid i) (run cfg s0 es).history r in
+      absurd (grind only (k.0, k.1, k.3, a4, u, d1))
+
+pub H4-P10-stale : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0
+  → (o : OpId) (now : ℕ) → is_stale (step cfg (run cfg s0 es) (OpIn (Reconcile o NotSigned)) now).2 ≡ true
+H4-P10-stale cfg root inter leaf s0 es b o now = go (get_elem? (run cfg s0 es).ops o.ix) refl
+  where
+    go : (y : Option Op) → get_elem? (run cfg s0 es).ops o.ix ≡ y
+      → is_stale (step cfg (run cfg s0 es) (OpIn (Reconcile o NotSigned)) now).2 ≡ true
+    go None r = grind_qf only (r)
+    go (Some p) r = g (stage_is p.stage Uncertain) refl
+      where
+        g : (x : Bool) → stage_is p.stage Uncertain ≡ x
+          → is_stale (step cfg (run cfg s0 es) (OpIn (Reconcile o NotSigned)) now).2 ≡ true
+        g false u = grind_qf only (r, u)
+        g true u =
+          let n : not_invoked (oid o.ix) (run cfg s0 es).history ≡ false = H4-no-not-signed cfg root inter leaf s0 es b o.ix p r u in
+          grind_qf only (r, u, n)
