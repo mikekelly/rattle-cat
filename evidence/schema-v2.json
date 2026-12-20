@@ -1,0 +1,1717 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/anthropics/rattle-cat/evidence/schema-v2.json",
+ "title": "rattle-cat run evidence, schema v2",
+ "description": "An allowlist (rattle-http docs/INTERFACES.md I5; F-CR6, evidence/SCHEMA-V2.md). Every object is closed; every string has an exact pattern or enum and is at most 64 characters; every number is bounded. Private keys, seeds, rnd and signature randomness, JWS material, nonces, challenge tokens, key authorizations, traffic and shared secrets, transcript hashes and HTTP bodies have no field. Integration evidence is assembled by the acceptance launcher from observation files of drivers it launched itself; external_checks and boundaries are the launcher's own.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "schema_version",
+  "run",
+  "boundaries",
+  "handshakes",
+  "failures",
+  "closures",
+  "credentials",
+  "fingerprint_observations",
+  "enrollment",
+  "acme",
+  "http_responses",
+  "http_deliveries",
+  "health",
+  "claims",
+  "external_checks",
+  "outcome"
+ ],
+ "properties": {
+  "schema_version": {
+   "const": 2
+  },
+  "run": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "run_id",
+    "scenario",
+    "provider",
+    "started_utc",
+    "revisions",
+    "pins",
+    "rattle",
+    "profile",
+    "fixture",
+    "executables"
+   ],
+   "properties": {
+    "run_id": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{16}$"
+    },
+    "scenario": {
+     "enum": [
+      "success",
+      "deny",
+      "lost_reply"
+     ]
+    },
+    "provider": {
+     "enum": [
+      "fixture",
+      "command"
+     ]
+    },
+    "started_utc": {
+     "type": "string",
+     "pattern": "^20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-6][0-9]Z$"
+    },
+    "revisions": {
+     "type": "array",
+     "maxItems": 16,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "repo",
+       "commit",
+       "clean"
+      ],
+      "properties": {
+       "repo": {
+        "type": "string",
+        "pattern": "^rattle-[a-z0-9-]{1,40}$"
+       },
+       "commit": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{40}$"
+       },
+       "clean": {
+        "type": "boolean"
+       }
+      }
+     },
+     "minItems": 1
+    },
+    "pins": {
+     "type": "array",
+     "maxItems": 32,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "module",
+       "commit"
+      ],
+      "properties": {
+       "module": {
+        "type": "string",
+        "pattern": "^rattle_[a-z0-9_]{1,40}$"
+       },
+       "commit": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{40}$"
+       }
+      }
+     },
+     "minItems": 1
+    },
+    "rattle": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "commit",
+      "compiler_sha256"
+     ],
+     "properties": {
+      "commit": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{40}$"
+      },
+      "compiler_sha256": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$"
+      }
+     }
+    },
+    "profile": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "id",
+      "revision",
+      "deviations"
+     ],
+     "properties": {
+      "id": {
+       "const": "rattle-cat-phase1"
+      },
+      "revision": {
+       "const": 5
+      },
+      "deviations": {
+       "type": "array",
+       "maxItems": 32,
+       "items": {
+        "enum": [
+         "D-T1",
+         "D-T2",
+         "D-T3",
+         "D-T4",
+         "D-T5",
+         "D-T6",
+         "D-T7",
+         "D-T8",
+         "D-T9",
+         "D-A1",
+         "D-A2",
+         "D-A3",
+         "D-A4",
+         "D-A5",
+         "D-A6",
+         "D-X1",
+         "D-X2",
+         "D-X3",
+         "D-X4",
+         "D-X5",
+         "D-H1",
+         "D-H2",
+         "D-H3",
+         "D-H4",
+         "D-H5",
+         "D-P1"
+        ]
+       },
+       "uniqueItems": true
+      }
+     }
+    },
+    "fixture": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "entropy",
+      "clock"
+     ],
+     "properties": {
+      "entropy": {
+       "type": "boolean"
+      },
+      "clock": {
+       "type": "boolean"
+      }
+     }
+    },
+    "executables": {
+     "type": "array",
+     "maxItems": 2,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "role",
+       "sha256"
+      ],
+      "properties": {
+       "role": {
+        "enum": [
+         "ca",
+         "enroll"
+        ]
+       },
+       "sha256": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+       }
+      }
+     }
+    }
+   }
+  },
+  "boundaries": {
+   "type": "array",
+   "maxItems": 64,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "id",
+     "item",
+     "crossed_by"
+    ],
+    "properties": {
+     "id": {
+      "enum": [
+       "B1",
+       "B2",
+       "B3",
+       "B4",
+       "B5",
+       "B6",
+       "B7",
+       "B8",
+       "B9",
+       "B10",
+       "B11",
+       "B12",
+       "B13",
+       "B14"
+      ]
+     },
+     "item": {
+      "enum": [
+       "ca:verify_jws",
+       "ca:transition",
+       "enroll:build_csr",
+       "ca:verify_csr",
+       "ca:bootstrap",
+       "ca:issue_leaf",
+       "enroll:path_ca",
+       "enroll:check_enrolled_download",
+       "enroll:check_enrolled_health",
+       "ca:mldsa",
+       "enroll:mldsa",
+       "ca:kem_server",
+       "enroll:kem_client",
+       "enroll:kem_origin",
+       "ca:record",
+       "enroll:record",
+       "enroll:tls_client_ca",
+       "enroll:tls_client_origin",
+       "ca:tls_server",
+       "enroll:tls_server_origin",
+       "enroll:http_client",
+       "ca:http_server",
+       "enroll:http_server_origin",
+       "ca:authenticate",
+       "ca:dispatch",
+       "ca:signer",
+       "enroll:acme_client",
+       "enroll:health",
+       "ca:socket",
+       "enroll:socket"
+      ]
+     },
+     "crossed_by": {
+      "enum": [
+       "fixture",
+       "checked",
+       "unattested",
+       "not_crossed"
+      ]
+     }
+    }
+   }
+  },
+  "handshakes": {
+   "type": "array",
+   "maxItems": 64,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "conn_id",
+     "server_role",
+     "observer",
+     "source",
+     "sni",
+     "version",
+     "cipher_suite",
+     "group",
+     "cv_scheme",
+     "cert_sig_scheme",
+     "alpn"
+    ],
+    "properties": {
+     "conn_id": {
+      "type": "string",
+      "pattern": "^c[0-9]{1,5}$"
+     },
+     "server_role": {
+      "enum": [
+       "ca",
+       "origin"
+      ]
+     },
+     "observer": {
+      "enum": [
+       "client",
+       "server"
+      ]
+     },
+     "source": {
+      "enum": [
+       "handshake",
+       "fixture"
+      ]
+     },
+     "sni": {
+      "enum": [
+       "cat.test",
+       "example.test"
+      ]
+     },
+     "version": {
+      "enum": [
+       "0x0304"
+      ]
+     },
+     "cipher_suite": {
+      "type": "string",
+      "pattern": "^0x[0-9a-f]{4}$"
+     },
+     "group": {
+      "type": "string",
+      "pattern": "^0x[0-9a-f]{4}$"
+     },
+     "cv_scheme": {
+      "type": "string",
+      "pattern": "^0x[0-9a-f]{4}$"
+     },
+     "cert_sig_scheme": {
+      "type": "string",
+      "pattern": "^0x[0-9a-f]{4}$"
+     },
+     "alpn": {
+      "enum": [
+       "http/1.1"
+      ]
+     },
+     "peer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "expected",
+       "leaf_sha256",
+       "anchor_spki_sha256"
+      ],
+      "properties": {
+       "expected": {
+        "enum": [
+         "cat.test",
+         "example.test"
+        ]
+       },
+       "leaf_sha256": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+       },
+       "anchor_spki_sha256": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+       }
+      }
+     }
+    }
+   }
+  },
+  "failures": {
+   "type": "array",
+   "maxItems": 64,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "conn_id",
+     "server_role",
+     "observer",
+     "source",
+     "decided_by",
+     "category",
+     "alert",
+     "after_handshake"
+    ],
+    "properties": {
+     "conn_id": {
+      "type": "string",
+      "pattern": "^c[0-9]{1,5}$"
+     },
+     "server_role": {
+      "enum": [
+       "ca",
+       "origin"
+      ]
+     },
+     "observer": {
+      "enum": [
+       "client",
+       "server"
+      ]
+     },
+     "source": {
+      "enum": [
+       "handshake",
+       "fixture"
+      ]
+     },
+     "decided_by": {
+      "enum": [
+       "client",
+       "server"
+      ]
+     },
+     "category": {
+      "enum": [
+       "record",
+       "handshake_message",
+       "framing",
+       "version",
+       "extensions",
+       "negotiation",
+       "key_exchange",
+       "certificate",
+       "certificate_verify",
+       "finished",
+       "post_handshake",
+       "local",
+       "peer_alert",
+       "transport_eof"
+      ]
+     },
+     "alert": {
+      "enum": [
+       "bad_certificate",
+       "bad_record_mac",
+       "certificate_expired",
+       "decode_error",
+       "decrypt_error",
+       "handshake_failure",
+       "illegal_parameter",
+       "internal_error",
+       "missing_extension",
+       "no_application_protocol",
+       "protocol_version",
+       "record_overflow",
+       "unexpected_message",
+       "unknown_ca",
+       "unrecognized_name",
+       "unsupported_certificate",
+       "unsupported_extension",
+       "no_alert_sent",
+       "unlisted_alert"
+      ]
+     },
+     "after_handshake": {
+      "type": "boolean"
+     },
+     "validation_error": {
+      "enum": [
+       "malformed",
+       "chain_shape",
+       "algorithm",
+       "extensions",
+       "ca_constraints",
+       "linkage",
+       "wrong_anchor",
+       "expired",
+       "wrong_name",
+       "bad_signature",
+       "log_full"
+      ]
+     }
+    }
+   }
+  },
+  "closures": {
+   "type": "array",
+   "maxItems": 64,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "conn_id",
+     "server_role",
+     "observer",
+     "source",
+     "close_notify_sent",
+     "close_notify_received",
+     "after_handshake"
+    ],
+    "properties": {
+     "conn_id": {
+      "type": "string",
+      "pattern": "^c[0-9]{1,5}$"
+     },
+     "server_role": {
+      "enum": [
+       "ca",
+       "origin"
+      ]
+     },
+     "observer": {
+      "enum": [
+       "client",
+       "server"
+      ]
+     },
+     "source": {
+      "enum": [
+       "handshake",
+       "fixture"
+      ]
+     },
+     "close_notify_sent": {
+      "type": "boolean"
+     },
+     "close_notify_received": {
+      "type": "boolean"
+     },
+     "after_handshake": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  "credentials": {
+   "type": "array",
+   "maxItems": 8,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "role",
+     "der_sha256",
+     "spki_sha256",
+     "serial_hex",
+     "public_key_alg",
+     "signature_alg"
+    ],
+    "properties": {
+     "role": {
+      "enum": [
+       "root",
+       "intermediate",
+       "bootstrap_leaf",
+       "enrolled_leaf"
+      ]
+     },
+     "der_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+     },
+     "spki_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+     },
+     "serial_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{2,18}$"
+     },
+     "issuer_role": {
+      "enum": [
+       "root",
+       "intermediate"
+      ]
+     },
+     "public_key_alg": {
+      "enum": [
+       "ML-DSA-65",
+       "ML-DSA-87"
+      ]
+     },
+     "signature_alg": {
+      "enum": [
+       "ML-DSA-65",
+       "ML-DSA-87"
+      ]
+     },
+     "dns_names": {
+      "type": "array",
+      "maxItems": 1,
+      "items": {
+       "enum": [
+        "cat.test",
+        "example.test"
+       ]
+      }
+     }
+    }
+   }
+  },
+  "fingerprint_observations": {
+   "type": "array",
+   "maxItems": 16,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "where",
+     "der_sha256",
+     "spki_sha256"
+    ],
+    "properties": {
+     "where": {
+      "enum": [
+       "ca_commit",
+       "acme_download",
+       "origin_config",
+       "health_client_validated"
+      ]
+     },
+     "der_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+     },
+     "spki_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+     }
+    }
+   }
+  },
+  "enrollment": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "account_spki_sha256",
+    "generated_leaf_spki_sha256"
+   ],
+   "properties": {
+    "account_spki_sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    },
+    "generated_leaf_spki_sha256": {
+     "type": "string",
+     "pattern": "^[0-9a-f]{64}$"
+    }
+   }
+  },
+  "acme": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "transitions",
+    "orders",
+    "issuers",
+    "injections"
+   ],
+   "properties": {
+    "transitions": {
+     "type": "array",
+     "maxItems": 256,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "seq",
+       "resource",
+       "id",
+       "from",
+       "to",
+       "cause"
+      ],
+      "properties": {
+       "seq": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100000
+       },
+       "resource": {
+        "enum": [
+         "account",
+         "order",
+         "authz",
+         "challenge",
+         "reservation"
+        ]
+       },
+       "id": {
+        "type": "string",
+        "pattern": "^[aozhr][0-9]{1,4}$"
+       },
+       "from": {
+        "enum": [
+         "none",
+         "pending",
+         "ready",
+         "processing",
+         "valid",
+         "invalid",
+         "signing",
+         "committed",
+         "failed",
+         "uncertain"
+        ]
+       },
+       "to": {
+        "enum": [
+         "pending",
+         "ready",
+         "processing",
+         "valid",
+         "invalid",
+         "signing",
+         "committed",
+         "failed",
+         "uncertain"
+        ]
+       },
+       "cause": {
+        "enum": [
+         "new_account",
+         "new_order",
+         "challenge_ack",
+         "challenge_valid",
+         "challenge_invalid",
+         "authz_valid",
+         "authz_invalid",
+         "finalize",
+         "policy_approve",
+         "policy_deny",
+         "reserve",
+         "sign_completed",
+         "sign_failed",
+         "sign_uncertain",
+         "commit",
+         "expiry",
+         "reconcile"
+        ]
+       }
+      }
+     }
+    },
+    "orders": {
+     "type": "array",
+     "maxItems": 64,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "id",
+       "identifiers",
+       "final_status",
+       "policy",
+       "sign_effects_emitted",
+       "sign_actions",
+       "sign_successes",
+       "signatures",
+       "commits",
+       "account_id",
+       "authz_id",
+       "challenge_id"
+      ],
+      "properties": {
+       "id": {
+        "type": "string",
+        "pattern": "^o[0-9]{1,4}$"
+       },
+       "identifiers": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 1,
+        "items": {
+         "enum": [
+          "cat.test",
+          "example.test"
+         ]
+        }
+       },
+       "final_status": {
+        "enum": [
+         "pending",
+         "ready",
+         "processing",
+         "valid",
+         "invalid"
+        ]
+       },
+       "policy": {
+        "enum": [
+         "none",
+         "approve",
+         "deny"
+        ]
+       },
+       "csr_error": {
+        "enum": [
+         "malformed",
+         "unsupported_profile",
+         "name_mismatch",
+         "key_prohibited",
+         "bad_signature"
+        ]
+       },
+       "sign_effects_emitted": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000
+       },
+       "sign_actions": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000
+       },
+       "signatures": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000
+       },
+       "commits": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000
+       },
+       "cert_der_sha256": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+       },
+       "sign_successes": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000
+       },
+       "account_id": {
+        "type": "string",
+        "pattern": "^a[0-9]{1,4}$"
+       },
+       "authz_id": {
+        "type": "string",
+        "pattern": "^z[0-9]{1,4}$"
+       },
+       "challenge_id": {
+        "type": "string",
+        "pattern": "^h[0-9]{1,4}$"
+       },
+       "reservation_id": {
+        "type": "string",
+        "pattern": "^r[0-9]{1,4}$"
+       },
+       "cert_id": {
+        "type": "string",
+        "pattern": "^k[0-9]{1,4}$"
+       }
+      }
+     }
+    },
+    "issuers": {
+     "type": "array",
+     "maxItems": 2,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "role",
+       "serials_allocated",
+       "bootstrap_sign_actions",
+       "acme_sign_actions"
+      ],
+      "properties": {
+       "role": {
+        "enum": [
+         "root",
+         "intermediate"
+        ]
+       },
+       "serials_allocated": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100000
+       },
+       "bootstrap_sign_actions": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100000
+       },
+       "acme_sign_actions": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100000
+       }
+      }
+     }
+    },
+    "injections": {
+     "type": "array",
+     "maxItems": 8,
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "point",
+       "operation"
+      ],
+      "properties": {
+       "point": {
+        "enum": [
+         "before_authenticate",
+         "after_nonce_invalidate",
+         "before_reservation",
+         "after_reservation",
+         "after_signing",
+         "response_delivery",
+         "challenge_validation"
+        ]
+       },
+       "operation": {
+        "enum": [
+         "new_account",
+         "new_order",
+         "challenge_ack",
+         "finalize",
+         "get_order",
+         "get_cert"
+        ]
+       }
+      }
+     }
+    }
+   }
+  },
+  "http_responses": {
+   "type": "array",
+   "maxItems": 256,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "seq",
+     "conn_id",
+     "server_role",
+     "operation",
+     "method",
+     "route",
+     "resource",
+     "version",
+     "status",
+     "disposition"
+    ],
+    "properties": {
+     "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000
+     },
+     "conn_id": {
+      "type": "string",
+      "pattern": "^c[0-9]{1,5}$"
+     },
+     "server_role": {
+      "enum": [
+       "ca",
+       "origin"
+      ]
+     },
+     "operation": {
+      "enum": [
+       "directory",
+       "new_nonce",
+       "new_account",
+       "get_account",
+       "list_orders",
+       "new_order",
+       "get_order",
+       "get_authz",
+       "challenge_ack",
+       "get_challenge",
+       "finalize",
+       "get_cert",
+       "health"
+      ]
+     },
+     "method": {
+      "enum": [
+       "GET",
+       "HEAD",
+       "POST"
+      ]
+     },
+     "route": {
+      "enum": [
+       "/directory",
+       "/acme/new-nonce",
+       "/acme/new-account",
+       "/acme/acct/{id}",
+       "/acme/acct/{id}/orders",
+       "/acme/new-order",
+       "/acme/authz/{id}",
+       "/acme/chall/{id}",
+       "/acme/order/{id}",
+       "/acme/order/{id}/finalize",
+       "/acme/cert/{id}",
+       "/health"
+      ]
+     },
+     "post_as_get": {
+      "type": "boolean"
+     },
+     "resource": {
+      "oneOf": [
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "kind"
+        ],
+        "properties": {
+         "kind": {
+          "const": "none"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "kind",
+         "id"
+        ],
+        "properties": {
+         "kind": {
+          "const": "account"
+         },
+         "id": {
+          "type": "string",
+          "pattern": "^a[0-9]{1,4}$"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "kind",
+         "id"
+        ],
+        "properties": {
+         "kind": {
+          "const": "order"
+         },
+         "id": {
+          "type": "string",
+          "pattern": "^o[0-9]{1,4}$"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "kind",
+         "id"
+        ],
+        "properties": {
+         "kind": {
+          "const": "authz"
+         },
+         "id": {
+          "type": "string",
+          "pattern": "^z[0-9]{1,4}$"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "kind",
+         "id"
+        ],
+        "properties": {
+         "kind": {
+          "const": "challenge"
+         },
+         "id": {
+          "type": "string",
+          "pattern": "^h[0-9]{1,4}$"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "kind",
+         "id"
+        ],
+        "properties": {
+         "kind": {
+          "const": "cert"
+         },
+         "id": {
+          "type": "string",
+          "pattern": "^k[0-9]{1,4}$"
+         }
+        }
+       }
+      ]
+     },
+     "version": {
+      "enum": [
+       "HTTP/1.1"
+      ]
+     },
+     "status": {
+      "enum": [
+       200,
+       201,
+       204,
+       400,
+       401,
+       403,
+       404,
+       405,
+       413,
+       415,
+       500,
+       501
+      ]
+     },
+     "problem": {
+      "enum": [
+       "malformed",
+       "badNonce",
+       "badCSR",
+       "orderNotReady",
+       "unauthorized",
+       "accountDoesNotExist",
+       "rejectedIdentifier",
+       "serverInternal",
+       "badSignatureAlgorithm",
+       "badPublicKey"
+      ]
+     },
+     "disposition": {
+      "enum": [
+       "sent",
+       "dropped"
+      ]
+     },
+     "injection": {
+      "enum": [
+       "before_authenticate",
+       "after_nonce_invalidate",
+       "before_reservation",
+       "after_reservation",
+       "after_signing",
+       "response_delivery",
+       "challenge_validation"
+      ]
+     }
+    }
+   }
+  },
+  "http_deliveries": {
+   "type": "array",
+   "maxItems": 256,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "seq",
+     "conn_id",
+     "server_role",
+     "operation",
+     "method",
+     "route",
+     "resource",
+     "version",
+     "outcome"
+    ],
+    "properties": {
+     "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000
+     },
+     "conn_id": {
+      "type": "string",
+      "pattern": "^c[0-9]{1,5}$"
+     },
+     "server_role": {
+      "enum": [
+       "ca",
+       "origin"
+      ]
+     },
+     "operation": {
+      "enum": [
+       "directory",
+       "new_nonce",
+       "new_account",
+       "get_account",
+       "list_orders",
+       "new_order",
+       "get_order",
+       "get_authz",
+       "challenge_ack",
+       "get_challenge",
+       "finalize",
+       "get_cert",
+       "health"
+      ]
+     },
+     "method": {
+      "enum": [
+       "GET",
+       "HEAD",
+       "POST"
+      ]
+     },
+     "route": {
+      "enum": [
+       "/directory",
+       "/acme/new-nonce",
+       "/acme/new-account",
+       "/acme/acct/{id}",
+       "/acme/acct/{id}/orders",
+       "/acme/new-order",
+       "/acme/authz/{id}",
+       "/acme/chall/{id}",
+       "/acme/order/{id}",
+       "/acme/order/{id}/finalize",
+       "/acme/cert/{id}",
+       "/health"
+      ]
+     },
+     "post_as_get": {
+      "type": "boolean"
+     },
+     "resource": {
+      "oneOf": [
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "kind"
+        ],
+        "properties": {
+         "kind": {
+          "const": "none"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "kind",
+         "id"
+        ],
+        "properties": {
+         "kind": {
+          "const": "account"
+         },
+         "id": {
+          "type": "string",
+          "pattern": "^a[0-9]{1,4}$"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "kind",
+         "id"
+        ],
+        "properties": {
+         "kind": {
+          "const": "order"
+         },
+         "id": {
+          "type": "string",
+          "pattern": "^o[0-9]{1,4}$"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "kind",
+         "id"
+        ],
+        "properties": {
+         "kind": {
+          "const": "authz"
+         },
+         "id": {
+          "type": "string",
+          "pattern": "^z[0-9]{1,4}$"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "kind",
+         "id"
+        ],
+        "properties": {
+         "kind": {
+          "const": "challenge"
+         },
+         "id": {
+          "type": "string",
+          "pattern": "^h[0-9]{1,4}$"
+         }
+        }
+       },
+       {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+         "kind",
+         "id"
+        ],
+        "properties": {
+         "kind": {
+          "const": "cert"
+         },
+         "id": {
+          "type": "string",
+          "pattern": "^k[0-9]{1,4}$"
+         }
+        }
+       }
+      ]
+     },
+     "version": {
+      "enum": [
+       "HTTP/1.1"
+      ]
+     },
+     "outcome": {
+      "enum": [
+       "received",
+       "no_response"
+      ]
+     },
+     "status": {
+      "enum": [
+       200,
+       201,
+       204,
+       400,
+       401,
+       403,
+       404,
+       405,
+       413,
+       415,
+       500,
+       501
+      ]
+     },
+     "problem": {
+      "enum": [
+       "malformed",
+       "badNonce",
+       "badCSR",
+       "orderNotReady",
+       "unauthorized",
+       "accountDoesNotExist",
+       "rejectedIdentifier",
+       "serverInternal",
+       "badSignatureAlgorithm",
+       "badPublicKey"
+      ]
+     }
+    }
+   }
+  },
+  "health": {
+   "oneOf": [
+    {
+     "type": "null"
+    },
+    {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "conn_id",
+      "status",
+      "body_sha256",
+      "accepted"
+     ],
+     "properties": {
+      "conn_id": {
+       "type": "string",
+       "pattern": "^c[0-9]{1,5}$"
+      },
+      "status": {
+       "enum": [
+        200,
+        404,
+        500
+       ]
+      },
+      "body_sha256": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$"
+      },
+      "accepted": {
+       "type": "boolean"
+      }
+     }
+    }
+   ]
+  },
+  "claims": {
+   "type": "array",
+   "maxItems": 64,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "id",
+     "status"
+    ],
+    "properties": {
+     "id": {
+      "enum": [
+       "T5",
+       "T5-deny",
+       "T5-lost",
+       "I-1",
+       "I-2",
+       "I-3",
+       "I-4",
+       "I-5",
+       "I-6",
+       "I-7",
+       "I-8",
+       "I-9",
+       "I-R",
+       "I-D",
+       "I-L",
+       "H1",
+       "H2",
+       "H3",
+       "H4",
+       "H5",
+       "H6",
+       "H7",
+       "H8",
+       "H9",
+       "H10",
+       "H11",
+       "H12",
+       "RETRY"
+      ]
+     },
+     "status": {
+      "enum": [
+       "proved",
+       "proved_given",
+       "reviewed",
+       "tested_only",
+       "open"
+      ]
+     },
+     "hypotheses": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+       "enum": [
+        "H-WRAP-VERIFY",
+        "H-WRAP-SIGN",
+        "H-WRAP-KEYGEN",
+        "H-TAKEONCE",
+        "H-MLDSA-VERIFY",
+        "H-MLDSA-SIGN",
+        "H-MLDSA-KEYGEN",
+        "H-MLKEM",
+        "H-SHA256",
+        "H-AESGCM",
+        "H-HKDF",
+        "A-ENT",
+        "A-CLK",
+        "A-TRANS",
+        "A-TRANS-PROGRESS",
+        "A-RES",
+        "A-KEY",
+        "A-BOOT",
+        "A-RUN",
+        "A-LAUNCH",
+        "I-R",
+        "I-8",
+        "I-9",
+        "C-EUF-CMA-MLDSA65",
+        "C-EUF-CMA-MLDSA87",
+        "C-IND-CCA-MLKEM768",
+        "C-AEAD-AESGCM",
+        "C-PRF-HMAC-SHA384",
+        "C-CR-SHA2",
+        "C-TLS13-HANDSHAKE"
+       ]
+      },
+      "uniqueItems": true
+     },
+     "verdict_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+     },
+     "tests": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+     },
+     "mutations_caught": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+     },
+     "skipped": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+     }
+    }
+   },
+   "minItems": 1
+  },
+  "external_checks": {
+   "type": "array",
+   "maxItems": 16,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "implementation",
+     "check",
+     "target",
+     "outcome"
+    ],
+    "properties": {
+     "implementation": {
+      "enum": [
+       "openssl-3.5.5"
+      ]
+     },
+     "check": {
+      "enum": [
+       "version",
+       "mixed_chain",
+       "s_client",
+       "verify_chain"
+      ]
+     },
+     "target": {
+      "enum": [
+       "openssl",
+       "cat.test",
+       "example.test",
+       "enrolled_chain"
+      ]
+     },
+     "outcome": {
+      "enum": [
+       "pass",
+       "fail"
+      ]
+     },
+     "observed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+       "version": {
+        "enum": [
+         "0x0304"
+        ]
+       },
+       "cipher_suite": {
+        "type": "string",
+        "pattern": "^0x[0-9a-f]{4}$"
+       },
+       "group": {
+        "type": "string",
+        "pattern": "^0x[0-9a-f]{4}$"
+       },
+       "cv_scheme": {
+        "type": "string",
+        "pattern": "^0x[0-9a-f]{4}$"
+       },
+       "alpn": {
+        "enum": [
+         "http/1.1"
+        ]
+       },
+       "verified_name": {
+        "enum": [
+         "cat.test",
+         "example.test"
+        ]
+       },
+       "anchor_der_sha256": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+       },
+       "chain": {
+        "type": "array",
+        "maxItems": 2,
+        "items": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "der_sha256",
+          "public_key_alg",
+          "signature_alg"
+         ],
+         "properties": {
+          "der_sha256": {
+           "type": "string",
+           "pattern": "^[0-9a-f]{64}$"
+          },
+          "public_key_alg": {
+           "enum": [
+            "ML-DSA-65",
+            "ML-DSA-87"
+           ]
+          },
+          "signature_alg": {
+           "enum": [
+            "ML-DSA-65",
+            "ML-DSA-87"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "outcome": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "case",
+    "result"
+   ],
+   "properties": {
+    "case": {
+     "enum": [
+      "success",
+      "deny",
+      "lost_reply"
+     ]
+    },
+    "result": {
+     "enum": [
+      "pass",
+      "fail"
+     ]
+    },
+    "codes": {
+     "type": "array",
+     "uniqueItems": true,
+     "maxItems": 8,
+     "items": {
+      "enum": [
+       "completed",
+       "denied_by_policy",
+       "finalize_reply_lost",
+       "recovered_by_polling",
+       "health_accepted",
+       "aborted",
+       "not_built"
+      ]
+     }
+    }
+   }
+  }
+ }
+}

@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Validate rattle-cat run evidence against schema v1 (rattle-http docs/INTERFACES.md, I5).
+"""Validate rattle-cat run evidence against its schema (rattle-http docs/INTERFACES.md, I5).
 
-Usage: python3 -I evidence/validate.py EVIDENCE.json [...]
+Usage: python3 -I evidence/validate.py [--v1 | --v2] EVIDENCE.json [...]
 
-Standard library only. It implements exactly the JSON Schema keywords that schema-v1.json
-uses: type, const, enum, pattern, properties, required, additionalProperties (false only),
+The evidence's `schema_version` selects the schema (v2 is current, evidence/SCHEMA-V2.md; v1 is
+kept only to read old records). With --v1 or --v2 only that version is accepted: the v1 path
+refuses v2 evidence and the v2 path refuses v1 evidence, before any other check. The
+acceptance launcher always uses the v2 path.
+
+Standard library only. It implements exactly the JSON Schema keywords that the schemas
+use: type, const, enum, pattern, properties, required, additionalProperties (false only),
 items, minItems, maxItems, uniqueItems, minimum, maximum and oneOf. An unknown keyword in the
 schema is an error, so the schema cannot silently ask for a check this validator does not make.
 
@@ -22,12 +27,14 @@ import os
 import re
 import sys
 
-SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schema-v1.json")
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCHEMA_PATHS = {1: os.path.join(HERE, "schema-v1.json"), 2: os.path.join(HERE, "schema-v2.json")}
+CURRENT = 2
 MAX_EVIDENCE_BYTES = 1 << 20          # PROFILE.md "Size limits": evidence file, 1 MiB
 MAX_STRING = 64
 FORBIDDEN_KEY = re.compile(
     r"(priv|seed|secret|nonce|token|jws|jwk|protected|payload|signature_value|rnd|entropy_bytes|"
-    r"key_authorization|keyauth|transcript|traffic|password|bearer|body$)",
+    r"key_authorization|keyauth|transcript|traffic|password|bearer|random|psk|master|shared_key|body$)",
     re.IGNORECASE,
 )
 # Keys the schema allows that would trip the pattern above, by exact name.
@@ -127,8 +134,8 @@ def check(value, schema, path="$"):
                 check(item, schema["items"], f"{path}[{i}]")
 
 
-def load_schema():
-    with open(SCHEMA_PATH, "rb") as f:
+def load_schema(version=CURRENT):
+    with open(SCHEMA_PATHS[version], "rb") as f:
         return json.load(f)
 
 
@@ -152,24 +159,40 @@ def parse_evidence(raw: bytes):
         raise Invalid(f"evidence is not JSON: {e}") from None
 
 
-def validate_bytes(raw: bytes, schema=None):
-    """Return the parsed evidence, or raise Invalid with the first problem found."""
+def schema_version(evidence):
+    v = evidence.get("schema_version") if isinstance(evidence, dict) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) and v in SCHEMA_PATHS else None
+
+
+def validate_bytes(raw: bytes, schema=None, version=None):
+    """Return the parsed evidence, or raise Invalid with the first problem found.
+
+    `version` None dispatches on the evidence's schema_version; 1 or 2 accepts only that
+    version (the v1 path refuses v2, the v2 path refuses v1)."""
     evidence = parse_evidence(raw)
-    check(evidence, schema if schema is not None else load_schema())
+    found = schema_version(evidence)
+    if found is None:
+        raise Invalid("$.schema_version: not a known schema version")
+    if version is not None and found != version:
+        raise Invalid(f"$.schema_version: the schema v{version} path refuses schema v{found} evidence")
+    check(evidence, schema if schema is not None else load_schema(found))
     return evidence
 
 
 def main(argv):
-    if len(argv) < 2:
+    args = argv[1:]
+    version = None
+    if args and args[0] in ("--v1", "--v2"):
+        version = int(args.pop(0)[3:])
+    if not args:
         print(__doc__.strip().splitlines()[2], file=sys.stderr)
         return 2
-    schema = load_schema()
     status = 0
-    for name in argv[1:]:
+    for name in args:
         try:
             with open(name, "rb") as f:
-                validate_bytes(f.read(), schema)
-            print(f"{name}: valid (schema v1)")
+                ev = validate_bytes(f.read(), version=version)
+            print(f"{name}: valid (schema v{ev['schema_version']})")
         except (OSError, Invalid) as e:
             print(f"{name}: INVALID: {e}")
             status = 1
