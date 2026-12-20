@@ -1,7 +1,8 @@
 # Plan for A (ACME lifecycle) and F (CAT integration and evidence), Wave 1
 
-Lead: the A/F deliverable lead (Opus 5.5). Slice 8-15. Written 20 December 2026, revision 1, for
-Astra's plan review (CONVENTIONS.md, "Astra reviews"). The frozen inputs are rattle-http `docs/`
+Lead: the A/F deliverable lead (Opus 5.5). Slice 8-15. Written 20 December 2026. **Revision 2**,
+after Astra's plan review A-R1 (verdict "revise first"; `docs/REVIEWS.md` A-R1 and §Rev2 below).
+Revision 1 (`9efd9e9`) was the reviewed text. The frozen inputs are rattle-http `docs/`
 at revision 3 with W0-D2-1 (`bf56157`) and DECISIONS.md. Where this plan and a frozen document
 differ, the frozen document wins, and the difference is filed as a change request in
 WORKSTREAMS.md (§5).
@@ -11,13 +12,13 @@ WORKSTREAMS.md (§5).
 | # | Milestone | Owner | Gate |
 |---|---|---|---|
 | F1 | `rattle-http/shared`: I0 types, I1 `CryptoLog` and wrappers, the I1 demonstrator | F (worker) | **Passed** at 15:23 UTC, rebuilt and retested by the lead at 15:46 (rattle-http `e8a359b`; WORKSTREAMS.md "F-I1-GATE") |
-| A0 | **The complete transition table (§A.4)**, reviewed by Astra with this plan | A (lead) | this review |
-| A1 | The AnTT twin `cat_acme_twin`: state, inputs, `step`, `run`, the bootstrap state | A (worker T) | builds; known-answer traces by evaluation |
-| A2 | The laws crate `cat_acme_laws`: H1, H5, H8, H11 first, then H2, H3, H4, H6, H7, H9, H10, H12 and `badNonce` retry equivalence, each over every finite input sequence | A (worker T) | builds with no axiom, no `prove!`-dependent claim |
-| A3 | The Rattle transition `cat_acme::transition`, proved to refine `step` (§A.6), first for the operation sub-machine (policy, signing, reconcile, commit), then for the whole table | A (worker R) | `bazel build //acme/model` |
-| A4 | The checked driver `cli:acmecli` running the traces of §A.7 over fixtures, and `tests/acme_traces.py` | A (worker R) | traces pass on the proved driver |
-| A5 | Planted bugs (§A.8), the claims table (§A.9), the Astra conformance review | A (lead) | — |
-| F2 | Carried F obligations (§F), in the order they become useful | F (lead) | each with regression tests |
+| A0 | **The complete transition table (§A.4)**, reviewed by Astra with this plan | A (lead) | revision 1 reviewed (A-R1, "revise first"); **revision 2 under re-review (A-R2)** |
+| A1 | The AnTT twin `cat_acme_twin`: state, inputs, `step`, `run`, the bootstrap state | A (worker T) | **done**: twin revision 2 with overflow rows (`0d07d08`); known answers by evaluation |
+| A2 | The laws crate `cat_acme_laws`: H1, H5, H8, H11 first, then H2, H3, H4, H6, H7, H9, H10, H12 and `badNonce` retry equivalence, each over every finite input sequence | A (worker T) | **done**: every law of §A.5 revision 2 proved (`3aa5c5a`), no axiom, `prove!` or open goal |
+| A3 | The Rattle transition `cat_acme::transition`, proved to refine `step` (§A.6), first for the operation sub-machine (policy, signing, reconcile, commit), then for the whole table | A (worker R) | **done**: the whole `step`, unconditionally (`2976028`) |
+| A4 | The checked driver `cli:acmecli` running the traces of §A.7 over fixtures, and `tests/acme_traces.py` | A (worker R) | **done**: 21 traces, 274 checks on the proved driver, which links the laws (`4bb2501`) |
+| A5 | Planted bugs (§A.8), the claims table (§A.9), the Astra conformance review | A (lead) | plants done (9, all caught, `docs/PROOFS.md` §A.2); claims table in README; conformance review next |
+| F2 | Carried F obligations (§F), in the order they become useful | F (lead) | B4 launcher side done (`1ca8dce`, 23 regression tests); the rest §F |
 
 **Time box for this session: 19:30 UTC.** A0 and F1 are the hard deliverables. A1–A4 are carried as
 far as the time allows, committing what is proved at each step; what remains is reported with its
@@ -146,10 +147,10 @@ the representation from the state at the end of the dispatch. A row's guard colu
 | Pre-state | Change |
 |---|---|
 | order `pending` or `ready`, `now ≥ expires` | order `invalid` (no `error`) |
-| authz `pending`, `now ≥ expires` | authz `invalid`; its order, if `pending`, `invalid` |
+| authz `pending`, `now ≥ expires` | authz `invalid`; its `pending` or `processing` challenge `invalid` (none stays `processing` for ever, A-R1 S2.2); its order, if `pending`, `invalid` |
 | anything else | none (`processing` and `valid` orders, `valid` and `invalid` authzs never expire) |
 
-Expiry is idempotent and monotone: `expire t2 (expire t1 s) ≡ expire t2 s` for `t1 ≤ t2`.
+Expiry is idempotent and monotone: `expire t2 (expire t1 s) ≡ expire t2 s` for `t1 ≤ t2`. **Only timed A inputs expire** (requests, `ChallengeResult`, P inputs); the signer's environment inputs do not (A-R1 S2.1; law `signer-untimed`).
 
 **R. Requests: `Request(req, csr)`**, `req = (principal, operation, resource, payload)`. F has
 already authenticated it (ACME.md request errors 1–12); A owns rows 13–14 (ownership, known key).
@@ -158,15 +159,15 @@ already authenticated it (ACME.md request errors 1–12); A owns rows 13–14 (o
 | # | Operation, payload | Guard (in order) → outcome; anything not listed changes nothing |
 |---|---|---|
 | R1 | `NewAccount(key)`, principal `NewAccountKey key` | principal is not `NewAccountKey` → `400 malformed`. `key` is an account's key → `200 Account a` (existing; RFC 8555 §7.3.1; fields ignored). `key ∈ issuer_keys ∪ leaf_keys ∪ csr_keys` → `400 badPublicKey` (H11). `max_accounts` reached → `500 serverInternal`. Else **append** `Account{key}` → `201 Account a`. |
-| R2 | `NewOrder(names)` | principal is not an existing `Account a` → `400 accountDoesNotExist`. `names` is not exactly one name → `400 malformed`. The name is `cfg.reserved`, or is not `cfg.allowed` → `400 rejectedIdentifier` (H12; no order, no authz). `max_orders` reached → `500 serverInternal`. Else **create** authz z (`pending`, name, `expires = now + lifetime`), challenge c (`pending`, attempt 0), order o (`pending`, `created = now`, `expires = now + lifetime`, `[z]`) → `201 Order o`. Never reuses an order (not idempotent). |
+| R2 | `NewOrder(names)` | principal is not an existing `Account a` → `400 accountDoesNotExist`. `names` is not exactly one name → `400 malformed`. The name is `cfg.reserved`, or is not `cfg.allowed` → `400 rejectedIdentifier` (H12; no order, no authz). `max_orders` reached → `500 serverInternal`. `now + lifetime ≥ 2^64` → `500 serverInternal`, nothing created (last guard, so ownership and name refusals keep precedence). Else **create** authz z (`pending`, name, `expires = now + lifetime`), challenge c (`pending`, attempt 0, the request's **challenge token** supplied by F: 32 random bytes, F's obligation), order o (`pending`, `created = now`, `expires = now + lifetime`, `[z]`) → `201 Order o`. Never reuses an order (not idempotent). |
 | R3 | `GetAccount(a′)` (POST-as-GET) | unknown `a′` → `404 malformed`; principal ≠ `Account a′` → `403 unauthorized` → else `200 Account a′` |
 | R4 | `GetOrders(a′)` (POST-as-GET, DECISIONS.md 1) | as R3 → `200 OrderList a′` (the ids of a′'s orders, in creation order) |
 | R5 | `GetOrder(o)` (POST-as-GET) | unknown → `404`; not o's owner → `403 unauthorized` (H9: before any status) → `200 Order o` |
 | R6 | `GetAuthz(z)` | as R5 → `200 Authz z` |
 | R7 | `GetChallenge(c)` | as R5 → `200 Challenge c` |
-| R8 | `RespondChallenge(c)` (payload: any JSON object, members ignored) | unknown → `404`; not owner → `403 unauthorized`. Challenge `pending` and its authz `pending` → challenge `processing`, `attempt + 1`; **effect** `ValidateChallenge(c, attempt+1)` → `200 Challenge c`. Otherwise (already `processing`, `valid` or `invalid`, or authz no longer `pending`) → `200 Challenge c`, no change. |
+| R8 | `RespondChallenge(c)` (payload: any JSON object, members ignored) | unknown → `404`; not owner → `403 unauthorized`. Challenge `pending` and its authz `pending`: `attempt + 1 ≥ 2^64` → `500 serverInternal`, no change; else challenge `processing`, `attempt + 1`; **effect** `ValidateChallenge(c, attempt+1, token, account key)` (what F needs for the key authorization) → `200 Challenge c`. Otherwise (already `processing`, `valid` or `invalid`, or authz no longer `pending`) → `200 Challenge c`, no change. |
 | R9 | `GetCert(k)` (POST-as-GET) | unknown → `404`; not the owner of k's order → `403 unauthorized` → `200 Cert k` (the store's DER; the store is the only source) |
-| R10 | `Finalize(o, csr_der)` with `csr : Option (Result Csr CsrError)` | unknown o → `404`; not o's owner → `403 unauthorized` (H9). o not `ready` → `403 orderNotReady`, no change (H10; `pending`, `processing`, `valid`, `invalid`). `csr` absent → `500 serverInternal`, no change. `Err k` → `400 badCSR(k)`, o stays `ready`. `Ok c` with `c.der ≠ csr_der` → `badCSR(DerMismatch)`; `c.names ≠ o.names` → `badCSR(NameMismatch)`; `c.public ∈ known_keys s` → `badCSR(KeyProhibited)` (re-checked against current state); any authz of o not `valid` or `now ≥ expires` → `403 orderNotReady`. Outstanding operations at `max_outstanding` → `500 serverInternal`, o stays `ready`. Else: fresh `op`; store `Op{order o, account, request = PolicyRequest{op, account, o, c, profile}, payload_der = csr_der, finalized_at = now, stage PolicyPending, counters 0}`; o `processing`, `o.op = op`; append `c.public` to `csr_keys`; **effect** `EvaluatePolicy(op)` → `NoReply` (the finalize reply comes from the transition that resolves `op`). |
+| R10 | `Finalize(o, csr_der)` with `csr : Option (Result Csr CsrError)` | unknown o → `404`; not o's owner → `403 unauthorized` (H9). o not `ready` → `403 orderNotReady`, no change (H10; `pending`, `processing`, `valid`, `invalid`). `csr` absent → `500 serverInternal`, no change. `Err k` → `400 badCSR(k)`, o stays `ready`. `Ok c` with `c.der ≠ csr_der` → `badCSR(DerMismatch)`; `c.names ≠ o.names` → `badCSR(NameMismatch)`; `c.public ∈ known_keys s` → `badCSR(KeyProhibited)` (re-checked against current state); any authz of o not `valid` or `now ≥ expires` → `403 orderNotReady`. Outstanding operations (stages `PolicyPending`, `Signing`, `Executed`, `Uncertain`) at `max_outstanding` → `500 serverInternal`, o stays `ready`. Else: fresh `op`; store `Op{order o, account, request = PolicyRequest{op, account, o, c, profile}, payload_der = csr_der, finalized_at = now, stage PolicyPending, counters 0}`; o `processing`, `o.op = op`; append `c.public` to `csr_keys`; **effect** `EvaluatePolicy(PolicyRequest)` (the stored request itself) → `NoReply` (the finalize reply comes from the transition that resolves `op`). |
 | R11 | any other operation, or a principal of the wrong kind for the route | `400 malformed`, no change |
 
 **C. `ChallengeResult(c, attempt, v)`.**
@@ -183,14 +184,14 @@ reply** for op (`F:` below) is the outcome of the row that resolves it.
 |---|---|---|---|---|---|
 | P1 | `PolicyResult(op, Approve p)` | op at `PolicyPending`; **`cfg.policy` gives `Approve` on op's stored request** (I-D); `next_serial Intermediate < serial_limit`; `tbs_window now issuer` is `some (nb, na)` | allocate `serial = next_serial Intermediate`, increment it, append `(Intermediate, serial, Acme op)` to `issued`; `reservation = {op, order, account, Intermediate, serial, csr, profile, tbs = Tbs(Intermediate, serial, csr.public, csr.names, nb, na)}` from the **stored** request; `decision = Approve`; `emitted = 1`; append `Token{op, tbs}`; stage `Signing` | `Sign(Token{op, tbs})` | `NoReply` |
 | P1a | same | as P1 but the serial counter is exhausted | stage `NoSerial`, order `invalid` (`error serverInternal`), `decision = Approve` | — | `F: 500 serverInternal` |
-| P1b | same | as P1 but `tbs_window` is `none` (notBefore ≥ notAfter) | serial allocated and burned as in P1, stage `NoSerial`, order `invalid` | — | `F: 500 serverInternal` |
+| P1b | same | P1a does not apply (it has priority) and `tbs_window` is `none` (notBefore ≥ notAfter) | serial allocated and burned as in P1, `decision = Approve`, **no** reservation or token, stage `PrepFailed`, order `invalid` (`error serverInternal`) | — | `F: 500 serverInternal` |
 | P2 | `PolicyResult(op, Deny)` | op at `PolicyPending`; `cfg.policy` gives `Deny` | `decision = Deny`; stage `Denied`; order `invalid` with `error unauthorized` ("issuance policy denied") | — | `F: 403 unauthorized` |
 | P3 | `PolicyLost(op)` (`before_reservation`) | op at `PolicyPending` | stage `Lost`; order `invalid` (`error serverInternal`); no serial | — | `F: 500 serverInternal` |
 | P4 | `SignExecuted(op)` | op at `Signing`; `Invoked(op) ∈ history` | `acks = 1`; stage `Executed` | — | `Applied` |
 | P5 | `SignNotExecuted(op)` (`after_reservation`) | op at `Signing`; `NotInvoked(op) ∈ history` | stage `NotExecuted`; order `invalid` (`error serverInternal`); the serial stays burned | — | `F: 500 serverInternal` |
 | P6 | `SignCompleted(op, Signed(sig, e))` | op at `Executed`; record `e` exists, `e.op = op`, `e.ok`, `e.tbs = reservation.tbs`, `e.sig = sig` | `signatures = 1`; **commit in the same transition**: append `Stored{order, Cert(tbs, sig)}` as `k`, `commits = 1`, order `valid`, `order.cert = k`; stage `Committed` | — | `F: 200 Order o` (status `valid`, `certificate` k) |
-| P7 | `SignCompleted(op, Failed err)` | op at `Executed`; a record for op with `ok = false` exists | stage `Failed`; order `invalid` (`error serverInternal`) | — | `F: 500 serverInternal` |
-| P8 | `SignCompleted(op, Uncertain)` (`after_signing`) | op at `Executed` | stage `Uncertain`; order stays `processing` (H4; never expires) | — | `F: 500 serverInternal` |
+| P7 | `SignCompleted(op, Failed err)` | op at `Executed`; op's production record has `ok = false` (the definite failure that was recorded) | stage `Failed`; order `invalid` (`error serverInternal`) | — | `F: 500 serverInternal` |
+| P8 | `SignCompleted(op, Uncertain)` (`after_signing`) | op at `Executed` **and** op has an `ok` production record with `tbs = reservation.tbs` (A-R1 B1: after a definite failure, `Uncertain` is `Stale`, so P7 is the only resolution) | stage `Uncertain`; order stays `processing` (H4; never expires) | — | `F: 500 serverInternal` |
 | P9 | `Reconcile(op, FoundSignature(sig, e))` (operator, never HTTP) | op at `Uncertain`; `e` as in P6 | as P6: `signatures = 1`, commit, order `valid`, stage `Committed` | — | `Applied` |
 | P10 | `Reconcile(op, NotSigned)` | op at `Uncertain`; `NotInvoked(op) ∈ history` (unsatisfiable while `Invoked(op)` is recorded: the token was used once) | stage `NotExecuted`; order `invalid` | — | `Applied` |
 | P0 | any P input | its guard fails (unknown op, wrong stage, a decision that is not the configured policy's, a record of another op, another TBS or signature, a repeated or reordered input) | none | — | `Stale reason` |
@@ -200,7 +201,7 @@ an outstanding token for op; otherwise no-ops. They never change A's part of the
 
 **Unreachable by construction, and why.** A second `Sign` for an order: `Sign` is emitted only by
 P1, from `PolicyPending`, which only R10 creates, from `ready`, which no transition re-enters
-after `processing`. A finalize reply before its commit: P6 and P9 are the only rows that make an
+after `processing`. A successful finalize reply before its commit: P6 and P9 are the only rows that make an
 order `valid`, and they commit in the same transition. A `NotSigned` after execution: P10's guard.
 
 **How phase 1's dispatcher drives one finalize** (one dispatch, ACME.md): R10 → `EvaluatePolicy`
@@ -211,42 +212,48 @@ transitions: `before_reservation` = P3 in place of P1; `after_reservation` = `Si
 `challenge_validation` = R8 then C with `Invalid`; `before_authenticate` and
 `after_nonce_invalidate` reach no transition (F).
 
-### A.5 The laws (crate `cat_acme_laws`)
+### A.5 The laws (crate `cat_acme_laws`), revision 2: as strengthened after A-R1 B3
 
-Each is a theorem `∀ cfg keys inputs. bootstrap … ≡ some s0 → P (run cfg s0 inputs)` (or a step
-lemma, where marked), where `inputs` is any finite list of `(input, now)`. The proofs go through
-one inductive invariant `Inv` with `Inv s0` and `Inv s → Inv (step s i t)`.
+Each law over runs is `∀ cfg root inter leaf s0 es. bootstrap cfg root inter leaf ≡ Some s0 → P (run
+cfg s0 es)` for **any** finite list `es` of `(input, now)` (stronger than a well-formed-config
+premise, A-R1 M2: it holds for every configuration, so also for the phase-1 one and for the small
+fixture configurations of the boundary traces). Step lemmas hold at any state. The induction goes
+through separate preserved invariants whose product is `Inv` (`Inv1`, `InvL`, `Inv11`, `InvS`, `InvD`,
+`InvO`/`InvK`, `InvN`/`InvT` and the per-op tests in `acme/laws/specs/*.antt`; listed with their
+clauses in `docs/PROOFS.md` §A.1). Theorem names are those in `acme/laws/specs/Laws.antt`,
+`Steps.antt` and `Retry.antt`.
 
-| # | Statement in the twin |
-|---|---|
-| H1 | for every op: `commits ≤ signatures ≤ successes ≤ actions ≤ emitted ≤ 1`, and `acks ≤ actions` |
-| H2 | `issued` has no duplicate `(issuer, serial)`; every `Sign` effect is emitted by a step that appended a fresh `Acme op` serial; every token is removed at most once and no token is ever re-added for an op |
-| H3 | (step lemma) every C or P input whose guard fails leaves `expire now s` unchanged and gives `Stale` |
-| H4 | an op at `Uncertain` has `emitted = 1` and stays the only op of its order; `NotInvoked(op) ∈ history → Invoked(op) ∉ history`; P10 is never enabled at a reachable state |
-| H5 | an order `valid` ⇒ its op has `commits = 1` and `store[order.cert] = Stored{order, Cert(r.tbs, e.sig)}` for its reservation r and an ok record e of that op; (step lemma) a `F: 200` outcome ⇒ the same in the post-state |
-| H6 | (two-state) for each step: every stored entry is unchanged; a `valid` order stays `valid` with the same `cert`; reservation, serial, decision and counters, once set, are unchanged |
-| H7 | an op with `emitted = 1` has: `decision = Approve`; `request.csr.der = payload_der`; `request.csr.names = order.names`; `request.csr.public ∉ known_keys s`; its account owns its order; every authz of the order `valid` with `finalized_at < expires`; `reservation` built from `request` |
-| H8 | under `cfg.policy = DenyAll`, every op has `emitted = 0` (no premise on the inputs); an order `invalid` by denial has an op with `decision = Deny` |
-| H9 | (step lemma) a reply naming resource x is produced only when the principal owns x |
-| H10 | (step lemma) R10 on an order that is not `ready` gives `orderNotReady` and the state `expire now s`; a `badCSR` leaves the order `ready` and the state `expire now s` |
-| H11 | issuer keys and leaf keys pairwise distinct; account keys pairwise distinct and disjoint from issuer, leaf and CSR keys; CSR keys disjoint from account, issuer and leaf keys |
-| H12 | no order, authz, policy request, reservation or token names `cfg.reserved`; every order names exactly `[cfg.allowed]` |
-| RETRY | (A's side of `badNonce` retry) a refused request reaches no transition (F's theorem), and for A: `step cfg (expire t1 s) i t2 ≡ step cfg s i t2` for `t1 ≤ t2` — the retry evaluated at its own time has the same lifecycle effect as a first request at that time |
+| # | Statement as built (revision 2) | Theorems |
+|---|---|---|
+| H1 | per op **and per order**: `commits ≤ signatures ≤ successes ≤ actions ≤ emitted ≤ 1`, `acks ≤ actions`; two ops never share an order | `H1`, `H1-counters`, `H1-order`, `op-unique` |
+| H2 | no duplicate `(issuer, serial)` in `issued`; a step that emits `Sign t` emits exactly `[Sign t]`, appends exactly `(Intermediate, t.tbs.serial, Acme t.op)` with every earlier intermediate serial smaller, and creates the reservation itself from the stored request (issuer, serial, CSR, TBS); per op `actions + drops + outstanding tokens ≤ 1` | `H2-unique`, `H2-sign-fresh`, `H2-reservation`, `H2-tokens` |
+| H3 | (step) a `Stale` outcome leaves `expire now s` with no effect; an op input changes state only at its row's stage (both directions); stale challenge results likewise | `H3-stale-no-op`, `H3-only-outstanding`, `H3-stage`, `H3-challenge` |
+| H4 | an `Uncertain` op has `emitted = 1`, is its order's only op, has **exactly one** `ok` production record with `tbs = reservation.tbs`, `signatures = commits = 0`, its order `processing`; it is resolved only by `FoundSignature` with that record; no later `Sign` for its order; `NotInvoked(op) → ¬Invoked(op)`; P10 is stale at every reachable state | `H4-uncertain`, `H4-uncertain-record`, `H4-resolution`, `resolve-step`, `H4-no-sign`, `H4-once`, `H4-no-not-signed`, `H4-P10-stale` |
+| H5 | a `valid` order has an op `Committed` with `commits = 1`, its unique reservation r, a cert k with `store[k] = Stored{order, Cert(r.tbs, sig)}` and the exact ok record (by index) with that TBS and signature; a finalize success reply (`200 Order o` from an op step) gives exactly that in the post-state | `H5`, `H5-exact`, `H5-reply` |
+| H6 | (two-state) stored, issued and record entries keep their places and values; ops never shrink; counters monotone; reservation, decision, request and order of an op, once set, unchanged; a `valid` order stays `valid` with the same cert; the bootstrap intermediate and the cert chain stable | `H6`, `H6-monotone`, `chain-stable`, `ider-fixed` |
+| H7 | for an op with `emitted = 1`: **in the input sequence** ∃ k, the accepted `Finalize` that created it (from the order's owner, order `ready` in the expired pre-state, payload DER = `c.der`, `c.names` = order names, key ∉ `known_keys`, every authz `valid` with `now < expires`), and ∃ k′ > k, the accepted `PolicyResult(op, Approve)`; plus the state form | `H7`, `H7-history`, the acceptance-step lemma |
+| H8 | under `DenyAll` every op has `emitted = 0` (no premise on the inputs); an order `invalid` with error `unauthorized` ⇔ ∃ an accepted `PolicyResult(op, Deny)` (outcome 403) for its op in the input sequence | `H8-no-sign`, `H8-denial`, `H8-denial-history`, `H8-deny-history` |
+| H9 | (step) every reply that names a resource **or carries a status-bearing error** (`orderNotReady`, `badCSR`, …) goes only to that resource's owner; a non-owner gets `403 unauthorized` and nothing but expiry changes; newAccount replies by key; a deferred finalize reply belongs to the op's original requester | `H9-owner-only`, `H9-before-status`, `H9-deferred-owner` |
+| H10 | (step, **ownership-qualified**, A-R1 B3) R10 by the owner on an existing order that is not `ready` (after expiry) gives `403 orderNotReady`, no effect, state `expire now s`; `badCSR` leaves the state `expire now s` and the order `ready` | `H10-not-ready`, `H10-bad-csr` |
+| H11 | the staged key sets (issuer and leaf keys pairwise distinct; account keys distinct and apart from issuer, leaf and CSR keys; CSR keys apart from issuer and leaf keys); the CSR-key set is append-only, including denied and lost ops | `H11`, `H11-append-only` |
+| H12 | every order, authz, request CSR, reservation, TBS and token names exactly `[cfg.allowed]`, never `cfg.reserved`; (step) `NewOrder` for the reserved name gives `400 rejectedIdentifier` and state `expire now s` | `H12`, the refusal step theorem |
+| RETRY | `step cfg (expire t1 s) i t2 ≡ step cfg s i t2` for `t1 ≤ t2` and every timed A input; expiry idempotent and monotone; signer inputs untimed. The composition theorem (a refused request reaches no transition; the logical retry with the fresh nonce decodes to the same request) is **F's**, open until F's `authenticate` and `NonceStore` exist (A-R1 S2) | `RETRY`, `expire-idem`, `expire-twice`, `signer-untimed` |
 
-### A.6 The Rattle transition (crate `cat_acme`)
+**A-CR1** stays a proposal until the orchestrator approves it (A-R1 B4 recommends approval); until
+then the claims table labels H1's `successes ≤ actions` "proved under A-CR1's reading".
 
-- `AcmeState` holds `Vec`s indexed by the newtypes, with an `impl Model` whose value is the
-  twin's `State`. `pub fn transition(s: &mut AcmeState, cfg: &Config, input: Input, now: u64)
-  -> (Vec<Effect>, Outcome)`, `#[total]`, with
-  `ensures { (s.new, result.0, result.1) ≡ specs.step cfg.now s.old input now }`.
-- `SignAuthorization` (the token) is a linear Rattle type (no `Drop`, no `Clone`, private
-  constructor): only `transition` makes one, and the driver's stand-in signer consumes it by
-  move. The twin's `tokens` is its model.
-- **Order of work**: first the operation sub-machine (P0–P10 over one `Op` and the signer
-  history), proved against the twin's `op_step`; then the request rows; then expiry.
-- Every `u64` addition is guarded (serials, attempts, `now + lifetime`; at `u64` overflow the
-  row fails closed as `500 serverInternal`, the same outcome as the twin's `serial_limit` row,
-  with `now + lifetime` overflow refused before creation).
+### A.6 The Rattle transition (crate `cat_acme`), as built
+
+`pub fn transition(s: &mut State, cfg: &Config, input: Input, now: u64) -> (Vec<Effect>, Outcome)`,
+`#[total]`, `ensures { (s.new, result.0, result.1) ≡ specs.acme.step cfg.now s.old input now }`:
+the **whole** twin `step` (expiry, R1–R11, C, P0–P10, the overflow rows), on the whole twin
+`State`, with no projection and no premise (`acme/model/src/acme.rt`). Every Rattle type has an
+`impl Model` whose value is the twin's own record; `State`'s fields are private. `op_transition`
+(exactly `op_step`), `signer_run`/`signer_drop` (exactly `signer_step`, and `step` on `SignerIn`),
+`bootstrap` and `counters` are stated the same way. `SignAuthorization` is linear (no `Drop`, no
+`Clone`, private fields; model the twin's `Token`): only P1 constructs it, only the signer
+stand-in takes it apart. The u64 overflow rows are rows of the twin (§A.4 R2, R8), placed after
+the ownership and name guards so that H9 and H12 keep their strength.
 
 ### A.7 Driver and traces (`cli:acmecli`, `tests/acme_traces.py`)
 
@@ -278,10 +285,17 @@ In the twin and in the implementation separately. Each recorded as bug | where |
 7. a `VerifiedCsr` whose DER is not the finalize payload's (R10 drops the `der` check) → H7;
 8. plus: ownership checked after status (R5 discloses first) → H9; expiry not applied first → RETRY/H10; a reserved name accepted → H12.
 
-The model is in a checkout that only this lead's workers build. Plants are applied in that
-checkout with nothing else building it and restored by `git checkout`, with `git status` clean
-before and after (the house style of rattle-composite-mldsa). A separate worktree would need a
-third Bazel output base, over the lead's budget of two (CONVENTIONS.md, "Output bases").
+**Revision 2 (A-R1 S7).** Plants are applied only in a **disposable git worktree**
+(`/home/ubuntu/code/rattle-cat-mut`), never in the main checkout. To stay within two output bases,
+the finished shared crate's base was expunged first (17:10 UTC); the worktree's base is expunged and
+the worktree removed when the campaign ends. The plants are those of A-R1 S4: a second `Sign`
+through a *second operation* on the same order driven through approval (per-order H1 and
+`op-unique`); a completion that uses *another operation's* record with the binding bypassed
+(`H5-exact`); the reply before the commit (`H5-reply`); `Deny` emitting `Sign` (`H8-no-sign`); a
+bootstrap/ACME serial collision (`H2-unique`); `NotSigned` accepted after execution (the step
+lemma and `H4-resolution`); a CSR DER that is not the payload's (the acceptance-step lemma);
+`orderNotReady` to a non-owner (`H9-before-status`); a reserved name accepted (`H12`). Results:
+`docs/PROOFS.md` §A.2.
 
 ### A.9 Claims table (README, `acme/`)
 
@@ -289,6 +303,72 @@ Rows: each H, RETRY, the refinement, each trace; statuses exactly CONVENTIONS.md
 assumed and is listed as such: `VerifiedCsr`'s meaning (B), `AuthenticatedRequest`'s binding (C,
 F), the signer protocol and token linearity in F's process (F), the policy's output being the
 configured one (F's binding), `encode_tbs` injectivity (B), and the dispatcher's sequencing.
+
+### A.10 Refinement relations still owed by the providers (A-R1 B5)
+
+| Relation | Statement | Owner, status |
+|---|---|---|
+| **Signer simulation** (F) | (1) one outstanding abstract token ↔ one live `SignAuthorization`, consumed by move (built: the linear type); (2) each execution opens its own log with `new_log`, records its id and calls `sign_tbs_intermediate` once with the intermediate key on the reservation's exact TBS DER; (3) the production record is that log's entry `(Sign, CertIssue, intermediate public, TBS DER, sig, ok)`, identified by (log id, index 0); (4) a fresh one-call log is never `LogFull` (`sig.rt`'s `room` clause at length 0); an `Entropy::draw` failure before the call takes the unexecuted path (`NotInvoked`, the twin's `SignerDrop`); (5) the interval between appending `Invoked` and the primitive's return is not observable: the dispatcher is single-threaded and blocked in the call, and a non-returning call ends the issuer's lifetime (no uniqueness across restarts is claimed, THEOREM.md); (6) only the signer's code appends to its history and logs (privacy, as the I1 demonstrator showed); the driver's stand-in signer lives in `cli/` and is never linked into `ca` | F, Open (Waves 3–4) |
+| **Issuer context** (B, A) | the twin's `Tbs` is compared within one run's fixed issuer context (the bootstrap intermediate's name, SKI and `not_after`; `cfg.issuer_not_after` gives the window); B's `encode_tbs` injectivity applies within that context | A built the window; B's lemma Open |
+| **Preparation and assembly** (B) | `prepare_leaf`'s `Err` is the twin's `tbs_window = none` (P1b). `assemble` returns `Result`: B supplies the completeness lemma (`Ok` whenever the log entry is the ok `(Sign, CertIssue, issuer.public, p.tbs, sig)` and `p.issuer = issuer.id`), or A adds an explicit row (`AssemblyFailed`: no commit, `500`, order `invalid`) before F binds P6/P9 | B or A, Open |
+| **Verified inputs** (B, C, F) | F's stored `PolicyRequest` keeps B's `VerifiedCsr` by move (its DER, key, names and CSR-verification entry index); the twin's `Csr` is its runtime fields. F's `AuthenticatedRequest` keeps C's `JwsVerified` (entry index, original payload); the twin's principal and payload are its ghost `bound` | F, Open |
+| **Configured policy** (F) | a `PolicyResult` reaches `transition` only as the configured policy's output on the stored request (the twin's P1/P2 guard is the abstract form) | F, Open |
+
+### R. A/F resource contracts (A-R1 B2; F renders, A decides)
+
+A's replies name a resource by reference; F renders it from the state at the **end of the same
+dispatch** (single-threaded dispatcher: no other dispatch intervenes, F's obligation), to the
+principal that H9 proves owns it. Every response carries `Link: <BASE/acme/directory>;rel="index"`;
+every response to a POST, HEAD or GET newNonce carries one fresh `Replay-Nonce` (ACME.md).
+
+| Route (F-only rows first) | Method | Response |
+|---|---|---|
+| `/acme/directory` | GET | `200 application/json` `{"newNonce","newAccount","newOrder"}` URLs; no nonce |
+| `/acme/new-nonce` | HEAD / GET | `200` / `204`, empty, `Cache-Control: no-store` |
+| any route, other method | — | `405`, `Allow`, `malformed` problem for ACME resources |
+| `/acme/new-account` | POST (`jwk`) | R1: `201` (new) or `200` (known key, submitted fields ignored, RFC 8555 §7.3.1), `Location: BASE/acme/acct/{a}`, body the account. New key: payload members `termsOfServiceAgreed` (ignored) only; `contact` and `onlyReturnExisting` → `malformed` (PROFILE D-A deviations) |
+| `/acme/acct/{a}` | POST-as-GET | R3: `{"status":"valid","orders":"BASE/acme/acct/{a}/orders"}` |
+| `/acme/acct/{a}/orders` | POST-as-GET | R4: `{"orders":[order URLs]}`, the account's orders **not `invalid`** (RFC 8555 §7.1.2.1), creation order, at most 16 per page (PROFILE's array limit), `Link: <…?cursor=N>;rel="next"` while more remain |
+| `/acme/new-order` | POST | R2: `201`, `Location: BASE/acme/order/{o}`, body the order |
+| `/acme/order/{o}` | POST-as-GET | R5: `{"status","expires","identifiers":[{"type":"dns","value":"example.test"}],"authorizations":[URL],"finalize":URL}` plus `"certificate"` only when `valid` and `"error"` (a problem) only when `invalid` with an error |
+| `/acme/authz/{z}` | POST-as-GET | R6: `{"identifier","status","expires","challenges":[challenge]}` |
+| `/acme/chall/{c}` | POST `{}` / POST-as-GET | R8 / R7: `{"type":"http-01","url","status","token"}` plus `"validated"` when `valid` and `"error"` when `invalid`; `Link: <authz URL>;rel="up"` |
+| `/acme/order/{o}/finalize` | POST `{"csr"}` | R10, then the resolving row: the order object (`200`), or a problem |
+| `/acme/cert/{k}` | POST-as-GET | R9: `200 application/pem-certificate-chain`: the committed leaf, then the bootstrap intermediate (`chain`), never the root |
+
+Problems are `application/problem+json` `{"type":"urn:ietf:params:acme:error:NAME","detail":D}` with
+a fixed `detail` per row; `badSignatureAlgorithm` adds `"algorithms":["ML-DSA-65"]`; `401`s add
+`WWW-Authenticate`. `badCSR` from A's own `DerMismatch` (CSR DER ≠ payload) is `400 badCSR` with the
+evidence kind `der_mismatch`, outside I2's five `CsrError` kinds. Timestamps are RFC 3339 UTC.
+**Canonical example** (order after commit): `{"status":"valid","expires":"…T…Z","identifiers":
+[{"type":"dns","value":"example.test"}],"authorizations":["https://cat.test:P1/acme/authz/0"],
+"finalize":"https://cat.test:P1/acme/order/0/finalize","certificate":"https://cat.test:P1/acme/cert/0"}`.
+F freezes the byte-exact rendering, with one example per row, in its Wave 3 plan.
+
+**Expiry advertised against expiry applied (A-R1 S2.3).** Orders and authzs advertise `expires =
+created + 3600`. Frozen rule kept: `processing` and `valid` orders never expire, and in phase 1 a
+`valid` authorization does not expire either (RFC 8555 §7.1.6 lets it). Filed as **A-CR2** (a
+declared deviation, or an orchestrator ruling).
+
+### Revision 2: Astra's findings and what changed
+
+| Finding | Change |
+|---|---|
+| B1 P8 after a definite failure | P8 needs the op's ok production record matching `reservation.tbs`; P7 the recorded definite failure; the B1 trace is `Stale`, then `SignFailed` gives `invalid`, 1/1/0/0/0 (`Op.antt` rev 2, `781aef2`; traces) |
+| B2 resource and effect contracts | §R; NewOrder stores F's challenge token; `ValidateChallenge(c, attempt, token, account key)`; `EvaluatePolicy(PolicyRequest)`; `chain` renders [leaf, intermediate] |
+| B3 laws weaker; H10 false as written | §A.5 revision 2 (all proved; H10 ownership-qualified) |
+| B4 A-CR1 | kept as a proposal; Astra recommends approval; labelled in the claims table until approved |
+| B5 refinement relations | §A.10 |
+| S1 partition | P0 exactly when no row matches; P1a before P1b; `PrepFailed`; outstanding = four stages; R11 residual (SPEC-REVIEW §A.2); overflow rows in the twin; `badCSR` 400 on every branch |
+| S2 retry and expiry | RETRY kept for timed A inputs; signer inputs untimed; challenge invalid on authz expiry; deadline trace; composition theorem is F's (open); A-CR2 |
+| S3 wire choices | kept, with the orders list filtered and paginated (§R); ACME.md's "orders list is an omission" and PROFILE D-A2 corrected by **A-CR3** (DECISIONS.md 1) |
+| S4 plants | §A.8 revision 2 |
+| S5 traces | injection-point × operation matrix in `docs/SPEC-REVIEW.md` §A.5; the added traces (signing error, false uncertainty, duplicate and reordered signer inputs, record mismatches, owner/non-owner finalize per status, corrected CSR, deadline equality, capacity under a fixture config) |
+| S6 F priorities | F2 below |
+| S7 mutation checkout | disposable worktree (§A.8) |
+| M1 claims | the laws crate is linked into the proved driver `acmecli`; claims table in `README.md` with Open rows for §A.10 |
+| M2 config | laws hold for every `cfg` (stronger); small-limit fixture configs only in traces |
+| M3 wording | "a **successful** finalize reply before its commit"; this session's deliverables are distinct from WORKSTREAMS' first milestone, which also needs the three acceptance traces in the driver (done: `tests/acme_traces.py`) |
 
 ## F. Carried obligations (W0-3, W0-D2-1)
 
@@ -302,8 +382,16 @@ configured one (F's binding), `encode_tbs` injectivity (B), and the dispatcher's
 | S5 external checks | OpenSSL version check, run anchor only, ALPN and negotiated parameters, DER fingerprints against observations, the mixed-chain recipe | when drivers exist |
 | S6 slices | done in Wave 0 (`RATTLE_SLICE`) | — |
 
-In this session F2 is the lowest priority: the build manifest and schema v2 start only once A1–A4
-are committed or handed to workers.
+**Revision 2 (A-R1 S6).** B4 is **done** for the launcher side (`1ca8dce`: `acceptance/manifest.py`,
+the pre-launch equality check, 23 regression tests, the pathname heuristic removed as the deciding
+condition). Added obligations, each tracked: keep the launcher, cases and evidence v1 in step with
+A's traces (the projection from A's stages to evidence transitions: `PolicyPending`/`Signing`/
+`Executed` ↦ `processing`, `Committed` ↦ `valid`, the terminal failure stages ↦ `invalid`,
+`Uncertain` ↦ `processing`); the shared crate's independent review (H-WRAP lines) and the DNS twin's
+SPEC-REVIEW; schema v2 with W0-D2-1's items and exclusions (no transcript hash, secret or signature
+randomness; failure and closure observations apart from `HandshakeFacts`), the v1 validator refusing
+v2; B5/B6 designed with S4, keeping every earlier B6 regression; F-CR1..F-CR4 tracked one by one;
+S5's mixed-chain recipe and OpenSSL checkpoint as soon as B's and D2's executables exist.
 
 ## Risks
 
