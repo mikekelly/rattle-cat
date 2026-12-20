@@ -34,7 +34,7 @@ from Rattle.cat_acme_laws.specs.Uncertain use InvU, invu-run, q9, q9-new, q9-sel
 from Rattle.cat_acme_laws.specs.Invalid use InvI, invi-run, status-processing
 from Rattle.cat_acme_laws.specs.Grow use grow-actions, grow-successes, ops-grow, sign-some
 from Rattle.cat_acme_laws.specs.Stable use
-    prepare-frame, prepare-len, vkeep-prepare, is_none_r,
+    prepare-frame, prepare-len, vkeep-prepare, is_none_r, csr-keep, csr-prepare,
     OpKept, dispatch-len, dispatch-ops-len, expire-len, keep-issued, keep-ops, keep-records, keep-store, q6, q6-new,
     q6-self, vkeep, vkeep-dispatch, vkeep-expire
 from Rattle.cat_acme_laws.specs.Names use
@@ -773,3 +773,8 @@ H9-deferred-owner cfg root inter leaf ider s0 es b i now j h =
         × (x.account.ix ≡ p.request.account.ix)
     go None r p e jo p' sm of = absurd (grind only (r, jo, sm, of))
     go (Some x) r p e jo p' sm of = (p, e, jo, x, r, grind only (r, jo, sm, of))
+
+-- H11 (B3): the accepted CSR-key set is append-only (keys of denied or lost operations stay).
+pub H11-append-only : (cfg : Config) (s : State) (i : Input) (now : ℕ) (k : ℕ) → k < length s.csr_keys
+  → get_elem? (step cfg s i now).0.csr_keys k ≡ get_elem? s.csr_keys k
+H11-append-only cfg s i now k h = csr-keep cfg (prepare now s i) i now k (rw (csr-prepare now s i) h) ∙ ap (λ l. get_elem? l k) (csr-prepare now s i)

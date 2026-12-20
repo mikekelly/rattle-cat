@@ -265,3 +265,16 @@ vkeep-prepare now s (Request q c) j x' x e f = vkeep-expire now s j x' x e f
 vkeep-prepare now s (ChallengeResult c n v) j x' x e f = vkeep-expire now s j x' x e f
 vkeep-prepare now s (OpIn i) j x' x e f = vkeep-expire now s j x' x e f
 vkeep-prepare now s (SignerIn i) j x' x e f = grind only (e, f, vkeep-refl x)
+
+pub csr-prepare : (now : ℕ) (s : State) (i : Input) → (prepare now s i).csr_keys ≡ s.csr_keys
+csr-prepare now s (Request q c) = refl
+csr-prepare now s (ChallengeResult c n v) = refl
+csr-prepare now s (OpIn i) = refl
+csr-prepare now s (SignerIn i) = refl
+
+pub csr-keep : (cfg : Config) (s : State) (i : Input) (now : ℕ) (k : ℕ) → k < length s.csr_keys
+  → get_elem? (dispatch cfg s i now).0.csr_keys k ≡ get_elem? s.csr_keys k
+csr-keep cfg s (Request q c) now k h = grind (at_front)
+csr-keep cfg s (ChallengeResult c n v) now k h = grind_qf
+csr-keep cfg s (OpIn i) now k h = grind_qf
+csr-keep cfg s (SignerIn i) now k h = grind_qf
