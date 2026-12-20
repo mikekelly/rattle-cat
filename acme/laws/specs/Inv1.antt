@@ -16,14 +16,14 @@ from Rattle.cat_acme_twin.specs.State use
 from Rattle.cat_acme_twin.specs.Op use
     Completion, Finding, OpInput, PolicyResult, PolicyLost, SignExecuted, SignNotExecuted, SignCompleted, Reconcile, op_step,
     SignerDrop, SignerInput, SignerResult, SignerRun, actions, run_record, signer_step, successes,
-    token_for, without
+    token_for, without, drop_token, has_token
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, bootstrap,
     bootstrap_state, challenge_result, dispatch, expire, prepare, request, run, step
 from Rattle.cat_acme_laws.specs.Prep use prepare-cases
 from Rattle.cat_acme_laws.specs.Counts use
     actions-append, drops, drops-append, entry-successes, invoked-actions, not_invoked-drops,
-    successes-append, token_for-toks, toks, toks-without, toks-append
+    successes-append, token_for-toks, toks, toks-without, toks-append, toks-drop-le, toks-drop-self, has-toks
 
 abbrev pub oid : ℕ → OpId
 oid i = record { ix = i }
@@ -118,65 +118,63 @@ inv1-frame s s' a b c d inv = rw (a, b, c, d) inv
 
 -- ---- The signer
 
-pub inv1-run : (s : State) (o : OpId) (t : Token) (r : SignerResult) → token_for o s.tokens ≡ Some t → Inv1 s
-  → Inv1 (record s { tokens = without o s.tokens; history = s.history ++ [ Invoked o ];
-                     records = s.records ++ [ run_record o t r ] })
-inv1-run s o t r q inv = (ok, fr)
-  where
-    ok : (i : ℕ) (p : Op) → get_elem? s.ops i ≡ Some p
-      → OpOk (record s { tokens = without o s.tokens; history = s.history ++ [ Invoked o ];
-                         records = s.records ++ [ run_record o t r ] }) i p
-    ok i p e =
-      let old : OpOk s i p = inv.0 i p e in
-      grind (actions-append (oid i) s.history (Invoked o), drops-append (oid i) s.history (Invoked o),
-             successes-append (oid i) s.records (run_record o t r), toks-without o (oid i) s.tokens,
-             token_for-toks o s.tokens t q)
-    fr : (j : ℕ) → length s.ops ≤ j
-      → Fresh (record s { tokens = without o s.tokens; history = s.history ++ [ Invoked o ];
-                          records = s.records ++ [ run_record o t r ] }) j
-    fr j h =
-      let f : Fresh s j = inv.1 j h in
-      let one : 1 ≤ toks o s.tokens = token_for-toks o s.tokens t q in
-      let cases : (o.ix < length s.ops) ⊎ (length s.ops ≤ o.ix) = omega in
-      elim cases [
-          inl lt ↦
-            grind (actions-append (oid j) s.history (Invoked o), drops-append (oid j) s.history (Invoked o),
-                   successes-append (oid j) s.records (run_record o t r), toks-without o (oid j) s.tokens)
-        | inr ge ↦ absurd (grind only ((inv.1 o.ix ge).3, one)) ]
+abbrev pub ran : State → Token → SignerResult → State
+ran s t r = record s { tokens = drop_token t s.tokens; history = s.history ++ [ Invoked t.op ];
+                       records = s.records ++ [ run_record t.op t r ] }
 
-pub inv1-drop : (s : State) (o : OpId) (t : Token) → token_for o s.tokens ≡ Some t → Inv1 s
-  → Inv1 (record s { tokens = without o s.tokens; history = s.history ++ [ NotInvoked o ] })
-inv1-drop s o t q inv = (ok, fr)
+abbrev pub dropped : State → Token → State
+dropped s t = record s { tokens = drop_token t s.tokens; history = s.history ++ [ NotInvoked t.op ] }
+
+pub inv1-run : (s : State) (t : Token) (r : SignerResult) → has_token t s.tokens ≡ true → Inv1 s → Inv1 (ran s t r)
+inv1-run s t r q inv = (ok, fr)
   where
-    ok : (i : ℕ) (p : Op) → get_elem? s.ops i ≡ Some p
-      → OpOk (record s { tokens = without o s.tokens; history = s.history ++ [ NotInvoked o ] }) i p
+    ok : (i : ℕ) (p : Op) → get_elem? s.ops i ≡ Some p → OpOk (ran s t r) i p
     ok i p e =
       let old : OpOk s i p = inv.0 i p e in
-      grind (actions-append (oid i) s.history (NotInvoked o), drops-append (oid i) s.history (NotInvoked o),
-             toks-without o (oid i) s.tokens, token_for-toks o s.tokens t q)
-    fr : (j : ℕ) → length s.ops ≤ j
-      → Fresh (record s { tokens = without o s.tokens; history = s.history ++ [ NotInvoked o ] }) j
+      grind (actions-append (oid i) s.history (Invoked t.op), drops-append (oid i) s.history (Invoked t.op),
+             successes-append (oid i) s.records (run_record t.op t r), toks-drop-le t (oid i) s.tokens,
+             toks-drop-self t s.tokens q)
+    fr : (j : ℕ) → length s.ops ≤ j → Fresh (ran s t r) j
     fr j h =
       let f : Fresh s j = inv.1 j h in
-      let one : 1 ≤ toks o s.tokens = token_for-toks o s.tokens t q in
-      let cases : (o.ix < length s.ops) ⊎ (length s.ops ≤ o.ix) = omega in
+      let one : 1 ≤ toks t.op s.tokens = has-toks t s.tokens q in
+      let cases : (t.op.ix < length s.ops) ⊎ (length s.ops ≤ t.op.ix) = omega in
       elim cases [
           inl lt ↦
-            grind (actions-append (oid j) s.history (NotInvoked o), drops-append (oid j) s.history (NotInvoked o),
-                   toks-without o (oid j) s.tokens)
-        | inr ge ↦ absurd (grind only ((inv.1 o.ix ge).3, one)) ]
+            grind (actions-append (oid j) s.history (Invoked t.op), drops-append (oid j) s.history (Invoked t.op),
+                   successes-append (oid j) s.records (run_record t.op t r), toks-drop-le t (oid j) s.tokens)
+        | inr ge ↦ absurd (grind only ((inv.1 t.op.ix ge).3, one)) ]
+
+pub inv1-drop : (s : State) (t : Token) → has_token t s.tokens ≡ true → Inv1 s → Inv1 (dropped s t)
+inv1-drop s t q inv = (ok, fr)
+  where
+    ok : (i : ℕ) (p : Op) → get_elem? s.ops i ≡ Some p → OpOk (dropped s t) i p
+    ok i p e =
+      let old : OpOk s i p = inv.0 i p e in
+      grind (actions-append (oid i) s.history (NotInvoked t.op), drops-append (oid i) s.history (NotInvoked t.op),
+             toks-drop-le t (oid i) s.tokens, toks-drop-self t s.tokens q)
+    fr : (j : ℕ) → length s.ops ≤ j → Fresh (dropped s t) j
+    fr j h =
+      let f : Fresh s j = inv.1 j h in
+      let one : 1 ≤ toks t.op s.tokens = has-toks t s.tokens q in
+      let cases : (t.op.ix < length s.ops) ⊎ (length s.ops ≤ t.op.ix) = omega in
+      elim cases [
+          inl lt ↦
+            grind (actions-append (oid j) s.history (NotInvoked t.op), drops-append (oid j) s.history (NotInvoked t.op),
+                   toks-drop-le t (oid j) s.tokens)
+        | inr ge ↦ absurd (grind only ((inv.1 t.op.ix ge).3, one)) ]
 
 pub inv1-signer : (s : State) (i : SignerInput) → Inv1 s → Inv1 (signer_step s i).0
-inv1-signer s (SignerRun o r) inv = go (token_for o s.tokens) refl
+inv1-signer s (SignerRun t r) inv = go (has_token t s.tokens) refl
   where
-    go : (x : Option Token) → token_for o s.tokens ≡ x → Inv1 (signer_step s (SignerRun o r)).0
-    go None q = rw q inv
-    go (Some t) q = rw q (inv1-run s o t r q inv)
-inv1-signer s (SignerDrop o) inv = go (token_for o s.tokens) refl
+    go : (b : Bool) → has_token t s.tokens ≡ b → Inv1 (signer_step s (SignerRun t r)).0
+    go false q = rw q inv
+    go true q = rw q (inv1-run s t r q inv)
+inv1-signer s (SignerDrop t) inv = go (has_token t s.tokens) refl
   where
-    go : (x : Option Token) → token_for o s.tokens ≡ x → Inv1 (signer_step s (SignerDrop o)).0
-    go None q = rw q inv
-    go (Some t) q = rw q (inv1-drop s o t q inv)
+    go : (b : Bool) → has_token t s.tokens ≡ b → Inv1 (signer_step s (SignerDrop t)).0
+    go false q = rw q inv
+    go true q = rw q (inv1-drop s t q inv)
 
 -- ---- The operation sub-machine
 

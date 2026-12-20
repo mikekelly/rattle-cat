@@ -16,7 +16,7 @@ from Rattle.cat_acme_twin.specs.State use
     bytes_eqb, names_eqb, op_at, tbs_eqb
 from Rattle.cat_acme_twin.specs.Op use
     OpInput, PolicyLost, PolicyResult, Reconcile, SignCompleted, SignExecuted, SignNotExecuted, SignerInput,
-    SignerRun, SignerDrop, op_step, signer_step, token_for, without
+    SignerRun, SignerDrop, op_step, signer_step, token_for, without, drop_token, has_token, token_is
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, authz_is_pending, bootstrap,
     bootstrap_state, chal_is_processing, challenge_applies, challenge_result, dispatch, expire, prepare, request, run,
@@ -191,6 +191,20 @@ without-sub o (u ∷ ts) k t e = go (eqb u.op.ix o.ix) refl (λ j f. without-sub
         g zero f = (zero, f)
         g (suc j) f = let w = rec j f in (suc w.0, w.1)
 
+pub drop-sub : (t : Token) (ts : List Token) (k : ℕ) (u : Token) → get_elem? (drop_token t ts) k ≡ Some u
+  → (k' : ℕ) × (get_elem? ts k' ≡ Some u)
+drop-sub t [] k u e = absurd (grind only e)
+drop-sub t (v ∷ ts) k u e = go (token_is t v) refl (λ j f. drop-sub t ts j u f)
+  where
+    go : (b : Bool) → token_is t v ≡ b → ((j : ℕ) → get_elem? (drop_token t ts) j ≡ Some u → (k' : ℕ) × (get_elem? ts k' ≡ Some u))
+      → (k' : ℕ) × (get_elem? (v ∷ ts) k' ≡ Some u)
+    go true r rec = let w = rec k (grind only (e, r)) in (suc w.0, w.1)
+    go false r rec = g k (grind only (e, r))
+      where
+        g : (j : ℕ) → get_elem? (v ∷ drop_token t ts) j ≡ Some u → (k' : ℕ) × (get_elem? (v ∷ ts) k' ≡ Some u)
+        g zero f = (zero, f)
+        g (suc j) f = let w = rec j f in (suc w.0, w.1)
+
 -- Transport when operations only grow and keep their reservations.
 pub tok-keep : (s s' : State) (t : Token)
   → ((k : ℕ) (p : Op) → get_elem? s.ops k ≡ Some p → (p' : Op) × (get_elem? s'.ops k ≡ Some p')
@@ -236,16 +250,16 @@ invt-dispatch cfg s (SignerIn i) now a6 inv k tk e =
   rw fo (go i e)
   where
     go : (x : SignerInput) → get_elem? (signer_step s x).0.tokens k ≡ Some tk → tok_ok s tk ≡ true
-    go (SignerRun o r) f = h (token_for o s.tokens) refl
+    go (SignerRun t r) f = h (has_token t s.tokens) refl
       where
-        h : (y : Option Token) → token_for o s.tokens ≡ y → tok_ok s tk ≡ true
-        h None q = inv k tk (grind only (f, q))
-        h (Some u) q = let w = without-sub o s.tokens k tk (grind only (f, q)) in inv w.0 tk w.1
-    go (SignerDrop o) f = h (token_for o s.tokens) refl
+        h : (b : Bool) → has_token t s.tokens ≡ b → tok_ok s tk ≡ true
+        h false q = inv k tk (grind only (f, q))
+        h true q = let w = drop-sub t s.tokens k tk (grind only (f, q)) in inv w.0 tk w.1
+    go (SignerDrop t) f = h (has_token t s.tokens) refl
       where
-        h : (y : Option Token) → token_for o s.tokens ≡ y → tok_ok s tk ≡ true
-        h None q = inv k tk (grind only (f, q))
-        h (Some u) q = let w = without-sub o s.tokens k tk (grind only (f, q)) in inv w.0 tk w.1
+        h : (b : Bool) → has_token t s.tokens ≡ b → tok_ok s tk ≡ true
+        h false q = inv k tk (grind only (f, q))
+        h true q = let w = drop-sub t s.tokens k tk (grind only (f, q)) in inv w.0 tk w.1
 
 pub invt-run : (cfg : Config) (s : State) (es : List Event) → AllOps q6 cfg s → InvT s → InvT (run cfg s es)
 invt-run cfg s [] a6 inv = inv

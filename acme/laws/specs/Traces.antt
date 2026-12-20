@@ -10,7 +10,7 @@ from RattleGenerated.Prelude use
 from std.Path use refl
 from native.List use get_elem?
 from Rattle.cat_acme_twin.specs.State use
-    AccountId, AccountR, ApproveAll, Approve, Intermediate, ApprovedLeafProfile, Applied, AuthzInvalid, AuthzR,
+    Token, AccountId, AccountR, ApproveAll, Approve, Intermediate, ApprovedLeafProfile, Applied, AuthzInvalid, AuthzR,
     AuthzStatus, CertId, CertR, ChallengeId, ChallengeR, Config, Created201, Csr, CsrBadSignature,
     CsrKeyProhibited, CsrNameMismatch, DenyAll, Deny, DerMismatch, EntryId, Fail, Kind, Mismatch,
     NoReply, NoSuchId, NoToken, Ok200, OpId, OrderId, OrderInvalid, OrderPending, OrderProcessing, OrderR, OrderReady,
@@ -79,6 +79,14 @@ by a op = record { principal = ByAccount a; operation = op }
 abbrev tok : List ℕ
 tok = [ 77 ]
 
+abbrev tok0 : Token
+tok0 = record { op = op0; tbs = record { issuer = Intermediate; serial = record { value = 2 }; public = [ 9 ];
+                                         names = [ example_test ]; not_before = 943; not_after = 87403 } }
+
+abbrev tok1 : Token
+tok1 = record { op = record { ix = 1 }; tbs = record { issuer = Intermediate; serial = record { value = 3 }; public = [ 10 ];
+                                                      names = [ example_test ]; not_before = 943; not_after = 87403 } }
+
 abbrev good_csr : Csr
 good_csr = record { der = [ 7 ]; public = [ 9 ]; names = [ example_test ] }
 
@@ -101,7 +109,7 @@ to_signing = to_policy ++ [ at' (OpIn (PolicyResult op0 (Approve ApprovedLeafPro
 
 abbrev to_executed : List Event
 to_executed = to_signing ++ [
-  at' (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003, at' (OpIn (SignExecuted op0)) 1003 ]
+  at' (SignerIn (SignerRun tok0 (Produced [ 42 ]))) 1003, at' (OpIn (SignExecuted op0)) 1003 ]
 
 abbrev to_valid : List Event
 to_valid = to_executed ++ [ at' (OpIn (SignCompleted op0 (Signed [ 42 ] e0))) 1003 ]
@@ -147,14 +155,14 @@ with_b es = es ++ [ at' (req (record { principal = NewAccountKey [ 6 ]; operatio
 
 -- ---- Duplicate and reordered signer and sign inputs
 
-pub dup_signer_drop_after_run : outcome approve_cfg to_executed (SignerIn (SignerDrop op0)) 1003 ≡ Stale NoToken
+pub dup_signer_drop_after_run : outcome approve_cfg to_executed (SignerIn (SignerDrop tok0)) 1003 ≡ Stale NoToken
 dup_signer_drop_after_run = refl
 
-pub reorder_not_executed_after_run : outcome approve_cfg (to_signing ++ [ at' (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003 ])
+pub reorder_not_executed_after_run : outcome approve_cfg (to_signing ++ [ at' (SignerIn (SignerRun tok0 (Produced [ 42 ]))) 1003 ])
   (OpIn (SignNotExecuted op0)) 1003 ≡ Stale Mismatch
 reorder_not_executed_after_run = refl
 
-pub reorder_completed_before_executed : outcome approve_cfg (to_signing ++ [ at' (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003 ])
+pub reorder_completed_before_executed : outcome approve_cfg (to_signing ++ [ at' (SignerIn (SignerRun tok0 (Produced [ 42 ]))) 1003 ])
   (OpIn (SignCompleted op0 (Signed [ 42 ] e0))) 1003 ≡ Stale WrongStage
 reorder_completed_before_executed = refl
 
@@ -164,7 +172,7 @@ dup_sign_executed = refl
 pub dup_policy_result : outcome approve_cfg to_signing (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003 ≡ Stale WrongStage
 dup_policy_result = refl
 
-pub reorder_drop_before_policy : outcome approve_cfg to_policy (SignerIn (SignerDrop op0)) 1003 ≡ Stale NoToken
+pub reorder_drop_before_policy : outcome approve_cfg to_policy (SignerIn (SignerDrop tok0)) 1003 ≡ Stale NoToken
 reorder_drop_before_policy = refl
 
 -- ---- Record mismatches: another operation's record, and another signature
@@ -193,8 +201,8 @@ two_signed = [
   at' (Request (by a0 (Finalize o1 [ 8 ])) (Some (Ok csr2))) 1003,
   at' (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003,
   at' (OpIn (PolicyResult op1 (Approve ApprovedLeafProfile))) 1003,
-  at' (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003,
-  at' (SignerIn (SignerRun op1 (Produced [ 43 ]))) 1003,
+  at' (SignerIn (SignerRun tok0 (Produced [ 42 ]))) 1003,
+  at' (SignerIn (SignerRun tok1 (Produced [ 43 ]))) 1003,
   at' (OpIn (SignExecuted op0)) 1003 ]
 
 pub other_op_record : outcome approve_cfg two_signed (OpIn (SignCompleted op0 (Signed [ 43 ] (record { ix = 1 })))) 1003 ≡ Stale Mismatch
@@ -251,7 +259,7 @@ corrected = to_ready ++ [
   at' (finalize_with (record { der = [ 7 ]; public = [ 9 ]; names = [ cat_test ] })) 1003,
   at' (finalize_with good_csr) 1003,
   at' (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003,
-  at' (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003,
+  at' (SignerIn (SignerRun tok0 (Produced [ 42 ]))) 1003,
   at' (OpIn (SignExecuted op0)) 1003,
   at' (OpIn (SignCompleted op0 (Signed [ 42 ] e0))) 1003 ]
 
@@ -294,7 +302,7 @@ capacity_outstanding = refl
 -- once the first operation resolves, the second finalize is accepted
 pub capacity_released : outcome outstanding_cfg (two_ready ++ [
     at' (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003,
-    at' (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003,
+    at' (SignerIn (SignerRun tok0 (Produced [ 42 ]))) 1003,
     at' (OpIn (SignExecuted op0)) 1003,
     at' (OpIn (SignCompleted op0 (Signed [ 42 ] e0))) 1003 ])
   (Request (by a0 (Finalize o1 [ 8 ])) (Some (Ok csr2))) 1003 ≡ NoReply

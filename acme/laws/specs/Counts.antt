@@ -10,7 +10,7 @@ from native.List use get_elem?
 from Rattle.cat_acme_twin.specs.State use
     HistEntry, Invoked, NotInvoked, OpId, SignRecord, State, Tbs, Token, EntryId
 from Rattle.cat_acme_twin.specs.Op use
-    actions, entry_matches, ok_record, invoked, invoked_of, not_invoked, not_invoked_of, record_matches,
+    drop_token, has_token, token_is, actions, entry_matches, ok_record, invoked, invoked_of, not_invoked, not_invoked_of, record_matches,
     successes, token_for, without
 
 -- `NotInvoked(op)` entries.
@@ -102,3 +102,17 @@ two-ok o (y ∷ rs) (suc e) (suc e') r r' f f' m m' ne =
 pub ok-successes : (o : OpId) (t : Tbs) (rs : List SignRecord) → ok_record o t rs ≡ true → 1 ≤ successes o rs
 ok-successes o t [] h = absurd (grind only h)
 ok-successes o t (r ∷ rs) h = grind (h, ok-successes o t rs)
+
+-- ---- Exact-token removal (rev 3)
+
+pub toks-drop-le : (t : Token) (j : OpId) (ts : List Token) → toks j (drop_token t ts) ≤ toks j ts
+toks-drop-le t j [] = omega
+toks-drop-le t j (u ∷ ts) = grind (toks-drop-le t j ts)
+
+pub toks-drop-self : (t : Token) (ts : List Token) → has_token t ts ≡ true → toks t.op (drop_token t ts) + 1 ≤ toks t.op ts
+toks-drop-self t [] h = absurd (grind only h)
+toks-drop-self t (u ∷ ts) h = grind (h, toks-drop-self t ts, toks-drop-le t t.op ts)
+
+pub has-toks : (t : Token) (ts : List Token) → has_token t ts ≡ true → 1 ≤ toks t.op ts
+has-toks t [] h = absurd (grind only h)
+has-toks t (u ∷ ts) h = grind (h, has-toks t ts)

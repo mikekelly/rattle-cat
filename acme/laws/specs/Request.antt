@@ -15,7 +15,7 @@ from Rattle.cat_acme_twin.specs.State use
     PolicyPending, Tbs, bytes_eqb, issuer_eqb, names_eqb, stage_is, tbs_eqb
 from Rattle.cat_acme_twin.specs.Op use
     OpInput, PolicyLost, PolicyResult, Reconcile, SignCompleted, SignExecuted, SignNotExecuted, Window,
-    op_step, reservation_of
+    op_step, reservation_of, tbs_window
 from Rattle.cat_acme_laws.specs.Ops use AllOps, NewOk, SelfOk
 from Rattle.cat_acme_laws.specs.Keys use last-any, none-any, bytes_eqb-sym
 from Rattle.cat_acme_laws.specs.Link use bytes_eqb-refl, names_eqb-refl, tbs_eqb-refl
@@ -59,7 +59,12 @@ pub res_eqb-refl : (r : Reservation) → res_eqb r r ≡ true
 res_eqb-refl r = grind (csr_eqb-refl r.csr, tbs_eqb-refl r.tbs)
 
 pub q7-self : SelfOk q7
-q7-self cfg s (PolicyResult o d) t p p' e old e' = grind (at_set_same, at_bound, res_eqb-refl)
+q7-self cfg s (PolicyResult o Deny) t p p' e old e' = grind (at_set_same, at_bound)
+q7-self cfg s (PolicyResult o (Approve q)) t p p' e old e' = go (tbs_window cfg t) refl
+  where
+    go : (w : Option Window) → tbs_window cfg t ≡ w → q7 cfg p' ≡ true
+    go None r = grind (r, e, old, e', at_set_same, at_bound)
+    go (Some w) r = grind (r, e, old, e', at_set_same, at_bound, res_eqb-refl)
 q7-self cfg s (PolicyLost o) t p p' e old e' = grind (at_set_same, at_bound)
 q7-self cfg s (SignExecuted o) t p p' e old e' = grind (at_set_same, at_bound)
 q7-self cfg s (SignNotExecuted o) t p p' e old e' = grind (at_set_same, at_bound)
