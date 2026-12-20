@@ -78,7 +78,7 @@ valid authorizations and processing or valid orders do not expire) and A-CR3 (th
 |---|---|---|---|
 | Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. `required items crossed by checked code: 0/30`, `0/21` and `0/24`. Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
 | Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Harness self-tests | `python3 -I tests/test_harness.py` | 82 tests OK. They include Astra's seven W0-R1 counterexamples and its W0-R2 examples, stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches, the exact lost-reply recovery and its triggering event, the ordered transition sequences, and orphan orders. | The harness is test code, outside every theorem |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 84 tests OK. They include Astra's seven W0-R1 counterexamples and its W0-R2 examples, stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches, the exact lost-reply recovery and its triggering event, the ordered transition sequences, and orphan orders. | The harness is test code, outside every theorem |
 | Validate evidence | `python3 -I evidence/validate.py FILE.json` | `valid (schema v1)`, or the first problem. Rejected values are never echoed. | — |
 | Trusted build of the drivers, then their build manifest (once the drivers exist) | `../rattle-http/tools/slice-lock 8-15 -- sh -c 'bazel build //app:ca //app:enroll && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
 | **Phase-1 gate** (once F lands the drivers and the W0-3 obligations) | `../rattle-http/tools/slice-lock 8-15 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, and every external check passed. Today: `not built`, exit 3. | THEOREM.md's ledger: H-WRAP-*, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
@@ -111,7 +111,9 @@ existence.
 - **Orphan orders.** A lost newOrder reply makes the client create another order (`docs/ACME.md`,
   "newOrder is not idempotent"). An orphan order, with its authz and challenge, may only be
   created (`none → pending`, `new_order`) and expire (`pending → invalid`, `expiry`), anywhere
-  after the account. A run has as many orphan authzs and challenges as orphan orders. `success`
+  after the account. A run has as many orphan authzs and challenges as orphan orders. Exactly
+  the finalized order carries a policy decision (`policy` other than `none`), and an orphan's
+  record has all five counters at 0 and no certificate. `success`
   and `deny` accept orphans. `lost_reply` keeps exactly one order: schema v1 names no resource on
   an HTTP record, so a second order would make a recovery poll of the orphan indistinguishable
   from a poll of the issued order.

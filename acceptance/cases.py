@@ -257,6 +257,13 @@ def _sequence(ev, case, f):
         for (resource, rid) in shape:
             f.require(resource != "order" or rid in finalized or (resource, rid) in orphan,
                       "orphan_order_not_created_or_expired_only", rid)
+    # The order records agree with the transitions (A-R5 condition 3): exactly the finalized order
+    # carries a policy decision, and an orphan order has no effects and no certificate.
+    decided = {o["id"] for o in ev["acme"]["orders"] if o["policy"] != "none"}
+    f.require(decided == finalized, "order_policy_disagrees_with_finalize", str(sorted(decided ^ finalized)))
+    for o in ev["acme"]["orders"]:
+        if ("order", o["id"]) in orphan:
+            f.require(_counters(o) == (0, 0, 0, 0, 0) and "cert_der_sha256" not in o, "orphan_order_has_effects", o["id"])
     counts = [sum(1 for k in orphan if k[0] == r) for r in ("order", "authz", "challenge")]
     steps = [((t["resource"], t["from"], t["to"], t["cause"]), (t["resource"], t["id"]) in orphan) for t in ts]
     main = [s for s, o in steps if not o and s not in SETUP_TRANSITIONS]

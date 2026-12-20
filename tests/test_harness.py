@@ -1067,6 +1067,31 @@ class OrphanOrders(unittest.TestCase):
                 found = self.failures("success", self.with_orphan("success", expire=False, extra_steps=steps))
                 self.assertIn("orphan_order_not_created_or_expired_only", found)
 
+    def test_an_orphan_carrying_a_policy_decision_is_refused(self):
+        # A-R5 condition 3: policy and finalize transitions must name the same orders.
+        for case in ("success", "deny"):
+            for policy in ("deny", "approve"):
+                for expire in (True, False):
+                    with self.subTest(case=case, policy=policy, expire=expire):
+                        ev = self.with_orphan(case, expire=expire)
+                        ev["acme"]["orders"][-1]["policy"] = policy
+                        self.assertIn("order_policy_disagrees_with_finalize", self.failures(case, ev))
+        ev = load("success")
+        ev["acme"]["orders"][0]["policy"] = "none"          # the finalized order without its decision
+        self.assertIn("order_policy_disagrees_with_finalize", self.failures("success", ev))
+
+    def test_an_orphan_with_effects_is_refused(self):
+        for case in ("success", "deny"):
+            for key in cases.COUNTERS:
+                with self.subTest(case=case, counter=key):
+                    ev = self.with_orphan(case)
+                    ev["acme"]["orders"][-1].update({k: 1 for k in cases.COUNTERS[:cases.COUNTERS.index(key) + 1]})
+                    self.assertIn("orphan_order_has_effects", self.failures(case, ev))
+            with self.subTest(case=case, certificate=True):
+                ev = self.with_orphan(case)
+                ev["acme"]["orders"][-1]["cert_der_sha256"] = OTHER
+                self.assertIn("orphan_order_has_effects", self.failures(case, ev))
+
     def test_orphan_resources_must_match_orphan_orders(self):
         ev = self.with_orphan("success")
         ev["acme"]["transitions"] = [t for t in ev["acme"]["transitions"] if t["id"] != "h2"]
