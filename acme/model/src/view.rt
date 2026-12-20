@@ -166,3 +166,125 @@ pub fn order_count(s: &State) -> usize
 {
     s.orders.len()
 }
+
+// ---- The dispatcher's production views (rattle-cat docs/PLAN-F.md revision 2, B7): read only,
+// each equal to the twin's value, for F's dispatcher (`app/dispatch`) and its rendering.
+
+/// The account whose key is `k` (the twin's `account_of_key k 0 accounts`): A's R1 lookup, and
+/// the `kid`/known-key resolution of the dispatcher's `KeyLookup`.
+#[total]
+pub fn account_by_key(s: &State, k: &[u8]) -> Option<crate::AccountId>
+    ensures { result ≡ specs.acme.account_of_key k.now 0 s.now.accounts }
+{
+    crate::acme::account_of_key(k, &s.accounts)
+}
+
+/// Account a, as the twin has it.
+#[total]
+pub fn account(s: &State, a: crate::AccountId) -> Option<&crate::Account>
+    ensures { elim result [ None ↦ get_elem? s.now.accounts a.ix ≡ None | Some x ↦ get_elem? s.now.accounts a.ix ≡ Some x.now ] }
+{
+    if a.ix >= s.accounts.len() {
+        return None;
+    }
+    Some(&s.accounts[a.ix])
+}
+
+/// The number of accounts.
+#[total]
+pub fn account_count(s: &State) -> usize
+    ensures { result ≡ length s.now.accounts }
+{
+    s.accounts.len()
+}
+
+/// The number of authorizations.
+#[total]
+pub fn authz_count(s: &State) -> usize
+    ensures { result ≡ length s.now.authzs }
+{
+    s.authzs.len()
+}
+
+/// The number of challenges.
+#[total]
+pub fn challenge_count(s: &State) -> usize
+    ensures { result ≡ length s.now.challenges }
+{
+    s.challenges.len()
+}
+
+/// The owner of order o (A's H9 ownership check reads the same field).
+#[total]
+pub fn order_owner(s: &State, o: OrderId) -> Option<crate::AccountId>
+    ensures { result ≡ elim (get_elem? s.now.orders o.ix) [ None ↦ None | Some x ↦ Some x.account ] }
+{
+    if o.ix < s.orders.len() { Some(s.orders[o.ix].account) } else { None }
+}
+
+/// The account keys, in account order (the twin's `account_keys`).
+#[total]
+fn account_keys(accounts: &[crate::Account]) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.acme.account_keys accounts.now }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for x in accounts {
+        out.push(crate::op::copy(&x.key));
+    }
+    out
+}
+
+/// The known keys (the twin's `known_keys`: account keys, the two issuer keys, the bootstrap leaf
+/// keys), as bytes: B's `verify_csr` `prohibited` set at finalize.
+#[total]
+pub fn known_keys(s: &State) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.acme.known_keys s.now }
+{
+    let mut out: Vec<Vec<u8>> = account_keys(&s.accounts);
+    out.push(crate::op::copy(&s.issuer_keys.root));
+    out.push(crate::op::copy(&s.issuer_keys.intermediate));
+    for k in &s.leaf_keys {
+        out.push(crate::op::copy(k));
+    }
+    out
+}
+
+/// The bootstrap intermediate's DER (the twin's `intermediate_der`), the second certificate of
+/// every rendered chain.
+#[total]
+pub fn intermediate_der(s: &State) -> &[u8]
+    ensures { result.now ≡ s.now.intermediate_der }
+{
+    s.intermediate_der.as_slice()
+}
+
+/// Operation o, as the twin has it.
+#[total]
+pub fn op(s: &State, o: OpId) -> Option<&crate::Op>
+    ensures { elim result [ None ↦ get_elem? s.now.ops o.ix ≡ None | Some x ↦ get_elem? s.now.ops o.ix ≡ Some x.now ] }
+{
+    if o.ix >= s.ops.len() {
+        return None;
+    }
+    Some(&s.ops[o.ix])
+}
+
+/// The signer's production record e, as the twin has it.
+#[total]
+pub fn record(s: &State, e: crate::EntryId) -> Option<&crate::SignRecord>
+    ensures { elim result [ None ↦ get_elem? s.now.records e.ix ≡ None | Some x ↦ get_elem? s.now.records e.ix ≡ Some x.now ] }
+{
+    if e.ix >= s.records.len() {
+        return None;
+    }
+    Some(&s.records[e.ix])
+}
+
+/// The next intermediate serial (the twin's `next_serial.intermediate`): the dispatcher's serial
+/// invariant equates it with B's intermediate counter.
+#[total]
+pub fn next_intermediate(s: &State) -> u64
+    ensures { result ≡ s.now.next_serial.intermediate.value }
+{
+    s.next_serial.intermediate.value
+}

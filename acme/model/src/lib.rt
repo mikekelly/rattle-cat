@@ -30,6 +30,7 @@ pub mod view;
 pub mod signer;
 pub mod standin;
 pub mod acme;
+pub mod production;
 
 // ---- Identifiers (§A.2: distinct newtypes, indices into the state's lists)
 

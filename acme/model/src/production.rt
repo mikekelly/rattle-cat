@@ -1,0 +1,26 @@
+//! The production configuration (rattle-cat docs/PLAN.md §A.10 "Production configuration";
+//! PLAN-F.md revision 2, B7): phase 1's closed configuration with `example.test` allowed,
+//! `cat.test` reserved and the bootstrap intermediate's `notAfter`, exactly the twin's
+//! `phase1 policy example.test cat.test not_after`. The fixture's (`fixture::config`) hard-coded
+//! `issuer_not_after` stays the driver's.
+
+use crate::op::copy;
+use crate::{Config, Policy};
+
+/// Phase 1's configuration under this policy, capped by the issuer's `notAfter`.
+#[total]
+pub fn production_config(policy: Policy, issuer_not_after: u64) -> Config
+    ensures { result ≡ specs.st.phase1 policy specs.fixture.example_test specs.fixture.cat_test issuer_not_after }
+{
+    Config {
+        policy,
+        allowed: copy(&[101, 120, 97, 109, 112, 108, 101, 46, 116, 101, 115, 116]),
+        reserved: copy(&[99, 97, 116, 46, 116, 101, 115, 116]),
+        lifetime: 3600,
+        max_accounts: 64,
+        max_orders: 256,
+        max_outstanding: 16,
+        serial_limit: 9223372036854775808,
+        issuer_not_after,
+    }
+}

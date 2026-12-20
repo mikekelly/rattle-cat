@@ -343,7 +343,7 @@ pub(crate) fn expire(s: &mut State, now: u64)
 // ---- Lookups and ownership
 
 #[total]
-fn account_of_key(k: &[u8], accounts: &[Account]) -> Option<AccountId>
+pub(crate) fn account_of_key(k: &[u8], accounts: &[Account]) -> Option<AccountId>
     ensures { result ≡ specs.acme.account_of_key k.now 0 accounts.now }
 {
     let mut i: usize = 0;
