@@ -1,0 +1,360 @@
+//! F's HTTPS adapter (rattle-cat docs/PLAN-F.md §2.7 and revision 2's B8; rattle-http
+//! INTERFACES.md I3 "The HTTPS adapter"): D2's TLS engines (rattle-tls at acb9b6e) joined to E's
+//! HTTP/1.1 engines (rattle-http1 at 1216dc8), sans IO, in both roles.
+//!
+//! The proved core (this file):
+//!
+//! - **Read direction.** `ServerRead` / `ClientRead` hold E's engine together with the stream x
+//!   of application data admitted to it and the bytes E has not consumed. Their invariant
+//!   (`specs.SAgree` / `specs.CAgree`) is E's own twin: E's state is the one x determines
+//!   (`server_after`, `client_after`), and the pending bytes are x after what x determines E
+//!   consumes. `feed(d)` is the only way bytes reach E: it presents exactly `pending ++ d` to E's
+//!   `input` and appends d to x, so E's `input` sequence is the twin's `feed_server` (server) or,
+//!   with `ClientRead::send`'s acknowledgements interleaved, `feed_mixed` (client) over the
+//!   admitted chunks, and E's `*-step-agree` lemmas are the loop invariant (rattle-http1
+//!   HANDOFF "Next smallest useful claim").
+//! - **Write direction.** `server_send` / `ClientRead::send` offer TLS one `AppSend` of exactly
+//!   the first k = min(|out|, SEND_CHUNK) bytes of E's output queue, and tell E `written(k)` only
+//!   if TLS consumed all k: then the witness `sent` grows by exactly those k bytes, and E's new
+//!   state is its twin's step on `SWritten k` / `CWritten k`. If TLS consumed 0 (back pressure)
+//!   nothing changes; any other count is `Broken` and E is told nothing.
+//! - **Bounded buffers.** At most `ADMIT_MAX` bytes are ever admitted to one E engine (the
+//!   pending bytes are a suffix of them); at most `SEND_CHUNK` bytes are offered per `AppSend`
+//!   (D2's queue is 49,920 bytes and accepts 49,808 on an empty queue).
+//!
+//! The connection state machines over these (`conn`, in the Rust dialect: safe, no functional
+//! contracts) order the events: the first `NetInput(&[])`, re-stepping at once after
+//! `HandshakeComplete`, nothing to or from E before `HandshakeComplete`, the network input
+//! buffer, `NetWrite`/`NetWriteCompleted`, `AppEof`, `Fail`, `Close`. That ordering is Tested
+//! (`//app/https/check`), not proved: see the crate's claims in the F-M6 report.
+
+#![targets("x86_64-linux")]
+
+use core::marker::Model;
+use http1_engine::{Client as HClient, Server as HServer, Step as HStep};
+use http1_types::{Method, Request};
+use tls_engine::{Client as TClient, Server as TServer, Step as TStep, TlsAction, TlsEvent};
+
+ghost { use Rattle.rfc9112.specs.Engine as eng };
+
+pub mod conn;
+
+/// At most this many bytes of application data are admitted to one E engine (`specs.ADMIT_MAX`).
+pub const ADMIT_MAX: usize = 98304;
+/// At most this many bytes of E's output per `AppSend` (`specs.SEND_CHUNK`).
+pub const SEND_CHUNK: usize = 16384;
+
+// ---- Helpers
+
+/// `out` with `xs` appended.
+#[total]
+fn put(out: &mut Vec<u8>, xs: &[u8])
+    ensures { out.new ≡ out.old ++ xs.now }
+{
+    out.extend_from_slice(xs);
+}
+
+/// A copy of `v`.
+#[total]
+fn copy(v: &[u8]) -> Vec<u8>
+    ensures { result ≡ v.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(v);
+    out
+}
+
+/// `a ++ b`, as a new vector.
+#[total]
+fn joined(a: &[u8], b: &[u8]) -> Vec<u8>
+    ensures { result ≡ a.now ++ b.now }
+{
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(a);
+    out.extend_from_slice(b);
+    out
+}
+
+/// `drop k v`, as a new vector.
+#[total]
+fn dropped(v: &[u8], k: usize) -> Vec<u8>
+    ensures { result ≡ drop k v.now }
+{
+    if k <= v.len() {
+        copy(&v[k..])
+    } else {
+        Vec::new()
+    }
+}
+
+/// The length of the next offer from a queue of n bytes: min(n, SEND_CHUNK).
+#[total]
+fn chunk_len(n: usize) -> usize
+    ensures { result ≡ min n specs.SEND_CHUNK }
+{
+    if n < SEND_CHUNK { n } else { SEND_CHUNK }
+}
+
+/// What one offer of E's output to TLS did (`specs.Sent`).
+#[derive(Drop)]
+pub enum Sent {
+    /// E has nothing queued.
+    Idle,
+    /// TLS accepted nothing (its queue is full): nothing changed.
+    Blocked,
+    /// TLS accepted the k offered bytes; E was told `written(k)` and took this step.
+    Accepted(usize, HStep),
+    /// TLS consumed neither 0 nor the k offered bytes: E was told nothing.
+    Broken,
+}
+
+impl Model for Sent {
+    ghost Value = { specs.Sent };
+    ghost Idle = { specs.Idle };
+    ghost Blocked = { specs.Blocked };
+    ghost Accepted = { λ k st. specs.Accepted k st };
+    ghost Broken = { specs.Broken };
+}
+
+// ---- The server's read side
+
+/// E's server while it reads its one request, with the stream admitted to it (`admitted`) and
+/// the admitted bytes it has not consumed (`pending`). Invariant: `specs.SAgree`.
+#[derive(Drop)]
+pub struct ServerRead {
+    auth: Vec<u8>,
+    date: Vec<u8>,
+    http: HServer,
+    admitted: Vec<u8>,
+    pending: Vec<u8>,
+    ghost agree: { specs.SAgree auth date http admitted pending },
+}
+
+impl Model for ServerRead {
+    ghost Value = { specs.SReading };
+    ghost ServerRead = { λ auth date http admitted pending. specs.sreading auth date http admitted pending };
+}
+
+impl ServerRead {
+    /// E's server for authority `auth` and connection date `date`, nothing admitted; None if E
+    /// refuses either (`Server::open`).
+    #[total]
+    pub fn open(auth: &[u8], date: &[u8]) -> Option<ServerRead>
+        ensures opened {
+            (r : specs.SReading) → result ≡ Some r
+            → (r.http ≡ eng.server_new auth.now date.now) × (r.admitted ≡ []) × (r.pending ≡ [])
+              × (r.auth ≡ auth.now) × (r.date ≡ date.now)
+        }
+    {
+        match HServer::open(auth, date) {
+            None => None,
+            Some(http) => Some(ServerRead { auth: copy(auth), date: copy(date), http, admitted: Vec::new(), pending: Vec::new() }),
+        }
+    }
+
+    /// Admits one application-data chunk d: E's `input` is given exactly `pending ++ d`, d is
+    /// appended to the admitted stream, and the unconsumed rest becomes `pending`. None, with
+    /// nothing changed, if d would take the admitted stream past `ADMIT_MAX`.
+    #[total]
+    pub fn feed(&mut self, d: &[u8]) -> Option<HStep>
+        ensures fed {
+            (st : eng.Step) → result ≡ Some st
+            → (self.new.admitted ≡ self.old.admitted ++ d.now)
+              × ((self.new.http, st) ≡ eng.server_step self.old.http (eng.SInput (self.old.pending ++ d.now)))
+              × (self.new.auth ≡ self.old.auth) × (self.new.date ≡ self.old.date)
+        }
+        ensures full { result ≡ None → self.new ≡ self.old }
+    {
+        let room = ADMIT_MAX - self.admitted.len();
+        if room < d.len() {
+            return None;
+        }
+        let inp = joined(&self.pending, d);
+        let st = self.http.input(&inp);
+        put(&mut self.admitted, d);
+        self.pending = dropped(&inp, st.consumed);
+        Some(st)
+    }
+
+    /// The admitted stream.
+    #[total]
+    pub fn admitted(&self) -> &[u8]
+        ensures { result.now ≡ self.now.admitted }
+    {
+        self.admitted.as_slice()
+    }
+
+    /// Ends the read phase: E's server, for its response (or its error response) and its EOF.
+    #[total]
+    pub fn into_server(self) -> HServer
+        ensures { result ≡ self.http }
+    {
+        let ServerRead { auth, date, http, admitted, pending } = self;
+        http
+    }
+}
+
+/// Offers TLS the first k = min(|out|, SEND_CHUNK) bytes of E's server output as one `AppSend`
+/// and, only if TLS consumed all k, tells E `written(k)`. TLS's actions are appended to `acts`.
+#[partial]
+pub fn server_send(http: &mut HServer, tls: &mut TServer, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+    ensures accepted {
+        (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
+        → (0 < k) × (k ≡ min (length http.old.out) specs.SEND_CHUNK)
+          × (sent.new ≡ sent.old ++ take k http.old.out)
+          × ((http.new, st) ≡ eng.server_step http.old (eng.SWritten k))
+    }
+    ensures idle { result ≡ specs.Idle → (http.old.out ≡ []) × (http.new ≡ http.old) × (sent.new ≡ sent.old) }
+    ensures blocked { result ≡ specs.Blocked → (http.new ≡ http.old) × (sent.new ≡ sent.old) }
+    ensures broken { result ≡ specs.Broken → (http.new ≡ http.old) × (sent.new ≡ sent.old) }
+{
+    let n = http.output().len();
+    if n == 0 {
+        return Sent::Idle;
+    }
+    let k = chunk_len(n);
+    let chunk = copy(&http.output()[..k]);
+    let TStep { consumed, actions } = tls.step(TlsEvent::AppSend(&chunk), now);
+    'acts: for a in actions {
+        acts.push(a);
+    }
+    if consumed == 0 {
+        return Sent::Blocked;
+    }
+    if consumed != k {
+        return Sent::Broken;
+    }
+    put(sent, &chunk);
+    let st = http.written(k);
+    Sent::Accepted(k, st)
+}
+
+// ---- The client
+
+/// E's client after it queued its one request (method `method`, encoding `req`), with `acked`
+/// bytes of `req` acknowledged, the response stream admitted to it (`admitted`) and the admitted
+/// bytes it has not consumed (`pending`). Invariant: `specs.CAgree`.
+#[derive(Drop)]
+pub struct ClientRead {
+    auth: Vec<u8>,
+    method: Method,
+    req: Vec<u8>,
+    acked: usize,
+    http: HClient,
+    admitted: Vec<u8>,
+    pending: Vec<u8>,
+    ghost agree: { specs.CAgree auth method req acked http admitted pending },
+}
+
+impl Model for ClientRead {
+    ghost Value = { specs.CReading };
+    ghost ClientRead = { λ auth method req acked http admitted pending. specs.creading auth method req acked http admitted pending };
+}
+
+impl ClientRead {
+    /// Opens E's client for `auth` and submits r. Some exactly when E queued a non-empty
+    /// encoding: then E's state is its twin's `CSubmit r` from a new client, and `req` is the
+    /// queue.
+    #[total]
+    pub fn submit(auth: &[u8], r: &Request) -> Option<ClientRead>
+        ensures submitted {
+            (c : specs.CReading) → result ≡ Some c
+            → (c.http ≡ (eng.client_step (eng.client_new auth.now) (eng.CSubmit r.now)).0)
+              × (c.req ≡ c.http.out) × (c.acked ≡ 0) × (c.admitted ≡ []) × (c.pending ≡ [])
+              × (c.auth ≡ auth.now) × (c.method ≡ r.now.method)
+        }
+    {
+        let mut http = match HClient::open(auth) {
+            None => return None,
+            Some(h) => h,
+        };
+        let st = http.submit(r);
+        let req = copy(http.output());
+        if req.is_empty() {
+            return None;
+        }
+        Some(ClientRead { auth: copy(auth), method: r.method, req, acked: 0, http, admitted: Vec::new(), pending: Vec::new() })
+    }
+
+    /// Admits one response chunk d: E's `input` is given exactly `pending ++ d` (feed_mixed's
+    /// `Chunk d`). None, with nothing changed, past `ADMIT_MAX`.
+    #[total]
+    pub fn feed(&mut self, d: &[u8]) -> Option<HStep>
+        ensures fed {
+            (st : eng.Step) → result ≡ Some st
+            → (self.new.admitted ≡ self.old.admitted ++ d.now)
+              × ((self.new.http, st) ≡ eng.client_step self.old.http (eng.CInput (self.old.pending ++ d.now)))
+              × (self.new.acked ≡ self.old.acked) × (self.new.req ≡ self.old.req)
+              × (self.new.auth ≡ self.old.auth) × (self.new.method ≡ self.old.method)
+        }
+        ensures full { result ≡ None → self.new ≡ self.old }
+    {
+        let room = ADMIT_MAX - self.admitted.len();
+        if room < d.len() {
+            return None;
+        }
+        let inp = joined(&self.pending, d);
+        let st = self.http.input(&inp);
+        put(&mut self.admitted, d);
+        self.pending = dropped(&inp, st.consumed);
+        Some(st)
+    }
+
+    /// Offers TLS the first k = min(|out|, SEND_CHUNK) bytes of E's request queue as one
+    /// `AppSend` and, only if TLS consumed all k, tells E `written(k)` (feed_mixed's `Ack k`).
+    #[partial]
+    pub fn send(&mut self, tls: &mut TClient, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures accepted {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
+            → (0 < k) × (k ≡ min (length self.old.http.out) specs.SEND_CHUNK)
+              × (sent.new ≡ sent.old ++ take k self.old.http.out)
+              × ((self.new.http, st) ≡ eng.client_step self.old.http (eng.CWritten k))
+              × (self.new.acked ≡ self.old.acked + k) × (self.new.admitted ≡ self.old.admitted)
+              × (self.new.pending ≡ self.old.pending) × (self.new.req ≡ self.old.req)
+        }
+        ensures idle { result ≡ specs.Idle → (self.old.http.out ≡ []) × (self.new ≡ self.old) × (sent.new ≡ sent.old) }
+        ensures blocked { result ≡ specs.Blocked → (self.new ≡ self.old) × (sent.new ≡ sent.old) }
+        ensures broken { result ≡ specs.Broken → (self.new ≡ self.old) × (sent.new ≡ sent.old) }
+    {
+        let n = self.http.output().len();
+        if n == 0 {
+            return Sent::Idle;
+        }
+        let k = chunk_len(n);
+        if self.req.len() - self.acked < k {
+            return Sent::Broken;
+        }
+        let chunk = copy(&self.http.output()[..k]);
+        let TStep { consumed, actions } = tls.step(TlsEvent::AppSend(&chunk), now);
+        'acts: for a in actions {
+            acts.push(a);
+        }
+        if consumed == 0 {
+            return Sent::Blocked;
+        }
+        if consumed != k {
+            return Sent::Broken;
+        }
+        put(sent, &chunk);
+        let st = self.http.written(k);
+        self.acked = self.acked + k;
+        Sent::Accepted(k, st)
+    }
+
+    /// The response stream admitted so far.
+    #[total]
+    pub fn admitted(&self) -> &[u8]
+        ensures { result.now ≡ self.now.admitted }
+    {
+        self.admitted.as_slice()
+    }
+
+    /// Ends the exchange: E's client, for its EOF.
+    #[total]
+    pub fn into_client(self) -> HClient
+        ensures { result ≡ self.http }
+    {
+        let ClientRead { auth, method, req, acked, http, admitted, pending } = self;
+        http
+    }
+}

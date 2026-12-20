@@ -1,0 +1,70 @@
+-- The vocabulary of cat_https's contracts (rattle-cat docs/PLAN-F.md §2.7; rattle-http
+-- INTERFACES.md I3 "The HTTPS adapter"): what E's engines have read while the adapter feeds
+-- them TLS application data, as E's own twin states it (rattle-http1 `rfc9112/theorems`,
+-- Agree.antt, AgreeClient.antt, Mixed.antt), and the adapter's send outcome.
+
+from RattleGenerated.Prelude use List, ℕ, drop, length, ◌≡◌, ◌≤◌
+from Rattle.rfc9112.specs.Message use Method
+from Rattle.rfc9112.specs.Engine use Client, Server, Step
+from Rattle.rfc9112theorems.specs.Lemmas.Agree use cons_of, server_after
+from Rattle.rfc9112theorems.specs.Lemmas.AgreeClient use ccons_of, client_after
+
+-- At most this many bytes of application data are admitted to one HTTP engine: E's head limit
+-- (8,192) and largest body (65,536), with room for one more TLS record (16,384) and slack. E
+-- consumes nothing past the end of its one message, so more is never needed.
+abbrev pub ADMIT_MAX : ℕ
+ADMIT_MAX = 98304
+
+-- At most this many bytes of E's output go to TLS in one `AppSend` (one full record).
+abbrev pub SEND_CHUNK : ℕ
+SEND_CHUNK = 16384
+
+-- **The server's read invariant.** E's server, opened with `auth` and `date`, is the state that
+-- the admitted stream x determines (E's T-AGREE: `server_after`), and the bytes it has not
+-- consumed are exactly the rest of x after what x determines it consumes. By E's
+-- `server-agree`, this is `feed_server (server_new auth date) [] cs` for every cutting cs of x.
+abbrev pub SAgree : List ℕ → List ℕ → Server → List ℕ → List ℕ → Type 0
+SAgree auth date h x pending =
+    (h ≡ server_after auth date x) × (pending ≡ drop (cons_of auth x) x) × (length x ≤ ADMIT_MAX)
+
+-- **The client's invariant** (E's Mixed.antt, `MixP`'s state): E's client, after submitting a
+-- request of method m whose encoding is `req`, with `acked` bytes of it acknowledged, is the
+-- state that the admitted response stream x determines with the rest of `req` still queued
+-- (`client_after`), and the unconsumed bytes are the rest of x.
+abbrev pub CAgree : List ℕ → Method → List ℕ → ℕ → Client → List ℕ → List ℕ → Type 0
+CAgree auth m req acked h x pending =
+    (h ≡ client_after auth m (drop acked req) x) × (pending ≡ drop (ccons_of m x) x)
+      × (acked ≤ length req) × (length x ≤ ADMIT_MAX)
+
+-- `ServerRead` as contracts see it.
+pub record SReading : Type 0 where
+  pub auth : List ℕ
+  pub date : List ℕ
+  pub http : Server
+  pub admitted : List ℕ
+  pub pending : List ℕ
+
+abbrev pub sreading : List ℕ → List ℕ → Server → List ℕ → List ℕ → SReading
+sreading a d h x p = record { auth = a; date = d; http = h; admitted = x; pending = p }
+
+-- `ClientRead` as contracts see it.
+pub record CReading : Type 0 where
+  pub auth : List ℕ
+  pub method : Method
+  pub req : List ℕ
+  pub acked : ℕ
+  pub http : Client
+  pub admitted : List ℕ
+  pub pending : List ℕ
+
+abbrev pub creading : List ℕ → Method → List ℕ → ℕ → Client → List ℕ → List ℕ → CReading
+creading a m r k h x p = record { auth = a; method = m; req = r; acked = k; http = h; admitted = x; pending = p }
+
+-- What one offer of E's output to TLS did: nothing to send; TLS accepted nothing (back
+-- pressure); TLS accepted the k offered bytes and E was told so, with E's step; or TLS consumed
+-- some other count, which the adapter treats as a broken connection (E is told nothing).
+pub data Sent : Type 0 where
+  Idle : Sent
+  Blocked : Sent
+  Accepted : ℕ → Step → Sent
+  Broken : Sent

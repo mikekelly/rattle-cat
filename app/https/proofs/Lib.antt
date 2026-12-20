@@ -1,0 +1,84 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use List, drop, length, ℕ, ◌++◌, ◌≡◌, ◌≤◌, ◌+◌, ◌-◌
+from std.List use append-nil, append_assoc
+from native.List use length-append, drop-drop, length-drop
+from std.Path use ap, sym, ◌∙◌
+from Rattle.cat_https.crate.needs use
+    impl-ServerRead-feed-invariant_of-self-goal, impl-ClientRead-feed-invariant_of-self-goal,
+    impl-ClientRead-send-invariant_of-self-goal
+from Rattle.rfc9112.specs.Engine use SInput, CInput, CWritten, server_step, client_step
+from Rattle.rfc9112theorems.specs.Lemmas.Agree use server-step-agree, cons_of, server_after
+from Rattle.rfc9112theorems.specs.Lemmas.AgreeClient use client-step-agree, ccons_of, client_after
+from Rattle.rfc9112theorems.specs.Lemmas.Mixed use client-ack-after
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub impl-ServerRead-feed-invariant_of-self {𝓁} : impl-ServerRead-feed-invariant_of-self-goal {𝓁}
+impl-ServerRead-feed-invariant_of-self known =
+  let inv = known.invariant_of-self.agree in
+  let au = known.fields_of-self.auth in
+  let dt = known.fields_of-self.date in
+  let y = known.fields_of-self.admitted in
+  let c = known.args.d.now in
+  let sa = server-step-agree au dt y c in
+  let inp : known.deref-2.result.now ≡ drop (cons_of au y) y ++ c =
+    grind (known.deref-2.ensures.value, known.joined-inp.ensures.value, known.deref.ensures.value, inv.1) in
+  let E : (known.borrow-input.new, known.input-st.result) ≡ server_step (server_after au dt y) (SInput (drop (cons_of au y) y ++ c)) =
+    grind (known.input-st.ensures.value, inv.0, inp) in
+  let pu : known.borrow-put.new ≡ y ++ c = grind (known.put.ensures.value) in
+  let s0 : known.borrow-input.new ≡ server_after au dt (y ++ c) = ap (λ R. R.0) E ∙ sa.0 in
+  let s3 : known.dropped-pending.result ≡ drop (cons_of au (y ++ c)) (y ++ c) =
+    grind (known.dropped-pending.ensures.value, known.deref-3.ensures.value, known.deref-2.ensures.value, known.fields_of-st.is, E, inp, sa.3) in
+  let ly : known.len.result ≡ length y = grind only (known.len.ensures.value) in
+  let lc : known.len-2.result ≡ length c = grind only (known.len-2.ensures.value) in
+  let la : length (y ++ c) ≡ length y + length c = length-append y c in
+  let iy : length y ≤ 98304 = inv.2 in
+  let bound : length (y ++ c) ≤ 98304 = omega (iy, known.if-room-len.is, known.room.is, ly, lc, la) in
+  record { agree = (s0 ∙ ap (server_after au dt) (sym pu), s3 ∙ ap (λ w. drop (cons_of au w) w) (sym pu), grind (bound, pu)) }
+
+pub impl-ClientRead-feed-invariant_of-self {𝓁} : impl-ClientRead-feed-invariant_of-self-goal {𝓁}
+impl-ClientRead-feed-invariant_of-self known =
+  let inv = known.invariant_of-self.agree in
+  let au = known.fields_of-self.auth in
+  let m = known.fields_of-self.method in
+  let b = drop known.fields_of-self.acked known.fields_of-self.req in
+  let y = known.fields_of-self.admitted in
+  let c = known.args.d.now in
+  let sa = client-step-agree au m b y c in
+  let inp : known.deref-2.result.now ≡ drop (ccons_of m y) y ++ c =
+    grind (known.deref-2.ensures.value, known.joined-inp.ensures.value, known.deref.ensures.value, inv.1) in
+  let E : (known.borrow-input.new, known.input-st.result) ≡ client_step (client_after au m b y) (CInput (drop (ccons_of m y) y ++ c)) =
+    grind (known.input-st.ensures.value, inv.0, inp) in
+  let pu : known.borrow-put.new ≡ y ++ c = grind (known.put.ensures.value) in
+  let s0 : known.borrow-input.new ≡ client_after au m b (y ++ c) = ap (λ R. R.0) E ∙ sa.0 in
+  let s3 : known.dropped-pending.result ≡ drop (ccons_of m (y ++ c)) (y ++ c) =
+    grind (known.dropped-pending.ensures.value, known.deref-3.ensures.value, known.deref-2.ensures.value, known.fields_of-st.is, E, inp, sa.3) in
+  let ly : known.len.result ≡ length y = grind only (known.len.ensures.value) in
+  let lc : known.len-2.result ≡ length c = grind only (known.len-2.ensures.value) in
+  let la : length (y ++ c) ≡ length y + length c = length-append y c in
+  let iy : length y ≤ 98304 = inv.3 in
+  let bound : length (y ++ c) ≤ 98304 = omega (iy, known.if-room-len.is, known.room.is, ly, lc, la) in
+  record { agree = (s0 ∙ ap (client_after au m b) (sym pu), s3 ∙ ap (λ w. drop (ccons_of m w) w) (sym pu), inv.2, grind (bound, pu)) }
+
+pub impl-ClientRead-send-invariant_of-self {𝓁} : impl-ClientRead-send-invariant_of-self-goal {𝓁}
+impl-ClientRead-send-invariant_of-self known =
+  let inv = known.invariant_of-self.agree in
+  let au = known.fields_of-self.auth in
+  let m = known.fields_of-self.method in
+  let r = known.fields_of-self.req in
+  let a = known.fields_of-self.acked in
+  let y = known.fields_of-self.admitted in
+  let k = known.chunk_len-k.result in
+  let lr : known.len.result ≡ length r = grind only (known.len.ensures.value) in
+  let ld : length (drop a r) ≡ length r - a = length-drop a r in
+  let ia : a ≤ length r = inv.2 in
+  let hk : k ≤ length (drop a r) = omega (known.if-len-k.is, lr, ld, ia) in
+  let ack = client-ack-after au m (drop a r) y k hk in
+  let E : known.borrow-written.new ≡ (client_step (client_after au m (drop a r) y) (CWritten k)).0 =
+    grind (known.written-st.ensures.value, inv.0) in
+  let s0 : known.borrow-written.new ≡ client_after au m (drop (a + k) r) y =
+    E ∙ ack.0 ∙ ap (λ w. client_after au m w y) (drop-drop k a r) in
+  record { agree = (s0, inv.1, omega (known.if-len-k.is, lr, ia), inv.3) }
