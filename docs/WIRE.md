@@ -182,6 +182,16 @@ The account's orders that are not `invalid`, in creation order, 16 per page. Tes
 (`max_orders`); `?cursor=0`, `?cursor=016`, `?cursor=x`, `?cursor=17` with 17 orders and
 `?cursor=256` with 256 are `400 malformed`; another account's page is `403` whatever its cursor.
 
+## The transition record's bound (PROFILE "Size limits": the run fails, aborted)
+
+The dispatcher keeps serving after its per-run transition record reaches 256 entries
+(`Ca::trail_overflowed()`, proved; `memrun`'s pagination scenario makes more than 256 transitions),
+and the abort is realised at the `ca` driver: when the record has overflowed, `ca` writes no
+observations file, writes one line `aborted: acme trail overflow (256)` to its own log, and exits 1.
+The launcher then refuses the run (`no_ca_observations`, `driver_exit_status ca=1`) and quotes the
+last line of `ca.log`. The `outcome` record stays `enroll`'s alone. (CR-9 finding 14, the
+orchestrator's ruling.)
+
 ## Injection points (in-memory harness only)
 
 Per-point injection belongs to `memrun`, selected by its `config` line (there is no `--inject` flag); the `ca` driver injects only `response_delivery`, for the `lost_reply` scenario (ACME.md, CR-9).
