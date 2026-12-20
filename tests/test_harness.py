@@ -9,6 +9,7 @@ has its schema-v2 counterpart (the fixtures are v2; evidence/SCHEMA-V2.md).
 """
 
 import copy
+import io
 import hashlib
 import json
 import os
@@ -687,6 +688,26 @@ class Launcher(unittest.TestCase):
         self.assertTrue(any("driver_exit_status" in p for p in r.integration_problems))
         self.assertFalse(r.integration_ok)
 
+    def test_an_aborted_driver_is_quoted_and_never_integrates(self):
+        # The `ca` driver aborts (e.g. a trail overflow, CR-9 #14): no fragment, exit 1. The run
+        # fails, and the refusal quotes the last line of the driver's log, bounded and printable.
+        abort = ("sys.stderr.write('ca: trail overflow: run aborted\\x07 ' + 'x' * 300 + '\\n'); "
+                 "sys.stderr.flush(); sys.exit(1)")
+        r = stand_in_run("lost_reply", self.config(extra={"ca": abort}))
+        self.assertFalse(r.trace_ok)
+        self.assertFalse(r.integration_ok)
+        self.assertIn("no_ca_observations", r.integration_problems)
+        self.assertIn("driver_exit_status ca=1 enroll=0", r.integration_problems)
+        quoted = next(p for p in r.integration_problems if p.startswith("ca_log_last_line "))
+        self.assertTrue(quoted.startswith("ca_log_last_line ca: trail overflow: run aborted? xxx"), quoted)
+        self.assertEqual(len(quoted), len("ca_log_last_line ") + 160)
+        self.assertFalse(any(p.startswith("enroll_log_last_line") for p in r.integration_problems))
+        d = tempfile.mkdtemp()
+        self.assertEqual(run.last_log_line(os.path.join(d, "missing.log")), "(none)")
+        with open(os.path.join(d, "empty.log"), "w") as f:
+            f.write("\n\n")
+        self.assertEqual(run.last_log_line(os.path.join(d, "empty.log")), "(none)")
+
     def test_missing_driver_is_not_built(self):
         cfg = self.config()
         cfg["ca"]["verdict"] = "/nonexistent/ca.verdict"
@@ -786,7 +807,7 @@ class Launcher(unittest.TestCase):
         with open(path, "w") as f:
             json.dump(cfg, f)
         with mock.patch.object(run, "COMMAND_CONFIG", path), mock.patch.object(run, "ARCHIVE", os.path.join(d, "a")), \
-                mock.patch("sys.stdout", new_callable=lambda: open(os.devnull, "w")):
+                mock.patch("sys.stdout", new_callable=io.StringIO):
             code = run.main(["run.py", "--provider", "command", "--case", "deny", "--require-integration"])
         self.assertEqual(code, 1)
         (stamp,) = os.listdir(os.path.join(d, "a"))
@@ -1233,8 +1254,8 @@ class BuildManifest(unittest.TestCase):
         write(cfg_path, json.dumps(cfg))
         target = os.path.join(self.out, "cat-build-manifest.json")
         argv = ["manifest.py", "--config", cfg_path]
-        quiet = mock.patch("sys.stderr", new_callable=lambda: open(os.devnull, "w"))
-        stdout = mock.patch("sys.stdout", new_callable=lambda: open(os.devnull, "w"))
+        quiet = mock.patch("sys.stderr", new_callable=io.StringIO)
+        stdout = mock.patch("sys.stdout", new_callable=io.StringIO)
         manifest.write(self.config())                                   # an earlier manifest
         with quiet, stdout:
             self.assertEqual(manifest.main(argv), 1)                      # no tests/confinement.py here

@@ -129,7 +129,7 @@ the named implementation refinements of THEOREM.md's ledger (CR-9) that the pape
 |---|---|---|---|
 | Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. `required items crossed by checked code: 0/30`, `0/21` and `0/24`. Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
 | Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Harness self-tests | `python3 -I tests/test_harness.py` | 158 tests OK (about 20 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v2 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 159 tests OK (about 20 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v2 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
 | Validate evidence | `python3 -I evidence/validate.py [--v1 \| --v2] FILE.json` | `valid (schema v2)`, or the first problem. Rejected values are never echoed. `--v2` (the launcher's path) refuses v1 evidence and `--v1` refuses v2. | — |
 | The mixed-chain recipe (S5) | `python3 -I acceptance/mixed_chain.py [--keep DIR]` | `mixed chain: pass`: OpenSSL 3.5.5 builds and verifies a chain of the profile's shape, and refuses another root and the wrong name | A-LAUNCH (OpenSSL is trusted test code) |
 | Trusted build of the drivers, then their build manifest | `../rattle-http/tools/slice-lock 16-23 -- sh -c 'bazel build //app/ca:ca //app/enroll:enroll > bazel-bin/cat-build.log 2>&1 && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
@@ -139,7 +139,9 @@ the named implementation refinements of THEOREM.md's ledger (CR-9) that the pape
 `acceptance/archive/<started_utc>/` (ignored by git): every case's validated merged evidence
 (`CASE.evidence.json`, or `CASE.evidence.INVALID.json`), the manifest the launcher checked, the
 trusted build's log (`build_log` in `command.json`, `bazel-bin/cat-build.log`) and `report.json`.
-`run.started_utc` is taken when the run starts, before any check or launch. A build log without
+`run.started_utc` is taken when the run starts, before any check or launch. When a driver exits non-zero (for instance `ca` aborting on a trail overflow, with no
+fragment), the run fails and the problems quote the last line of its log
+(`ROLE_log_last_line …`, printable ASCII, at most 160 characters). A build log without
 Bazel's `INFO: Build completed successfully` line is `build_log_missing_or_incomplete`, and the
 gate cannot pass.
 

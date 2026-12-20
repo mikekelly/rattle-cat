@@ -185,6 +185,23 @@ def evidence_facts(config):
     return revisions, pins, {"commit": rattle["commit"], "compiler_sha256": rattle["compiler_sha256"]}
 
 
+def last_log_line(path, limit=160):
+    """The last non-empty line of a driver's log, printable ASCII only and bounded (the logs
+    carry no secret material), for the refusal message; "(none)" when there is none."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 4096))
+            tail = f.read().decode("ascii", "replace")
+    except OSError:
+        return "(none)"
+    lines = [l for l in tail.splitlines() if l.strip()]
+    if not lines:
+        return "(none)"
+    line = "".join(c if " " <= c <= "~" else "?" for c in lines[-1].strip())
+    return line[:limit]
+
+
 def read_port(path):
     """The port in a driver's ready file, or None while it is absent, partly written or wrong."""
     try:
@@ -578,6 +595,12 @@ def _launch(run, case, config, drivers, attested, slice_, keep):
             rc_ca = ca.wait(timeout=60)
             if rc_enroll != 0 or rc_ca != 0:
                 run.integration_problems.append(f"driver_exit_status ca={rc_ca} enroll={rc_enroll}")
+                for role, rc in (("ca", rc_ca), ("enroll", rc_enroll)):
+                    if rc != 0:
+                        for log in logs:
+                            log.flush()
+                        run.integration_problems.append(
+                            f"{role}_log_last_line {last_log_line(os.path.join(run_dir, role + '.log'))}")
         fragments = {}
         for role in ("ca", "enroll"):
             try:
