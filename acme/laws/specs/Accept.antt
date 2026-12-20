@@ -1,0 +1,137 @@
+-- Step lemmas added after Astra's review: the acceptance of a finalize (R10), the reserved-name
+-- refusal (H12), status-bearing errors only to owners (H9), new-account and deferred replies (H9).
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.List use get_elem?, set, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_twin.specs.State use
+    Account, AccountId, AccountR, Config, Created201, Csr, CsrError, Fail, HttpReply, NoReply, Ok200, Op, OpId,
+    Order, OrderId, OrderR, OrderReady, Outcome, Problem, Reply, Resource, State, bytes_eqb, key_in,
+    names_eqb, order_at, rejectedIdentifier, unauthorized
+from Rattle.cat_acme_twin.specs.Op use
+    OpInput, op_step, PolicyResult, PolicyLost, SignExecuted, SignNotExecuted, SignCompleted, Reconcile
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ByAccount, Finalize, Input, NewAccount, NewAccountKey, NewOrder, OpIn, Request,
+    account_of_key, all_authzs_valid, expire, known_keys, order_is_ready, same_account, step
+from Rattle.cat_acme_laws.specs.Sound use bytes_eqb-sound, names_eqb-sound
+from Rattle.cat_acme_laws.specs.Inv1 use input_op
+from Rattle.cat_acme_laws.specs.Link use bytes_eqb-refl
+from Rattle.cat_acme_laws.specs.Keys use last-any, none-any
+from Rattle.cat_acme_laws.specs.Steps use exists, owns, subject, H9-before-status
+
+-- An accepted finalize (outcome NoReply: the reply is deferred to the operation): the order
+-- exists, is the principal's and `ready` after expiry at `now`; the CSR's DER is the payload's,
+-- its names are the order's, its key is outside `known_keys`, and every authorization of the
+-- order is valid and unexpired at `now`.
+pub accepted-finalize : (cfg : Config) (s : State) (a : AccountId) (o : OrderId) (der : List ℕ)
+  (c : Csr) (now : ℕ)
+  → (step cfg s (Request (record { principal = ByAccount a; operation = Finalize o der }) (Some (Ok c))) now).2 ≡ NoReply
+  → (x : Order) × (order_at (expire now s) o ≡ Some x) × (same_account a x.account ≡ true)
+    × (order_is_ready x.status ≡ true) × (c.der ≡ der) × (c.names ≡ x.names)
+    × (key_in c.public (known_keys (expire now s)) ≡ false)
+    × (all_authzs_valid now (expire now s).authzs x.authzs ≡ true)
+accepted-finalize cfg s a o der c now h = go (order_at (expire now s) o) refl
+  where
+    go : (y : Option Order) → order_at (expire now s) o ≡ y
+      → (x : Order) × (order_at (expire now s) o ≡ Some x) × (same_account a x.account ≡ true)
+        × (order_is_ready x.status ≡ true) × (c.der ≡ der) × (c.names ≡ x.names)
+        × (key_in c.public (known_keys (expire now s)) ≡ false)
+        × (all_authzs_valid now (expire now s).authzs x.authzs ≡ true)
+    go None r = absurd (grind_qf only (h, r))
+    go (Some x) r =
+      (x, r, grind_qf only (h, r), grind_qf only (h, r),
+       bytes_eqb-sound c.der der (grind_qf only (h, r)), names_eqb-sound c.names x.names (grind_qf only (h, r)),
+       grind_qf only (h, r), grind_qf only (h, r))
+
+-- H12 (step): newOrder from an existing account for exactly the reserved name is refused with
+-- `400 rejectedIdentifier` and changes nothing but expiry; no order, authorization or challenge.
+pub H12-refused : (cfg : Config) (s : State) (a : AccountId) (tok : List ℕ) (now : ℕ)
+  (c : Option (Result Csr CsrError))
+  → a.ix < length s.accounts
+  → step cfg s (Request (record { principal = ByAccount a; operation = NewOrder [ cfg.reserved ] tok }) c) now
+    ≡ (expire now s, [], Reply (Fail 400 rejectedIdentifier))
+H12-refused cfg s a tok now c h = grind (h, bytes_eqb-refl cfg.reserved)
+
+-- H9 (errors): a request from an account on an existing resource gets a status-bearing reply
+-- (`orderNotReady`, `badCSR`, any success, …), anything but `403 unauthorized`, only if it owns it.
+pub H9-errors : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (a : AccountId) (x : Resource) (r : HttpReply)
+  → q.principal ≡ ByAccount a → subject q.operation ≡ Some x → exists (expire now s) x ≡ true
+  → (step cfg s (Request q c) now).2 ≡ Reply r → (r ≡ Fail 403 unauthorized → ⊥)
+  → owns (expire now s) a x ≡ true
+H9-errors cfg s q c now a x r hp hs he ho hn = go (owns (expire now s) a x) refl
+  where
+    go : (b : Bool) → owns (expire now s) a x ≡ b → owns (expire now s) a x ≡ true
+    go true w = w
+    go false w =
+      let st = H9-before-status cfg s q c now a x hp hs he w in
+      absurd (hn (grind only (ho, st)))
+
+pub account_of_key-some : (k : List ℕ) (n : ℕ) (l : List Account) (a : AccountId) → account_of_key k n l ≡ Some a
+  → (n ≤ a.ix) × (elim (get_elem? l (a.ix - n)) [ None ↦ false | Some y ↦ bytes_eqb y.key k ] ≡ true)
+account_of_key-some k n [] a h = absurd (grind only h)
+account_of_key-some k n (x ∷ l) a h = go (bytes_eqb x.key k) refl (account_of_key-some k (suc n) l a)
+  where
+    go : (b : Bool) → bytes_eqb x.key k ≡ b
+      → (account_of_key k (suc n) l ≡ Some a → (suc n ≤ a.ix) × (elim (get_elem? l (a.ix - suc n)) [ None ↦ false | Some y ↦ bytes_eqb y.key k ] ≡ true))
+      → (n ≤ a.ix) × (elim (get_elem? (x ∷ l) (a.ix - n)) [ None ↦ false | Some y ↦ bytes_eqb y.key k ] ≡ true)
+    go true q rec =
+      let e : a.ix ≡ n = grind only (h, q) in
+      (omega only e, grind only (e, q))
+    go false q rec =
+      let w = rec (grind only (h, q)) in
+      let d : a.ix - n ≡ suc (a.ix - suc n) = omega only (w.0) in
+      (omega only w.0, rw d w.1)
+
+-- H9 (newAccount): a reply naming an account to a `jwk` principal names the account of that key.
+pub H9-new-account : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (k : List ℕ) (b : AccountId) (r : HttpReply)
+  → q.principal ≡ NewAccountKey k → (step cfg s (Request q c) now).2 ≡ Reply r
+  → ((r ≡ Ok200 (AccountR b)) ⊎ (r ≡ Created201 (AccountR b)))
+  → elim (get_elem? (step cfg s (Request q c) now).0.accounts b.ix) [ None ↦ false | Some y ↦ bytes_eqb y.key k ] ≡ true
+H9-new-account cfg s q c now k b r hp ho hr = go (account_of_key k 0 (expire now s).accounts) refl
+  where
+    go : (y : Option AccountId) → account_of_key k 0 (expire now s).accounts ≡ y
+      → elim (get_elem? (step cfg s (Request q c) now).0.accounts b.ix) [ None ↦ false | Some y ↦ bytes_eqb y.key k ] ≡ true
+    go None w = grind (hp, ho, hr, w, at_end, bytes_eqb-refl k, last-any, none-any)
+    go (Some a) w =
+      let f = account_of_key-some k 0 (expire now s).accounts a w in
+      grind (hp, ho, hr, w, f)
+
+pub deferred-none : (cfg : Config) (s : State) (i : OpInput) (now : ℕ) (r : HttpReply)
+  → get_elem? (expire now s).ops (input_op i).ix ≡ None → (step cfg s (OpIn i) now).2 ≡ Reply r → ⊥
+deferred-none cfg s (PolicyResult o d) now r w h = grind_qf only (w, h)
+deferred-none cfg s (PolicyLost o) now r w h = grind_qf only (w, h)
+deferred-none cfg s (SignExecuted o) now r w h = grind_qf only (w, h)
+deferred-none cfg s (SignNotExecuted o) now r w h = grind_qf only (w, h)
+deferred-none cfg s (SignCompleted o c) now r w h = grind_qf only (w, h)
+deferred-none cfg s (Reconcile o f) now r w h = grind_qf only (w, h)
+
+pub deferred-order : (cfg : Config) (s : State) (i : OpInput) (now : ℕ) (p : Op) (j : OrderId)
+  → get_elem? (expire now s).ops (input_op i).ix ≡ Some p → (step cfg s (OpIn i) now).2 ≡ Reply (Ok200 (OrderR j))
+  → j ≡ p.order
+deferred-order cfg s (PolicyResult o d) now p j w h = absurd (grind_qf only (w, h))
+deferred-order cfg s (PolicyLost o) now p j w h = absurd (grind_qf only (w, h))
+deferred-order cfg s (SignExecuted o) now p j w h = absurd (grind_qf only (w, h))
+deferred-order cfg s (SignNotExecuted o) now p j w h = absurd (grind_qf only (w, h))
+deferred-order cfg s (SignCompleted o c) now p j w h = grind_qf only (w, h)
+deferred-order cfg s (Reconcile o f) now p j w h = absurd (grind_qf only (w, h))
+
+-- H9 (deferred finalize replies): a reply from the operation sub-machine belongs to the
+-- operation's original request: the op exists, and a resource it names is the op's order, owned
+-- (in the post-state) by the account of the stored request.
+pub H9-deferred : (cfg : Config) (s : State) (i : OpInput) (now : ℕ) (r : HttpReply)
+  → (step cfg s (OpIn i) now).2 ≡ Reply r
+  → (p : Op) × (get_elem? (expire now s).ops (input_op i).ix ≡ Some p)
+    × ((j : OrderId) → r ≡ Ok200 (OrderR j) → j ≡ p.order)
+H9-deferred cfg s i now r h = go (get_elem? (expire now s).ops (input_op i).ix) refl
+  where
+    go : (y : Option Op) → get_elem? (expire now s).ops (input_op i).ix ≡ y
+      → (p : Op) × (get_elem? (expire now s).ops (input_op i).ix ≡ Some p)
+        × ((j : OrderId) → r ≡ Ok200 (OrderR j) → j ≡ p.order)
+    go None w = absurd (deferred-none cfg s i now r w h)
+    go (Some p) w = (p, w, λ j e. deferred-order cfg s i now p j w (rw (← e) h))

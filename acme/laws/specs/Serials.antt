@@ -156,3 +156,7 @@ pub sign-step : (cfg : Config) (s : State) (i : Input) (now : ℕ) (t : Token)
     × (t.tbs.serial ≡ s.next_serial.intermediate)
     × ((step cfg s i now).0.next_serial.intermediate.value ≡ s.next_serial.intermediate.value + 1)
 sign-step cfg s i now t h = (grind_qf only (h), grind_qf only (h), grind_qf only (h), grind_qf only (h))
+
+pub sign-none : (cfg : Config) (s : State) (i : Input) (now : ℕ) (t : Token) → get_elem? s.ops t.op.ix ≡ None
+  → sign_of (step cfg s i now).1 ≡ Some t → ⊥
+sign-none cfg s i now t q h = grind_qf only (q, h)

@@ -8,24 +8,26 @@ from RattleGenerated.Prelude use
     ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?
+from Rattle.cat_acme_twin.specs.State use PolicyPending
 from Rattle.cat_acme_twin.specs.State use
     Account, Config, DenyAll, Ok200, Op, OpId, Order, OrderId, OrderR, Reply, State, Uncertain, bytes_eqb,
     Approve, ApprovedLeafProfile, Authz, Reservation, names_eqb, tbs_eqb, Decision, Deny, unauthorized, key_in, order_at, stage_is, Issued, Intermediate, Token, Acme, issuer_eqb, IssuerId, Root
 from Rattle.cat_acme_twin.specs.Op use
     reservation_of,
     NotSigned, OpInput, Reconcile, Sign, actions, invoked, not_invoked, op_step, successes
-from Rattle.cat_acme_twin.specs.Acme use counters, all_authzs_valid, known_keys, Event, Input, OpIn, bootstrap, bootstrap_state, dispatch, expire, prepare, run, step
+from Rattle.cat_acme_twin.specs.Acme use Counters, counts, counters, all_authzs_valid, known_keys, Event, Input, OpIn, bootstrap, bootstrap_state, dispatch, expire, prepare, run, step
 from Rattle.cat_acme_laws.specs.Link use eqb_cert-eq, links, InvL, invl-all, invl-bootstrap, invl-expire, invl-op, is_valid, reply-valid
 from Rattle.cat_acme_laws.specs.Sound use Committed5, valid_ok-sound
 from Rattle.cat_acme_laws.specs.Ops use AllOps, allops-reached, q4, q4-new, q4-self
 from Rattle.cat_acme_laws.specs.Counts use toks, drops, invoked-actions, not_invoked-drops
 from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some, at_bound
 from Rattle.cat_acme_laws.specs.Steps use is_stale
-from Rattle.cat_acme_laws.specs.Serials use InvS, invs-all, invs-bootstrap, next_of, sign-step, sign_of
+from Rattle.cat_acme_laws.specs.Serials use sign-none, InvS, invs-all, invs-bootstrap, next_of, sign-step, sign_of
 from Rattle.cat_acme_laws.specs.Denial use InvD, denied-sound, invd-run, q8
 from Rattle.cat_acme_laws.specs.Prep use prepare-cases
+from Rattle.cat_acme_laws.specs.Grow use grow-actions, grow-successes, ops-grow, sign-some
 from Rattle.cat_acme_laws.specs.Stable use
-    prepare-frame, prepare-len, vkeep-prepare,
+    prepare-frame, prepare-len, vkeep-prepare, is_none_r,
     OpKept, dispatch-len, dispatch-ops-len, expire-len, keep-issued, keep-ops, keep-records, keep-store, q6, q6-new,
     q6-self, vkeep, vkeep-dispatch, vkeep-expire
 from Rattle.cat_acme_laws.specs.Names use
@@ -441,3 +443,90 @@ H1-counters cfg root inter leaf ider s0 es b o = go (get_elem? (run cfg s0 es).o
     go (Some p) r =
       let k = (inv1-reached cfg root inter leaf ider s0 es b).0 o.ix p r in
       (grind only (r, k.4), grind only (r, k.5), grind only (r, k.2), grind only (r, k.0), grind only (r, k.1), grind only (r, k.3))
+
+-- ---- Per order (after Astra's review, B3)
+
+-- Two operations never share an order.
+pub op-unique : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (i i' : ℕ) (p p' : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → get_elem? (run cfg s0 es).ops i' ≡ Some p'
+  → p.order ≡ p'.order → i ≡ i'
+op-unique cfg root inter leaf ider s0 es b i i' p p' e e' same =
+  let l = invl-reached cfg root inter leaf ider s0 es b in
+  let li : links (run cfg s0 es) p.order i ≡ true = l.0 i p e in
+  let lj : links (run cfg s0 es) p'.order i' ≡ true = l.0 i' p' e' in
+  grind (li, lj, same)
+
+-- An order's counters are its operation's (zeros if it has none).
+abbrev pub order_counters : State → Order → Counters
+order_counters s x = elim x.op [ None ↦ counts 0 0 0 0 0 0 | Some o ↦ counters s o ]
+
+-- H1 per order: every operation of order j is the order's operation, and the order's counters
+-- satisfy the chain over its whole history.
+pub H1-order : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (j : ℕ) (x : Order) → get_elem? (run cfg s0 es).orders j ≡ Some x
+  → ((i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → p.order.ix ≡ j → x.op ≡ Some (oid i))
+    × ((order_counters (run cfg s0 es) x).commits ≤ (order_counters (run cfg s0 es) x).signatures)
+    × ((order_counters (run cfg s0 es) x).signatures ≤ (order_counters (run cfg s0 es) x).successes)
+    × ((order_counters (run cfg s0 es) x).successes ≤ (order_counters (run cfg s0 es) x).actions)
+    × ((order_counters (run cfg s0 es) x).actions ≤ (order_counters (run cfg s0 es) x).emitted)
+    × ((order_counters (run cfg s0 es) x).emitted ≤ 1)
+    × ((order_counters (run cfg s0 es) x).acks ≤ (order_counters (run cfg s0 es) x).actions)
+H1-order cfg root inter leaf ider s0 es b j x e = go x.op refl
+  where
+    go : (y : Option OpId) → x.op ≡ y
+      → ((i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → p.order.ix ≡ j → x.op ≡ Some (oid i))
+        × ((order_counters (run cfg s0 es) x).commits ≤ (order_counters (run cfg s0 es) x).signatures)
+        × ((order_counters (run cfg s0 es) x).signatures ≤ (order_counters (run cfg s0 es) x).successes)
+        × ((order_counters (run cfg s0 es) x).successes ≤ (order_counters (run cfg s0 es) x).actions)
+        × ((order_counters (run cfg s0 es) x).actions ≤ (order_counters (run cfg s0 es) x).emitted)
+        × ((order_counters (run cfg s0 es) x).emitted ≤ 1)
+        × ((order_counters (run cfg s0 es) x).acks ≤ (order_counters (run cfg s0 es) x).actions)
+    go None r =
+      (λ i p f oj. absurd (grind ((invl-reached cfg root inter leaf ider s0 es b).0 i p f, oj, e, r)),
+       grind only (r), grind only (r), grind only (r), grind only (r), grind only (r), grind only (r))
+    go (Some o) r =
+      let c = H1-counters cfg root inter leaf ider s0 es b o in
+      (λ i p f oj. grind ((invl-reached cfg root inter leaf ider s0 es b).0 i p f, oj, e, r),
+       grind only (r, c.0), grind only (r, c.1), grind only (r, c.2), grind only (r, c.3), grind only (r, c.4), grind only (r, c.5))
+
+-- H2 (B3): at every state reached, the step that emits `Sign t` creates the operation's
+-- reservation itself: before it the operation (t.op) is at `PolicyPending` with no reservation;
+-- after it the reservation has issuer Intermediate, the token's serial and TBS, the stored
+-- request's CSR, and the request is unchanged.
+pub H2-reservation : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (i : Input) (now : ℕ) (t : Token)
+  → sign_of (step cfg (run cfg s0 es) i now).1 ≡ Some t
+  → (p : Op) × (get_elem? (run cfg s0 es).ops t.op.ix ≡ Some p) × (stage_is p.stage PolicyPending ≡ true)
+    × (is_none_r p.reservation ≡ true)
+    × (p' : Op) × (get_elem? (step cfg (run cfg s0 es) i now).0.ops t.op.ix ≡ Some p') × (p'.request ≡ p.request)
+    × (r : Reservation) × (p'.reservation ≡ Some r) × (r.issuer ≡ Intermediate) × (r.serial ≡ t.tbs.serial)
+    × (r.csr ≡ p.request.csr) × (r.tbs ≡ t.tbs) × (r.op ≡ p.request.op)
+H2-reservation cfg root inter leaf ider s0 es b i now t h = go (get_elem? (run cfg s0 es).ops t.op.ix) refl
+  where
+    go : (y : Option Op) → get_elem? (run cfg s0 es).ops t.op.ix ≡ y
+      → (p : Op) × (get_elem? (run cfg s0 es).ops t.op.ix ≡ Some p) × (stage_is p.stage PolicyPending ≡ true)
+        × (is_none_r p.reservation ≡ true)
+        × (p' : Op) × (get_elem? (step cfg (run cfg s0 es) i now).0.ops t.op.ix ≡ Some p') × (p'.request ≡ p.request)
+        × (r : Reservation) × (p'.reservation ≡ Some r) × (r.issuer ≡ Intermediate) × (r.serial ≡ t.tbs.serial)
+        × (r.csr ≡ p.request.csr) × (r.tbs ≡ t.tbs) × (r.op ≡ p.request.op)
+    go None q = absurd (sign-none cfg (run cfg s0 es) i now t q h)
+    go (Some p) q =
+      sign-some cfg (run cfg s0 es) i now t p (allops-reached q6 q6-new q6-self cfg root inter leaf ider s0 es b t.op.ix p q) q h
+
+-- H6 (B3): at every state reached, a step never decreases an operation's counters, and the
+-- signer's history and records only grow (so sign_actions and sign_successes never decrease).
+pub H6-monotone : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (i : Input) (now : ℕ) (o : OpId)
+  → (actions o (run cfg s0 es).history ≤ actions o (step cfg (run cfg s0 es) i now).0.history)
+    × (successes o (run cfg s0 es).records ≤ successes o (step cfg (run cfg s0 es) i now).0.records)
+    × ((k : ℕ) (p p' : Op) → get_elem? (run cfg s0 es).ops k ≡ Some p → get_elem? (step cfg (run cfg s0 es) i now).0.ops k ≡ Some p'
+       → (p.emitted ≤ p'.emitted) × (p.acks ≤ p'.acks) × (p.signatures ≤ p'.signatures) × (p.commits ≤ p'.commits))
+H6-monotone cfg root inter leaf ider s0 es b i now o =
+  (grow-actions cfg (run cfg s0 es) i now o, grow-successes cfg (run cfg s0 es) i now o,
+   λ k p p' e e'.
+     let c = (inv1-reached cfg root inter leaf ider s0 es b).0 k p e in
+     ops-grow cfg (run cfg s0 es) i now k p p' e e' c.1 (omega only (c.3, c.0, c.1)) c.6 (omega only (c.4, c.6)))

@@ -1,0 +1,79 @@
+-- Step lemmas for H2's reservation clause and H6's monotone counters.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.List use get_elem?, set, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_twin.specs.State use
+    Config, Intermediate, Op, OpId, PolicyPending, Reservation, State, Tbs, Token, stage_is
+from Rattle.cat_acme_twin.specs.Op use
+    OpInput, actions, op_step, successes, reservation_of, Window, PolicyResult, PolicyLost, SignExecuted,
+    SignNotExecuted, SignCompleted, Reconcile
+from Rattle.cat_acme_twin.specs.Acme use Input, step, prepare, dispatch, Request, ChallengeResult, OpIn, SignerIn
+from Rattle.cat_acme_laws.specs.Counts use actions-append, successes-append
+from Rattle.cat_acme_laws.specs.Serials use sign_of
+from Rattle.cat_acme_laws.specs.Request use window_of
+from Rattle.cat_acme_laws.specs.Stable use q6, is_none_r, dispatch-ops-len, prepare-frame
+
+-- What a `Sign` emission does to its operation, by the input that emits it.
+abbrev pub SignShape : Config → State → Input → ℕ → Type 0
+SignShape cfg s i now = (t : Token) (p p' : Op) → sign_of (step cfg s i now).1 ≡ Some t
+  → get_elem? s.ops t.op.ix ≡ Some p → get_elem? (step cfg s i now).0.ops t.op.ix ≡ Some p'
+  → (stage_is p.stage PolicyPending ≡ true) × (p'.request ≡ p.request)
+    × (p'.reservation ≡ Some (reservation_of p t.tbs.serial (window_of t.tbs)))
+    × ((reservation_of p t.tbs.serial (window_of t.tbs)).tbs ≡ t.tbs)
+
+pub sign-shape : (cfg : Config) (s : State) (i : Input) (now : ℕ) → SignShape cfg s i now
+sign-shape cfg s (Request q c) now t p p' h e e' = absurd (grind_qf only (h))
+sign-shape cfg s (ChallengeResult c n v) now t p p' h e e' = absurd (grind_qf only (h))
+sign-shape cfg s (SignerIn x) now t p p' h e e' = absurd (grind_qf only (h))
+sign-shape cfg s (OpIn (PolicyLost o)) now t p p' h e e' = absurd (grind_qf only (h))
+sign-shape cfg s (OpIn (SignExecuted o)) now t p p' h e e' = absurd (grind_qf only (h))
+sign-shape cfg s (OpIn (SignNotExecuted o)) now t p p' h e e' = absurd (grind_qf only (h))
+sign-shape cfg s (OpIn (SignCompleted o c)) now t p p' h e e' = absurd (grind_qf only (h))
+sign-shape cfg s (OpIn (Reconcile o f)) now t p p' h e e' = absurd (grind_qf only (h))
+sign-shape cfg s (OpIn (PolicyResult o d)) now t p p' h e e' =
+  (grind (h, e, at_bound), grind (h, e, e', at_set_same, at_bound), grind (h, e, e', at_set_same, at_bound),
+   grind (h, e, at_bound))
+
+pub sign-some : (cfg : Config) (s : State) (i : Input) (now : ℕ) (t : Token) (p : Op)
+  → q6 cfg p ≡ true → get_elem? s.ops t.op.ix ≡ Some p → sign_of (step cfg s i now).1 ≡ Some t
+  → (p : Op) × (get_elem? s.ops t.op.ix ≡ Some p) × (stage_is p.stage PolicyPending ≡ true)
+    × (is_none_r p.reservation ≡ true)
+    × (p' : Op) × (get_elem? (step cfg s i now).0.ops t.op.ix ≡ Some p') × (p'.request ≡ p.request)
+    × (r : Reservation) × (p'.reservation ≡ Some r) × (r.issuer ≡ Intermediate) × (r.serial ≡ t.tbs.serial)
+    × (r.csr ≡ p.request.csr) × (r.tbs ≡ t.tbs) × (r.op ≡ p.request.op)
+sign-some cfg s i now t p a q h =
+  let below : t.op.ix < length (step cfg s i now).0.ops =
+        omega only (at_bound s.ops t.op.ix q, dispatch-ops-len cfg (prepare now s i) i now, ap length (prepare-frame now s i).0) in
+  let f = has_some (step cfg s i now).0.ops t.op.ix below in
+  let w = sign-shape cfg s i now t p f.0 h q f.1 in
+  (p, q, w.0, grind only (a, w.0), f.0, f.1, w.1, reservation_of p t.tbs.serial (window_of t.tbs), w.2,
+   refl, refl, refl, w.3, refl)
+
+pub grow-actions : (cfg : Config) (s : State) (i : Input) (now : ℕ) (o : OpId)
+  → actions o s.history ≤ actions o (step cfg s i now).0.history
+grow-actions cfg s i now o = grind (actions-append)
+
+pub grow-successes : (cfg : Config) (s : State) (i : Input) (now : ℕ) (o : OpId)
+  → successes o s.records ≤ successes o (step cfg s i now).0.records
+grow-successes cfg s i now o = grind (successes-append)
+
+pub keep-ops-any : (cfg : Config) (s : State) (i : Input) (now : ℕ)
+  → (k : ℕ) (p p' : Op) → get_elem? s.ops k ≡ Some p → get_elem? (step cfg s i now).0.ops k ≡ Some p'
+  → p.emitted ≤ 1 → p.acks ≤ 1 → p.signatures ≤ 1 → p.commits ≤ 1
+  → (p.emitted ≤ p'.emitted) × (p.acks ≤ p'.acks) × (p.signatures ≤ p'.signatures) × (p.commits ≤ p'.commits)
+keep-ops-any cfg s i now k p p' e e' b1 b2 b3 b4 =
+  (grind (e, e', b1, b2, b3, b4, at_set_same, at_set_other, at_bound, at_front), grind (e, e', b1, b2, b3, b4, at_set_same, at_set_other, at_bound, at_front),
+   grind (e, e', b1, b2, b3, b4, at_set_same, at_set_other, at_bound, at_front), grind (e, e', b1, b2, b3, b4, at_set_same, at_set_other, at_bound, at_front))
+
+pub ops-grow : (cfg : Config) (s : State) (i : Input) (now : ℕ)
+  → (k : ℕ) (p p' : Op) → get_elem? s.ops k ≡ Some p → get_elem? (step cfg s i now).0.ops k ≡ Some p'
+  → p.emitted ≤ 1 → p.acks ≤ 1 → p.signatures ≤ 1 → p.commits ≤ 1
+  → (p.emitted ≤ p'.emitted) × (p.acks ≤ p'.acks) × (p.signatures ≤ p'.signatures) × (p.commits ≤ p'.commits)
+ops-grow cfg s i now k p p' e e' b1 b2 b3 b4 =
+  let w = keep-ops-any cfg s i now k p p' e e' b1 b2 b3 b4 in
+  (w.0, w.1, w.2, w.3)
