@@ -79,26 +79,52 @@ valid authorizations and processing or valid orders do not expire) and A-CR3 (th
 |---|---|---|---|
 | Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. `required items crossed by checked code: 0/30`, `0/21` and `0/24`. Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
 | Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Harness self-tests | `python3 -I tests/test_harness.py` | 84 tests OK. They include Astra's seven W0-R1 counterexamples and its W0-R2 examples, stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches, the exact lost-reply recovery and its triggering event, the ordered transition sequences, and orphan orders. | The harness is test code, outside every theorem |
-| Validate evidence | `python3 -I evidence/validate.py FILE.json` | `valid (schema v1)`, or the first problem. Rejected values are never echoed. | — |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 140 tests OK (about 15 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v2 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
+| Validate evidence | `python3 -I evidence/validate.py [--v1 \| --v2] FILE.json` | `valid (schema v2)`, or the first problem. Rejected values are never echoed. `--v2` (the launcher's path) refuses v1 evidence and `--v1` refuses v2. | — |
+| The mixed-chain recipe (S5) | `python3 -I acceptance/mixed_chain.py [--keep DIR]` | `mixed chain: pass`: OpenSSL 3.5.5 builds and verifies a chain of the profile's shape, and refuses another root and the wrong name | A-LAUNCH (OpenSSL is trusted test code) |
 | Trusted build of the drivers, then their build manifest (once the drivers exist) | `../rattle-http/tools/slice-lock 8-15 -- sh -c 'bazel build //app:ca //app:enroll && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
-| **Phase-1 gate** (once F lands the drivers and the W0-3 obligations) | `../rattle-http/tools/slice-lock 8-15 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, and every external check passed. Today: `not built`, exit 3. | THEOREM.md's ledger: H-WRAP-*, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
+| **Phase-1 gate** (once F lands the drivers) | `../rattle-http/tools/slice-lock 8-15 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, every claim its scenario requires (none `open`), and every external check passed. Today: `not built`, exit 3. Without a build manifest it refuses before launch. | THEOREM.md's ledger: H-WRAP-*, H-TAKEONCE, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
+| Development run of unattested drivers | `../rattle-http/tools/slice-lock 8-15 -- python3 -I acceptance/run.py --provider command --trial` | The trace checks run; `trial_run_never_integrates`. Refused with `--require-integration` (exit 2). | — |
+
+**Mutation check of the harness (at `1c3930e`).** Each of `cases.py`'s 109 checks was neutralised
+alone (`f.require(True or …)`) in a scratch copy and the self-tests run with `-B`: none survives
+(the `Guards` class holds a plant naming each check that the other tests cover only
+redundantly). Twenty-one targeted mutations of `run.py`, `validate.py` and `mixed_chain.py`
+(ownership, the missing-manifest refusal, `--trial`, the version check, the s_client parser,
+the anchor file, the v2-only path) are each caught, except `-no-CApath -no-CAstore` alone, which
+is redundant by design with the launcher's empty `SSL_CERT_FILE`/`SSL_CERT_DIR`.
 
 Regenerate the fixtures with `python3 -I fixtures/make_fixtures.py`. The harness needs only
 Python's standard library and, for the external checks, OpenSSL 3.5.5. Run it with `-I`.
 
 ## The three cases
 
-The checks are in `acceptance/cases.py`. They correlate events rather than test for their
-existence.
+The checks are in `acceptance/cases.py`, over schema-v2 evidence (`evidence/SCHEMA-V2.md`).
+They correlate events rather than test for their existence.
 
 **Every case.**
 
-- **Connections.** Each connection has a client record and a server record that agree. Both are
-  in the exact profile: 0x0304, 0x1302, 0x11ec, 0x0905, 0x0906, `http/1.1`. Every completed
-  client connection validated the identity of its SNI.
-- **HTTP.** Every HTTP exchange is on its own authenticated connection to the right server, with
-  unique, ordered sequence numbers.
+- **Connections** (W0-D2-1). `handshakes` hold the facts of completed handshakes only, in the
+  exact profile: 0x0304, 0x1302, 0x11ec, 0x0905, 0x0906, `http/1.1`, and the server's own name as
+  SNI. Each client record has the server's record of the same connection, agreeing, and a
+  validated peer; a server record never claims one. Each (connection, observer) has exactly one
+  terminal record, a `closures` or a `failures` record, and a handshake record exactly when
+  that terminal record is `after_handshake`. A failure names the deciding endpoint, a refusal
+  category (`peer_alert` and `transport_eof` exactly when the peer decided) and the deciding
+  alert from PLAN-D2 §4 or `no_alert_sent`; a certificate refusal's alert is PLAN-D2 §4.5's
+  mapping of its `validation_error`; both observers agree on the decider, and the receiver saw
+  the decider's alert or none. A `close_notify` received was sent.
+- **HTTP** (B5). Each exchange is a server-produced `http_responses` record and a
+  client-observed `http_deliveries` record on the same connection, with the same operation,
+  method, route, POST-as-GET and resource. A received delivery has the response's status and
+  problem; a delivery with no response read has no status, and its response is `dropped` under
+  an injection the CA reports. Each server's order of responses is the client's order. The
+  operation fixes the method, route, POST-as-GET and resource kind. Every exchange is on its
+  own authenticated connection to the right server, closed in order on both sides.
+- **Resources** (B6). Transition ids are of their resource (`a`, `o`, `z`, `h`, `r`); every
+  order with a history has a record and vice versa; each order record names its account,
+  authz, challenge, and once committed its reservation and certificate (`k`), none shared; every
+  authz, challenge and reservation belongs to an order; every resource an exchange names exists.
 - **Lifecycle.** Lifecycle transitions chain per resource through the allowed steps, and agree
   with each order's final status. Some steps have a fixed cause: a pending challenge's expiry
   (`pending → invalid`, `expiry`), the reconcile path (`uncertain → committed`, `reconcile`) and
@@ -107,31 +133,40 @@ existence.
   created, challenge acknowledged and validated, authz valid, order ready, finalize, then reserve,
   commit and order valid (`success`, `lost_reply`), or `processing → invalid` by `policy_deny`
   and no reservation (`deny`). The issued order is the one finalized, and a run finalizes at most
-  one. The account is created once, before any order. The issued order's authz and challenge are
-  created once each, before the challenge is acknowledged.
+  one; every step of its sequence names its own order, authz, challenge and reservation. The
+  account is created once, before any order. The issued order's authz and challenge are created
+  once each, before the challenge is acknowledged.
 - **Orphan orders.** A lost newOrder reply makes the client create another order (`docs/ACME.md`,
-  "newOrder is not idempotent"). An orphan order, with its authz and challenge, may only be
-  created (`none → pending`, `new_order`) and expire (`pending → invalid`, `expiry`), anywhere
-  after the account. A run has as many orphan authzs and challenges as orphan orders. Exactly
-  the finalized order carries a policy decision (`policy` other than `none`), and an orphan's
-  record has all five counters at 0 and no certificate. `success`
-  and `deny` accept orphans. `lost_reply` keeps exactly one order: schema v1 names no resource on
-  an HTTP record, so a second order would make a recovery poll of the orphan indistinguishable
-  from a poll of the issued order.
+  "newOrder is not idempotent"). An orphan order, with the authz and challenge its record names,
+  may only be created (`none → pending`, `new_order`) and expire (`pending → invalid`, `expiry`),
+  anywhere after the account. Exactly the finalized order carries a policy decision (`policy`
+  other than `none`), and an orphan's record has all five counters at 0, no reservation and no
+  certificate. Every case accepts orphans.
 - **Credentials.** The scenario's exact set of credentials, with serials unique per issuer.
   Every connection to the CA is authenticated by the bootstrap leaf.
 - **Observations.** The scenario's exact observation points, once each, all for one DER and the
   generated key. That key is not the account key.
-- **Declarations.** The deviations are the profile's v1 list, and there is a claim for the
-  scenario's theorem.
+- **Declarations** (S4). The deviations are PROFILE.md revision 5's 26 identifiers. The claims
+  include the scenario's theorem and the implications it is assembled from (`success`: T5,
+  I-1–I-9, I-R; `deny`: T5-deny, I-D, I-5, I-8; `lost_reply`: T5-lost, I-L, I-4, I-5, I-6, I-8),
+  each once. In command evidence none of them is `open`, and the theorem is not `proved` but
+  lists at least its premises (A-ENT, A-CLK, A-RES, A-KEY, A-BOOT, A-RUN, H-WRAP-*, H-TAKEONCE,
+  H-MLDSA-*, H-MLKEM).
+- **External observations** (S5). Each passed `s_client` record negotiated the profile's
+  version, suite, group, CertificateVerify scheme and ALPN, verified its target name, against an
+  anchor whose DER is the run's root; its served chain is the scenario's leaf (the bootstrap leaf
+  for `cat.test`, the enrolled leaf, as the health client validated it, for `example.test`) and
+  the intermediate, with the profile's algorithms. A passed `verify_chain` record holds the
+  downloaded leaf (the `acme_download` observation) and the intermediate, under the run's root.
+- **Provenance.** The evidence's `run.provider` is the provider that produced it.
 
 **Each case.**
 
 | Case | What a run must also show |
 |---|---|
-| `success` (T5) | One valid order with all five counters at 1 under `approve`. One delivered successful finalize, then the download, then `GET /health`. The health connection reaches the origin, is authenticated by the issued leaf, and returns 200 with the known body. |
-| `deny` (T5-deny) | Every finalized order is `deny`, `invalid`, without a certificate, with all five counters at 0. No 200 from `/acme/cert/{id}`. Finalize refused with `403 unauthorized`. No ACME signing by the intermediate. No origin connection and no health exchange. |
-| `lost_reply` (T5-lost) | `response_delivery` injected on finalize. One valid order at 1/1/1/1/1, created by one delivered POST newOrder (201) before the finalize. Exactly one finalize: a plain POST (not POST-as-GET) whose reply was 200 with no problem, undelivered. After it, exactly these requests and nothing else, each 200 and delivered: HEAD newNonce, one POST-as-GET of the order, one POST-as-GET of the certificate. The order is polled once, because under `response_delivery` the reply is produced after commit and the order is already `valid`. Exactly one order in the run (one newOrder, one order record, one order id in the transitions) stands in for "the same order": schema v1 names no resource on an HTTP record, so per-request resource correlation waits for schema v2. The recovered DER is identical to the committed DER. The endpoint is the download, not health. |
+| `success` (T5) | One valid order with all five counters at 1 under `approve`. One delivered successful finalize of that order, then the download of its certificate, then `GET /health`. The health connection reaches the origin, is authenticated by the issued leaf, and returns 200 with the known body; `enroll` reported the origin's server side of it. |
+| `deny` (T5-deny) | Every finalized order is `deny`, `invalid`, without a certificate, with all five counters at 0. The CA produced no 200 from `/acme/cert/{id}`, delivered or not. The finalized order's finalize refused with `403 unauthorized`. No ACME signing by the intermediate. No origin record of any kind and no health exchange. |
+| `lost_reply` (T5-lost) | `response_delivery` injected on finalize. One valid order at 1/1/1/1/1, created by exactly one delivered POST newOrder (201) naming it, before the finalize. Exactly one finalize: a plain POST of the finalized order (not POST-as-GET) whose CA-produced reply was 200 with no problem, dropped under the injection, and never read by the client. After it, exactly these requests and nothing else, each 200 and delivered: HEAD newNonce, one POST-as-GET of the finalized order, one POST-as-GET of that order's certificate (B6; this replaces v1's "exactly one order in the run", so orphans are allowed and a poll of one is refused). The order is polled once, because under `response_delivery` the reply is produced after commit and the order is already `valid`. The recovered DER is identical to the committed DER. The endpoint is the download, not health. |
 
 ## Which boundary items a run crossed
 
@@ -147,12 +182,24 @@ says about itself.
   - **Evidence.** It merges their observation files into evidence, and fills `run.revisions`,
     `run.pins`, `run.rattle` and `run.executables` itself, from git, `MODULE.bazel` and the
     compiler.
-  - **External checks.** It runs the OpenSSL checks itself: `s_client` with strict
-    verification, hostname check, the PQ group, ML-DSA signature algorithms, the suite and ALPN;
-    and `openssl verify` of the enrolled chain.
+  - **External checks** (S5). It runs the OpenSSL checks itself and records what OpenSSL
+    reported, never just its exit status. First `openssl version`: tool and library must both be
+    3.5.5, or no other check runs. Then the mixed-chain recipe (`acceptance/mixed_chain.py`).
+    `-CAfile` is the run's root only (exactly one certificate, from `root.der`), with
+    `-no-CApath -no-CAstore` and `SSL_CERT_FILE`/`SSL_CERT_DIR` pointed at nothing. `s_client`
+    offers only the profile's suite, group and signature schemes and `http/1.1`, with strict
+    verification and a hostname check; it passes only if the output shows TLS 1.3,
+    `TLS_AES_256_GCM_SHA384`, `X25519MLKEM768`, `mldsa65` as the peer signature type, ALPN
+    `http/1.1`, `Verification: OK` for the name, and a two-certificate chain whose DER
+    fingerprints and algorithms it records. `openssl verify` of the downloaded chain records the
+    same. The cases compare these with the credentials and observations.
 - **What counts as checked.** An item counts only if the process that owns it reported it, and
   that process's executable is attested by the build manifest (below), checked before launch.
-  Otherwise the item is `unattested` or `not_crossed`.
+  Otherwise the item is `unattested` or `not_crossed`. A `--trial` run never counts an item as
+  checked.
+- **Who reported what** (B5). Before merging, the launcher checks each record's owner (Driver
+  protocol, below). A misattributed record is not merged and the run cannot integrate
+  (`fragment_ownership ROLE CATEGORY`).
 - **The pathname heuristic is gone.** Until B4 an executable counted when its real path merely
   looked like a Bazel output (`/bazel-out/` and the like), so a copy under such a path attested.
   Now the executable must lie inside this workspace's own output tree (the real path of
@@ -198,12 +245,14 @@ closed rather than guess.
 every section itself (`manifest.collect`) and compares. A driver is attested only when every
 check below passes.
 
-- **With a manifest present,** the launcher executes only what it attests. Any problem below
-  refuses the run before a driver process starts (`error: refused before launch: …`), and every
-  item is `not_crossed`.
-- **Without a manifest** (`manifest_missing`), the drivers run as an unattested trial, for
-  stand-ins and for drivers before their first manifest. Their items are `unattested` at best,
-  so such a run can never integrate.
+- **The launcher executes only what it attests.** Any problem below, a missing manifest
+  included, refuses the run before a driver process starts (`error: refused before launch: …`),
+  and every item is `not_crossed`. There are no unattested trials under the command provider
+  (the B4 decision).
+- **`--trial`** is for stand-ins and for drivers before their first manifest: it runs without a
+  manifest (a manifest that is present and wrong still refuses it), every item is `unattested`
+  at best, `trial_run_never_integrates` is recorded, and it cannot be combined with
+  `--require-integration`.
 
 | Problem string | Meaning |
 |---|---|
@@ -246,37 +295,56 @@ Both drivers take `--run-dir D --token T --case C --bind 127.0.0.1`. `enroll` al
 4. Write `D/enroll.observations.json` and exit 0.
 
 **The observation files.** Each is a JSON object with `role`, `token`, `items` (`role:operation`
-strings from THEOREM.md) and `fixture` (`entropy` and `clock` flags). The rest are evidence
-sections:
+strings from THEOREM.md) and `fixture` (`entropy` and `clock` flags). The rest are schema-v2
+evidence sections, each record from the one process that can observe it (B5):
 
-- `ca` provides `connections` (server side), `credentials`, `acme`, `claims` and the `ca_commit` observation;
-- `enroll` provides `connections` (client side), `http`, `enrollment`, `health`, `outcome` and the other observations.
+- `ca` provides the server side of its own connections (`handshakes`, `failures`, `closures`
+  with `observer: server`, `server_role: ca`), the `http_responses` it produced (with
+  `disposition` and the `injection` that dropped one), `credentials`, `acme` and the
+  `ca_commit` observation;
+- `enroll` provides the client side of every connection, **both sides of the origin
+  connection** (its server-side connection records and the `/health` response), every
+  `http_deliveries` record (what the client read, or `no_response`), `enrollment`, `health`,
+  `outcome` and the other observations;
+- `claims` may come from either driver, each claim from one only.
+
+Each driver's emitter contract is in INTERFACES.md I5. `external_checks` and `boundaries` are
+the launcher's own; a driver cannot provide them.
 
 Each driver's emitter contract is in INTERFACES.md I5.
 
-## Evidence schema v1
+## Evidence schema v2
 
-`evidence/schema-v1.json` implements INTERFACES.md I5. It was revised before first use in Wave 0
-revision 2.
+`evidence/schema-v2.json` implements INTERFACES.md I5 as changed by F-CR6
+(`evidence/SCHEMA-V2.md`, the change request: B5, B6, S4, S5, W0-D2-1 item 3, the 26 deviation
+identifiers). `evidence/schema-v1.json` stays only so that old records can be read;
+`fixtures/v1-success.json` is its last trace, kept for the version-refusal tests.
 
+- **Records.** `run` (with the profile's revision and its 26 deviations), `boundaries`,
+  `handshakes`, `failures`, `closures`, `credentials`, `fingerprint_observations`,
+  `enrollment`, `acme` (transitions, orders naming their resources, issuers, injections),
+  `http_responses`, `http_deliveries`, `health`, `claims` (ids and the hypothesis registry of
+  THEOREM.md's ledger) and `external_checks` (with what OpenSSL observed).
 - **An allowlist.** Every object is closed, every string has an exact pattern or enum and is at
   most 64 characters, and every number is bounded. There is no free-text field.
-- **What cannot be represented.** Private keys, seeds, `rnd`, JWS material, nonces, challenge
-  tokens, key authorizations, traffic secrets, transcript hashes and HTTP bodies. The health
-  body appears only as its SHA-256.
+- **What cannot be represented.** Private keys, seeds, `rnd` and signature randomness, JWS
+  material, nonces, challenge tokens, key authorizations, traffic and shared secrets,
+  transcript hashes and HTTP bodies. The health body appears only as its SHA-256.
 - **The validator.** It uses the standard library only, implements exactly the keywords that
-  the schema uses, and refuses unknown keywords, duplicate JSON keys, and key names that suggest
-  secret material. Its diagnostics name a path and a reason, never the rejected value.
+  the schemas use, and refuses unknown keywords, duplicate JSON keys, and key names that suggest
+  secret material. It dispatches on `schema_version`; the v2 path (the launcher's) refuses v1
+  and the v1 path refuses v2. Its diagnostics name a path and a reason, never the rejected
+  value.
 - **What it cannot check.** Whether a fingerprint field really holds the SHA-256 of the public
-  object it names. That is the emitter's contract (F).
+  object it names. That is the emitter's contract (F). Cross-record facts are the cases' job.
 
 ## Layout
 
 | Path | Contents | Owner |
 |---|---|---|
-| `acceptance/` | `cases.py` (the three cases, required items and external checks), `run.py` (fixture provider and launcher), `command.json` (the launcher's configuration) | F |
-| `evidence/` | `schema-v1.json`, `validate.py` | F |
-| `fixtures/` | generated traces and their generator | F |
+| `acceptance/` | `cases.py` (the three cases, required items, claims and external checks), `run.py` (fixture provider and launcher), `manifest.py` (B4), `mixed_chain.py` (the S5 recipe), `command.json` (the launcher's configuration) | F |
+| `evidence/` | `schema-v2.json`, `SCHEMA-V2.md` (its change request), `validate.py`; `schema-v1.json` for old records | F |
+| `fixtures/` | generated schema-v2 traces and their generator; `v1-success.json`, the last v1 trace | F |
 | `tests/` | harness self-tests | F |
 | `acme/` (Wave 1) | the ACME model twin and the checked transition function | A |
 | `app/` (Waves 3–4) | binding, nonces, dispatcher, signer, HTTPS adapter, and the `ca` and `enroll` drivers | F |
