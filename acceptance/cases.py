@@ -299,6 +299,15 @@ def check_lost_reply(ev):
     fin = [h for h in http if h["route"] == "/acme/order/{id}/finalize"]
     f.require(len(fin) == 1 and not fin[0]["delivered"] and fin[0]["method"] == "POST",
               "exactly_one_finalize_post_and_it_was_lost")
+    # The triggering event (A-R3 S4): the lost finalize is a plain POST (not POST-as-GET) whose
+    # server-produced reply was a success, 200 with no problem, that was never delivered; and the
+    # order it finalizes was created by one delivered POST newOrder (201) before it.
+    f.require(len(fin) == 1 and not fin[0].get("post_as_get", False) and fin[0]["status"] == 200
+              and "problem" not in fin[0], "lost_finalize_not_a_successful_plain_post")
+    creating = [h for h in http if h["route"] == "/acme/new-order"]
+    f.require(len(creating) == 1 and creating[0]["method"] == "POST" and creating[0]["status"] == 201
+              and creating[0]["delivered"] and bool(fin) and creating[0]["seq"] < fin[0]["seq"],
+              "new_order_not_one_delivered_post_before_finalize")
     # Exact recovery. After the lost finalize, P's requests are exactly: HEAD newNonce, then
     # POST-as-GET of the order, then POST-as-GET of its certificate, each 200 and delivered, and
     # nothing else. The order may be polled again only while it is `processing`. Under

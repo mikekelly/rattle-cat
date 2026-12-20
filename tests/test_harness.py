@@ -816,6 +816,49 @@ class ExactRecovery(unittest.TestCase):
                     ev["http"][seq - 1].update(change)
                     self.assertIn(self.RECOVERY, self.failures(ev))
 
+    def test_the_lost_finalize_must_be_a_successful_plain_post(self):
+        # A-R3 S4 (a): each condition violated alone.
+        for change, drop, code in [({"post_as_get": True}, (), "lost_finalize_not_a_successful_plain_post"),
+                                   ({}, ("post_as_get",), None),
+                                   ({"status": 500}, (), "lost_finalize_not_a_successful_plain_post"),
+                                   ({"status": 403, "problem": "unauthorized"}, (),
+                                    "lost_finalize_not_a_successful_plain_post"),
+                                   ({"problem": "serverInternal"}, (), "lost_finalize_not_a_successful_plain_post"),
+                                   ({"delivered": True}, (), "exactly_one_finalize_post_and_it_was_lost"),
+                                   ({"method": "GET"}, ("post_as_get",), "exactly_one_finalize_post_and_it_was_lost")]:
+            with self.subTest(change=change, drop=drop):
+                ev = load("lost_reply")
+                h = ev["http"][7]
+                self.assertEqual(h["route"], "/acme/order/{id}/finalize")
+                h.update(change)
+                for k in drop:
+                    h.pop(k)
+                found = self.failures(ev)
+                if code is None:      # an absent post_as_get is a plain POST: the control
+                    self.assertEqual(found, [])
+                else:
+                    self.assertIn(code, found)
+
+    def test_the_creating_new_order_is_a_delivered_post_before_the_finalize(self):
+        # A-R3 S4 (b): each condition violated alone.
+        code = "new_order_not_one_delivered_post_before_finalize"
+        for change in ({"delivered": False}, {"status": 200}, {"status": 400, "problem": "badNonce"},
+                       {"method": "GET"}):
+            with self.subTest(change=change):
+                ev = load("lost_reply")
+                h = ev["http"][3]
+                self.assertEqual(h["route"], "/acme/new-order")
+                h.update(change)
+                self.assertIn(code, self.failures(ev))
+        ev = load("lost_reply")
+        http = ev["http"]
+        http.append(http.pop(3))     # the newOrder moved after the lost finalize
+        self.assertIn(code, self.failures(self.with_http(ev, http)))
+        ev = load("lost_reply")
+        http = ev["http"]
+        http.insert(3, dict(http[3], status=400, problem="badNonce"))   # a second newOrder request
+        self.assertIn(code, self.failures(self.with_http(ev, http)))
+
     def test_a_poll_of_a_different_order(self):
         # Schema v1 names no resource on an HTTP record, so a poll of another order shows as a
         # second order in the run. Each form of it is refused.
