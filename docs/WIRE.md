@@ -122,7 +122,8 @@ details of PLAN.md §R:
 | row 5 | 400 `badNonce` "bad or missing nonce" |
 | row 6 | 400 `badSignatureAlgorithm` "only ML-DSA-65 is supported", plus `"algorithms":["ML-DSA-65"]` |
 | row 7 | 400 `badPublicKey` "invalid account key" |
-| rows 9, 11 | 401 `unauthorized` "signature does not verify", `WWW-Authenticate: ACME` (see deviations) |
+| row 9 (URL) | 401 `unauthorized` "URL mismatch", `WWW-Authenticate: ACME` (`Refusal::WrongUrl`, F-M5) |
+| row 11 (signature) | 401 `unauthorized` "signature does not verify", `WWW-Authenticate: ACME` |
 | row 10 | 400 `accountDoesNotExist` "no such account" |
 | unknown resource (A) or path (F) | 404 `malformed` "no such resource" |
 | ownership (H9) | 403 `unauthorized` "the account does not own this resource" |
@@ -142,9 +143,13 @@ details of PLAN.md §R:
   `Replay-Nonce` carries them as base64url without padding, 22 characters (canonical: the
   trailing bits are zero). The client always uses the nonce of the latest response; a missing
   one is fetched with `HEAD /acme/new-nonce`.
-- **JWS.** C's flattened JSON serialization (F-M5). Until C lands, stage 3 uses the test-only
-  `cat_jose_fixture` envelope (not JSON; never linked into `ca` or `enroll`), whose header carries
-  the nonce's 16 raw bytes; the I1 log entries are genuine.
+- **JWS.** C's flattened JSON serialization (rattle-jose, F-M5), through F's adapter
+  `cat_jose_c::CJose` on both sides: the CA's `verify_jws`/`protected_nonce`, the client's
+  `sign_jws`; the header's `nonce` is the `Replay-Nonce` text. The test-only `cat_jose_fixture`
+  (not JSON, raw nonce bytes; never linked into `ca` or `enroll`) remains for the separate
+  `memrun.py --fixture` run. C-CR4's integration cases are memrun's `c_cr4`: a duplicate `payload`
+  is `400 malformed` with the nonce **not** consumed; an extra `header` member is `400 malformed`
+  and a bad `alg` `400 badSignatureAlgorithm`, both with the nonce consumed.
 - **Payloads** (ACME.md row 12; PLAN.md §R). POST-as-GET: the empty payload. newAccount: `{}` or
   `{"termsOfServiceAgreed":true|false}`. newOrder: exactly
   `{"identifiers":[{"type":"dns","value":NAME}]}`. Challenge response: any JSON object (`{}`).
@@ -153,11 +158,19 @@ details of PLAN.md §R:
   JsonPayloads`, the `cat_auth::Payloads` instance, proved equal to specs/Payloads.antt (exact
   byte shapes; a challenge response is `{` … `}`, its members ignored). F's client encodes them
   with `cat_wire::encode::JsonEncoder` (its `PayloadEncoder`; newAccount sends
-  `{"termsOfServiceAgreed":true}`). Both are F-local and are replaced by C's bounded JSON at F-M5.
+  `{"termsOfServiceAgreed":true}`). Both stay F-local at F-M5: C's bounded JSON gives a generic
+  document (events and members), and an instance over it would need the same exact-shape spec
+  again; F's reader is proved, accepts only what F's client sends, and C's verifier has already
+  parsed the JWS around the payload.
 - **Challenge token.** 32 bytes (two nonce-source draws), base64url, 43 characters. The **key
-  authorization** (`token "." b64url(SHA-256(JWK thumbprint input))`) needs C's thumbprint and
-  SHA-256: the simulated validation policy (`Validation::AlwaysValid`/`AlwaysInvalid`, D-A1)
-  ignores it in phase 1; computing it is F-M5's.
+  authorization** (`token "." b64url(SHA-256(JWK thumbprint input))`, 87 characters) is C's
+  `jose_thumb::key_authorization` of the account key, computed by the dispatcher for each
+  validation (`Ca::key_authorization`); memrun's `keyauth` checks it equals the client's. The
+  simulated validation policy (`Validation::AlwaysValid`/`AlwaysInvalid`, D-A1) does not use it.
+- **Encodings and fingerprints.** base64url and strict PEM are C's (`jose_b64`, `jose_pem`); the
+  client's chain check is C's `decode_chain`, then at most 22,528 bytes and exactly two
+  certificates (`cat_wire::pem::PemDecoder`, proved). Fingerprints are SHA-256 (C's `sha2::sha256`,
+  rattle-sha2 `sha256`).
 
 ## Pagination (CR-2)
 
@@ -186,16 +199,7 @@ tests/memrun.py checks each, with the transition count.
 
 ## Deviations and open items
 
-- **Rows 9 and 11 share one detail.** `cat_auth::Refusal` maps C's `WrongUrl` and `BadSignature`
-  to one `Unauthorized`, so the URL mismatch reads "signature does not verify" instead of PLAN
-  §R's "URL mismatch". Distinguishing them needs a variant in `cat_auth` (S2's crate).
-- **PEM.** The chain is written by an **interim** F-local encoder (`cat_wire::text::pem_certificate`,
-  RFC 7468 strict: 64-character lines, LF) and read by the client through an interim F-local
-  decoder (`cat_wire::pem::PemDecoder`, the `cat_client::PemChain` instance, proved equal to
-  specs/Pem.antt: exactly two `CERTIFICATE` blocks, padded canonical base64 broken by line feeds,
-  nothing after). C's strict PEM replaces both at F-M5.
 - **JSON payloads.** The F-local reader accepts only the canonical byte shapes above (no
-  whitespace, member order fixed, no escapes); C's bounded JSON (F-M5) replaces it. A challenge
-  response is checked only for its braces.
-- **Key authorization**: above (F-M5).
+  whitespace, member order fixed, no escapes); a challenge response is checked only for its
+  braces. Kept at F-M5 (see "Payloads").
 - **Status codes and reasons** are RFC 9110's; `413` is "Content Too Large".
