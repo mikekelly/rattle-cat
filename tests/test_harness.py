@@ -324,8 +324,11 @@ FAKE_DRIVER = textwrap.dedent('''\
 class Launcher(unittest.TestCase):
     def config(self, token_override="", exit_code=0):
         d = tempfile.mkdtemp()
-        cfg = {"repos": ["rattle-cat"], "external_checks": False, "timeout_s": 60,
-               "module_bazel": "rattle-tls/MODULE.bazel"}   # any root module with git_override pins
+        module = os.path.join(d, "MODULE.bazel")
+        with open(module, "w") as f:
+            f.write('git_override(\n    module_name = "rattle_mldsa",\n'
+                    '    commit = "f36032f396461e2c6e6f765230f46ea36685694d",\n)\n')
+        cfg = {"repos": ["rattle-cat"], "external_checks": False, "timeout_s": 60, "module_bazel": module}
         for role in ("ca", "enroll"):
             path = os.path.join(d, f"{role}.verdict")
             with open(path, "w") as f:
