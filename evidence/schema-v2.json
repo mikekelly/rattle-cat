@@ -927,7 +927,8 @@
          "unsupported_profile",
          "name_mismatch",
          "key_prohibited",
-         "bad_signature"
+         "bad_signature",
+         "der_mismatch"
         ]
        },
        "sign_effects_emitted": {

@@ -67,6 +67,8 @@ evidence can satisfy an acceptance case.
    *As built, additive:* transition causes include `policy_lost` (A's P3, `before_reservation`)
    and `sign_not_executed` (P5, `after_reservation`). A finalized order whose decision was lost
    has policy `none`, which the cases accept exactly when its transitions show `policy_lost`.
+   `acme.orders[].csr_error` adds `der_mismatch` (A's own binding failure: the CSR DER differs
+   from the authenticated finalize payload; PLAN.md §R), beside B's five `badCSR` kinds.
 4. **Hypothesis registry and claims (S4).** `claims[].id` is one of T5, T5-deny, T5-lost,
    I-1–I-9, I-R, I-D, I-L, H1–H12 and RETRY. `claims[].hypotheses` (`maxItems` 32) names
    entries of THEOREM.md's ledger: H-WRAP-VERIFY, H-WRAP-SIGN, H-WRAP-KEYGEN, H-TAKEONCE,

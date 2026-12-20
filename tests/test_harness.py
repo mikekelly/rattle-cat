@@ -345,6 +345,18 @@ class Schema(unittest.TestCase):
         self.assertIn("larger than", str(cm.exception))
         validate.validate_bytes(padded[:-2] + b"}", version=2)                        # exactly 1 MiB
 
+    def test_csr_error_kinds(self):
+        # A's own binding failure (CSR DER differs from the authenticated payload; PLAN.md §R).
+        for kind in ("malformed", "unsupported_profile", "name_mismatch", "key_prohibited", "bad_signature",
+                     "der_mismatch"):
+            with self.subTest(kind=kind):
+                ev = load("deny")
+                ev["acme"]["orders"][0]["csr_error"] = kind
+                validate.validate_bytes(json.dumps(ev).encode(), version=2)
+        ev = load("deny")
+        ev["acme"]["orders"][0]["csr_error"] = "log_full"
+        self.invalid(ev, "allowed values")
+
     def test_resource_reference_kinds(self):
         for ref in ({"kind": "order", "id": "z1"}, {"kind": "cert", "id": "o1"}, {"kind": "none", "id": "o1"},
                     {"kind": "order"}, {"kind": "reservation", "id": "r1"}):
@@ -1211,6 +1223,35 @@ class BuildManifest(unittest.TestCase):
         for raw in ("not json", json.dumps(dict(facts, format="v0")), "[]"):
             write(path, raw)
             self.assertIn("manifest_unreadable", self.problems())
+
+    def test_confinement_gates_the_manifest(self):
+        """CR-9 (Astra final #5): with "confinement" set, the generator runs tests/confinement.py
+        and writes no manifest (removing an earlier one) unless it passes; a check that cannot
+        run counts as a failure."""
+        cfg = dict(self.config(), confinement=True)
+        cfg_path = os.path.join(self.tmp, "command.json")
+        write(cfg_path, json.dumps(cfg))
+        target = os.path.join(self.out, "cat-build-manifest.json")
+        argv = ["manifest.py", "--config", cfg_path]
+        quiet = mock.patch("sys.stderr", new_callable=lambda: open(os.devnull, "w"))
+        stdout = mock.patch("sys.stdout", new_callable=lambda: open(os.devnull, "w"))
+        manifest.write(self.config())                                   # an earlier manifest
+        with quiet, stdout:
+            self.assertEqual(manifest.main(argv), 1)                      # no tests/confinement.py here
+        self.assertFalse(os.path.exists(target))
+        self.assertEqual(manifest.confinement_failures(cfg), ["confinement check could not run: FileNotFoundError"])
+        conf = os.path.join(self.ws, "tests", "confinement.py")
+        for body, code in (("def check(bazel):\n    return ['//app/ca:ca depends on //acme/standin:x']\n", 1),
+                           ("def check(bazel):\n    raise RuntimeError('query failed')\n", 1),
+                           ("def check(bazel):\n    return None\n", 1),
+                           ("def check(bazel):\n    assert bazel == ['bazel']\n    return []\n", 0)):
+            with self.subTest(body=body):
+                write(conf, body)
+                commit_all(self.ws)                                       # a clean checkout, as built
+                with quiet, stdout:
+                    self.assertEqual(manifest.main(argv), code)
+                self.assertEqual(os.path.exists(target), code == 0)
+        self.assertEqual(self.problems(), [])                              # and the launcher attests it
 
     def test_generator_command(self):
         cmd = [sys.executable, "-I", os.path.join(ROOT, "acceptance", "manifest.py"), "--config"]

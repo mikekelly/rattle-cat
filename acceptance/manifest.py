@@ -471,6 +471,22 @@ def write(config, path=None):
     return facts, attestable(config, facts)
 
 
+def confinement_failures(config, bazel=("bazel",)):
+    """tests/confinement.py's check, from the workspace's own tests; any error is a failure."""
+    path = os.path.join(paths(config)["workspace"], "tests", "confinement.py")
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("cat_confinement", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        failures = mod.check(list(bazel))
+    except Exception as e:                     # noqa: BLE001 — any failure to check is a failure
+        return [f"confinement check could not run: {type(e).__name__}"]
+    if not isinstance(failures, list) or not all(isinstance(f, str) for f in failures):
+        return ["confinement check returned no list of failures"]
+    return failures
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     ap.add_argument("--config", default=COMMAND_CONFIG)
@@ -485,6 +501,19 @@ def main(argv):
         if not os.path.isfile(verdict_path(config, role)):
             print(f"manifest: not built: {config[role]['verdict']}", file=sys.stderr)
             return 3
+    # CR-9 (Astra final #5): the production drivers' build graph is confined (tests/confinement.py,
+    # bazel query). A failure, or a confinement check that cannot run, writes no manifest and
+    # removes any earlier one, so the launcher refuses before launch (fail closed).
+    if config.get("confinement"):
+        failures = confinement_failures(config)
+        if failures:
+            target = args.out or paths(config)["manifest"]
+            if os.path.exists(target):
+                os.remove(target)
+            print("manifest: not written: the drivers' build graph is not confined", file=sys.stderr)
+            for f in failures:
+                print(f"  confinement: {f}", file=sys.stderr)
+            return 1
     _, (problems, by_role) = write(config, args.out)
     problems += [p for role in ROLES for p in by_role[role]]
     print(f"manifest: wrote {args.out or paths(config)['manifest']}")
