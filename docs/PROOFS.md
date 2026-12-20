@@ -57,7 +57,41 @@ plant is refused by both layers: plant 9 passes the twin's known answers.
 | 11 | P2 returns a `Sign` effect, emitted stays 0 (effect only) | `Op.deny` | `deny_no_effects` | `Rev3.denyall-no-sign`, `Rev3.emits`, `Serials.sign-step`, `Grow.sign-shape` | H8 at the effect level; the counter-only laws (H8-no-sign) do not see it |
 | 12 | R2 accepts the allowed or the reserved name (the actual `cat.test` under the normal configuration) | `Acme.new_order` | `refuse_reserved` | `Accept.H12-refused`, `Names.rq-new-order`, `Names.rq-new-authz` | H12 (and `H12-production`) |
 
-### A.3 Planted bugs in the implementation (`tests/mutations.py` m1–m9, run in a disposable worktree)
+### A.3 Planted bugs in the implementation (`tests/mutations.py` m1–m9, m2b, m4b, run in a disposable worktree)
+
+Crate `acme/model` (`cat_acme`): `transition` is proved equal to the twin's `step` (every timed
+input; the stand-in signer is proved equal to `step` on `SignerIn`), and every function under it
+carries the contract of the twin definition it mirrors, so a plant is refused by the contract of
+the function it touches.
+
+**Campaign of 20 December 2026, 18:00–18:08 UTC, against the revision-3 model** (twin
+`f748bec` Op.antt rev 3 and later twin commits; model `1e110be`; plants at `120b5ef`). Worktree
+`/home/ubuntu/code/rattle-cat-mut4` at `120b5ef`: baseline `bazel build //acme/model:cat_acme`
+green first (exit 0); then one plant at a time, `git checkout -- acme` between plants; the
+worktree's output base expunged and the worktree removed afterwards. Every plant was refused at
+"Checking the theorem of //acme/model:cat_acme" (exit 1: a goal the tactic cannot prove, never a
+parse or type error). Line numbers are those of the planted source.
+
+| # | Bug | Where | First refused declaration: goal | Intended property (distinguishing witness) |
+|---|---|---|---|---|
+| m1 | A finalize on a `processing` order treated as a retry and accepted (a second operation, a second Sign) | `acme.rt` `finalize` | `acme-finalize`: `returns` (line 708) | One operation per order, so one Sign (H2). Witness: `overlapping_finalize`, finalize while processing (twin 403 orderNotReady, `overlap_processing`) |
+| m2 | Arbitrary-state binding: `entry_matches` drops `r.op = o` (another op's ok record with the same TBS and signature) | `op.rt` `entry_matches` | `op-entry_matches`: `returns` (line 232) | The record names the operation (I4 production record). Witness only in an arbitrary state: no reachable state has two operations with one TBS (fresh serials, `Laws.antt` H2) |
+| m2b | A reachable cross-operation completion: P6/P9 admit any ok indexed record whose signature is the supplied one, bypassing the record's operation and the reservation's TBS | `op.rt` `commit_if` | `op-commit_if`: `returns` (line 487) | A commit only from this operation's own production record for its reservation (H5, H7). Witness: `two_op_records`, `signed 0 2b 1` (op 1's record for op 0: twin `stale-mismatch`, `other_op_record`; the plant commits op 0 with op 1's signature) |
+| m3 | P6 checks the record, sets `signatures = 1` and replies 200; the commit (store insert and `valid`) is omitted | `op.rt` `sign_completed` | `op-sign_completed`: `returns` (line 538) | Reply only after commit (H5). Witness: `success`, `signed 0 2a 0` (twin: store 1, order valid) |
+| m4 | Accounting only: P2 sets `emitted = 1`; no effect is returned | `op.rt` `policy_result` | `op-policy_result`: `returns` (line 387) | The `sign_effects_emitted` counter under denial is 0 (H8 counters). Witness: `deny`, counters 0/0/0/0/0/0 |
+| m4b | Deny emits a genuine `Effect::Sign(auth)` (the authorization P1 would make: next serial, window), `emitted` stays 0 | `op.rt` `policy_result` | `op-policy_result`: `returns` (line 391) | No Sign effect under DenyAll, at the effect level (H8, `denyall-no-sign`). Witness: `deny`, `policy 0 deny` (twin: no effects, `deny_no_effects`; the plant returns a Sign for serial 2 with counters 0/0/0/0/0/0) |
+| m5 | The intermediate's next serial starts at 1, the bootstrap leaf's | `fixture.rt` `bootstrap` | `fixture-bootstrap`: `returns` (line 70) | Unique serials (H2). Witness: `success`, P1's `sign-0-2` |
+| m6 | P10 drops its `NotInvoked` guard (`NotSigned` accepted after `SignExecuted`) | `op.rt` `reconcile` | `op-reconcile`: `returns` (line 553) | No `NotSigned` after execution (H4). Witness: `uncertain`, `not-signed 0` (twin `stale-mismatch`) |
+| m7 | R10 compares only the lengths of the CSR's DER and the payload | `acme.rt` `finalize_csr` | `acme-finalize_csr`: `returns-then-not-names_eq` (line 615) | The CSR is the payload's (H7). Witness: two equal-length different DERs (`refusals`, `ok 08 …` for payload 07) |
+| m8 | R10 discloses non-ready status before checking ownership | `acme.rt` `finalize` | `acme-finalize`: `returns-then-not-order_is_ready` (line 684) | Ownership before status (H9). Witness: `finalize_matrix`, a non-owner on a non-ready order (twin 403 unauthorized) |
+| m9 | Expiry applied after the row instead of before | `acme.rt` `transition` | `acme-transition`: `returns` (line 860) | Every timed input sees the expired state (row X). Witness: `RespondChallenge` at a pending authorization's expiry instant (twin: 200 with no effect) |
+
+Finding: none. Every implementation plant, including the reachable cross-operation completion
+(m2b) and the real denial Sign (m4b), is refused by the refinement proof at the function that
+contains it. m2 and m4 remain in the campaign as the arbitrary-state binding and accounting-only
+plants; m2b and m4b are the mandatory witnesses that A-R3 B2 asked for.
+
+#### History: the first campaign (17:25–17:27 UTC, at `cc60c75`, before revision 3)
 
 Crate `acme/model` (`cat_acme`): `transition` is proved equal to the twin's `step`, and every
 function under it carries the contract of the twin definition it mirrors, so a plant is refused by
