@@ -85,3 +85,27 @@ caught by the effect-level theorem; the actual reserved name under the normal co
 1's same-order witness), and PROOFS.md's corrected attributions. Worker R re-proved the model
 against Op.antt rev 3 and added the driver coverage (`09a6403`, `67f2f8f`). CR-2 (rattle-http
 `670c0cb`) approved A-CR2 (deviation D-A6) and A-CR3.
+
+## A-R3: Astra 6.3 (high), second focused re-review of revision 3
+
+**What was reviewed.** `rattle-cat@7ee3dee` against A-R2 and `rattle-http@670c0cb`. **The run:**
+`/home/ubuntu/code/rattle/logs/astra-cat-plan-r3/`, read-only, 17:51–17:55 UTC.
+
+**Verdict: "A0 not released"**, with blockers "considerably narrower than in revision 2". Credited:
+A-R2's B1 (counters), B3 (signing effects and issuance facts), S1 (law gaps), S2 (refinement
+domain) and S4 (driver paths) resolved; "no reachable duplicate issuance, successful finalize
+before commit, or denial-generated signing effect in the unmodified twin"; the twin, laws and Rattle
+implementation to be retained.
+
+| A-R3 | Finding | Disposition (revision 4) |
+|---|---|---|
+| B1 | §A.4 disagreed with twin rev 3 (R10 `CsrLogFull`, P1b domain, signer rows, the denied dispatch path, R11, P10's error) | **Fixed** (`61af617`). |
+| B2 | Implementation plants m4 (counter only) and m2 (unreachable witness) | m4b (a real `Sign` effect from a deny) and m2b (a reachable cross-operation record) and a re-run campaign: worker R; result in PROOFS.md §A.3. |
+| B3 | Injection matrix incomplete; no `get-orders` or live wrong-attempt trace; loss of other POSTs | Matrix: worker T (SPEC-REVIEW); traces: worker R. |
+| B4 | Deadline rendering for valid authorizations; placeholder examples; cursor range vs ownership; leaf preparation completeness overstated | **Fixed in PLAN.md** (§R, §A.10, `61af617`); the representable-boundary fixture and the abstract-only label: worker T. |
+| S1 | Creation-index equalities, per-order/global emitted-event count | Worker T, if time. |
+| S2 | Run identity of authorizations; production isolation | Recorded as part of F's signer simulation (PLAN.md §A.10, item 1 and 6), Open. |
+| S3 | Implementation campaign on the final model | Worker R (with B2). |
+| S4 | The lost finalize event under-checked | **Fixed** (`779e937`). |
+| S5 | Projection: P9 `uncertain→committed`, challenge `pending→invalid`, ordered sequences | **Fixed in PLAN.md**; the launcher's ordered check: B4 worker. |
+| M1–M3 | Records out of date; README claims and reproduction; stale references | **Fixed** in PLAN.md and README (`dceede8`); model references: worker R; SPEC-REVIEW wording: worker T. |
