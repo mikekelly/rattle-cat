@@ -31,9 +31,10 @@
 //!   `once` ensures (rattle-tls 698a395, CR-6): at most one `HandshakeComplete` so far, and the
 //!   facts it kept satisfy D2's `CFacts` (`Pm`) against the engine's current configuration, log
 //!   and transcript, the conclusion of D2's `client-history` / `client-at-most-once` for this
-//!   concrete run. The client's E gets bytes only with those facts (`conn`). Not provable here:
-//!   that the run starts with `complete` false (`Client::new` has no contract), so
-//!   `client-no-early-appdata`'s premise is not discharged for the concrete run.
+//!   concrete run; from `Client::new`'s `start` (complete false, rattle-tls 89d0a3f) the first
+//!   case also has `complete ≡ false`, so `step` ensures `order`: AppData only once this engine's
+//!   completion facts are kept (`client-no-early-appdata` for the concrete run). The client's E
+//!   gets bytes only with those facts (`conn`).
 //! - **Handshake gate.** `feed` and the two send functions take a `&HandshakeFacts`, which only
 //!   D2's engines make (its fields are private and it has no public constructor), as they emit
 //!   `HandshakeComplete`: no byte reaches E, and no E byte reaches `AppSend`, without one in
@@ -403,6 +404,9 @@ impl ClientTls {
     #[partial]
     pub fn step(&mut self, ev: TlsEvent, now: u64) -> (usize, Vec<TlsAction>, bool)
         ensures kept { (f : tsp.Facts) → self.old.3 ≡ Some f → self.new.3 ≡ Some f }
+        // No application data before the completion, on this concrete run from `Client::new`:
+        // a step returns AppData only if this engine's completion facts were already kept.
+        ensures order { (tlss.apps result.1 ≡ 0) ⊎ ((f : tsp.Facts) × (self.old.3 ≡ Some f)) }
     {
         let TStep { consumed, actions } = self.tls.step(ev, now);
         let mut rest = actions;

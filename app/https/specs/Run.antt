@@ -1,16 +1,16 @@
 -- The concrete fold of D2's client steps (lead's follow-up to CR-6): `ClientTls` is the only owner
 -- of the adapter's `tls_engine::Client`, so every `Client::step` the adapter makes is one of its
 -- steps, starting from `Client::new`. Its invariant `ClientRun` is what D2's run theorems
--- (`client-history`, `client-at-most-once`; rattle-tls 698a395 tls/engine/proofs/Lib.antt) say
+-- (`client-history`, `client-at-most-once`, `client-no-early-appdata`; rattle-tls 89d0a3f) say
 -- of such a run, folded over the adapter's actual calls: at most one HandshakeComplete so far,
 -- and the kept completion's facts satisfy `CFacts` (`Pm`) against the engine's current
 -- configuration, log and transcript.
 --
--- D2's grow lemmas live in its `proofs/`, which another crate cannot import (Rattle's
--- REFERENCE: only `lemmas/` is importable), so the ones this fold needs are re-proved below
--- from D2's exported definitions, following D2's own proofs (rattle-tls 698a395,
--- tls/engine/proofs/Lib.antt: shok-grow, eeok-grow, valok-th, valok-log, clienths-grow,
--- peerfacts-grow, cfacts-grow, pm-grow, extends-refl).
+-- D2's run lemmas are imported from its exported `Rattle.tls_engine.specs.Lemmas.Run`
+-- (rattle-tls 89d0a3f): `pm-grow` here. `Client::new`'s `start` ensures (complete false) makes
+-- the fold start from a client that has not completed, so `ClientRun`'s first case carries
+-- `complete ≡ false`: a completed engine has kept its facts (the concrete premise of
+-- `client-no-early-appdata`).
 
 from RattleGenerated.Prelude use Bool, List, None, Option, Some, true, ℕ, [], ◌++◌, ◌≡◌, ◌⊎◌, ◌∷◌, ◌≤◌
 from std.List use append-nil, append_assoc
@@ -22,66 +22,16 @@ from Rattle.tls_hscrypto.types use HandshakeSecrets
 from Rattle.tls_engine.types use C, Machine, S
 from Rattle.tls_engine.specs use CFacts, ClientHsOk, DoneOk, EeOk, Extends, PeerFacts, Pm, ShOk, ValOk
 from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Facts, Fail, HandshakeComplete, NeedInput, NetWrite
-from Rattle.tls_engine.specs use AllDone, Once, hcs
+from Rattle.tls_engine.specs use AllDone, Once, hcs, apps
+from Rattle.tls_engine.specs.Lemmas.Run use pm-grow
 from RattleGenerated.Prelude use cond, not, false, ◌&&◌, ◌+◌, inl, inr
 
 -- `ClientTls`'s invariant, over the engine's `complete` flag and role state m: n completions
 -- so far, and the kept facts.
 abbrev pub ClientRun : Bool → Machine → ℕ → Option Facts → Type 0
 ClientRun complete m n fo =
-    ((n ≡ 0) × (fo ≡ None))
+    ((n ≡ 0) × (fo ≡ None) × (complete ≡ false))
     ⊎ ((n ≡ 1) × (complete ≡ true) × (f : Facts) × (fo ≡ Some f) × Pm m f)
-
-pub shok-grow : (th x : List ℕ) (v su g : ℕ) → ShOk th v su g → ShOk (th ++ x) v su g
-shok-grow th x _ _ _ h = (h.0, h.1, h.2 ++ x, grind (append_assoc, h.3), h.4, h.5, h.6, h.7, h.8, h.9)
-
-pub eeok-grow : (th x : List ℕ) → EeOk th → EeOk (th ++ x)
-eeok-grow th x h = (h.0, h.1, h.2 ++ x, grind (append_assoc, h.3), h.4, h.5, h.6)
-
-pub valok-th : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (t : ℕ) (th x : List ℕ) (entries : List Entry) (peer : Option Peer)
-    → ValOk a e t th entries peer → ValOk a e t (th ++ x) entries peer
-valok-th _ _ _ _ _ _ None h = absurd h
-valok-th _ _ _ th x _ (Some p) h =
-    (h.0, h.1, h.2 ++ x, grind (append_assoc, h.3), h.4, h.5, h.6, h.7, h.8, h.9, h.10, h.11, h.12, h.13)
-
-pub valok-log : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (t : ℕ) (th : List ℕ) (entries x : List Entry) (peer : Option Peer)
-    → ValOk a e t th entries peer → ValOk a e t th (entries ++ x) peer
-valok-log _ _ _ _ _ _ None h = absurd h
-valok-log _ _ _ _ entries x (Some p) h =
-    (h.0, h.1, h.2, h.3, h.4, h.5, h.6, h.7, h.8, h.9, h.10, h.11 ++ x, grind (append_assoc, h.12), h.13)
-
-pub clienths-grow : (th x private : List ℕ) (hs : Option HandshakeSecrets) → ClientHsOk th private hs → ClientHsOk (th ++ x) private hs
-clienths-grow _ _ _ None h = absurd h
-clienths-grow th x private (Some g) h =
-    (h.0, h.1 ++ x, grind (append_assoc, h.2), h.3, h.4, h.5, h.6, h.7, h.8, h.9, h.10, h.11, h.12, h.13, h.14)
-
-pub peerfacts-grow : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (lg lg' : Log) (th ys : List ℕ) (xs : List Entry) (i : ℕ)
-    (peer : Option Peer) → lg'.id ≡ lg.id → lg'.entries ≡ lg.entries ++ xs
-    → PeerFacts a e lg th i peer → PeerFacts a e lg' (th ++ ys) i peer
-peerfacts-grow a e lg lg' th ys xs i peer idq enq h =
-    (h.0,
-     rw enq (valok-log a e h.0 (th ++ ys) lg.entries xs peer (valok-th a e h.0 th ys lg.entries peer h.1)),
-     h.2, h.3, h.4, h.5, clienths-grow th ys h.5 (Some h.4) h.6,
-     h.7 ++ ys, h.8, grind (append_assoc, h.9),
-     h.10, h.11 ++ xs, grind (append_assoc, enq, h.12),
-     subst (λ k. DoneOk (log k h.10) h.8 h.2 i h.4.server_finished h.4.client_finished) (sym idq) h.13)
-
-pub cfacts-grow : (a : List ℕ × List ℕ × List ℕ) (e : List ℕ) (lg lg' : Log) (th ys : List ℕ) (xs : List Entry) (f : Facts)
-    → lg'.id ≡ lg.id → lg'.entries ≡ lg.entries ++ xs → CFacts a e lg th f → CFacts a e lg' (th ++ ys) f
-cfacts-grow a e lg lg' th ys xs f idq enq h =
-    (h.0, shok-grow th ys f.version f.suite f.group h.1, eeok-grow th ys h.2,
-     peerfacts-grow a e lg lg' th ys xs f.cv_index f.peer idq enq h.3)
-
-pub pm-grow : (m m' : Machine) (f : Facts) → Extends m m' → Pm m f → Pm m' f
-pm-grow (C c) (C c') f e h =
-    rw (e.0, e.5) (cfacts-grow c.cfg.anchor c.cfg.expected c.log c'.log c.th e.4 e.2 f e.1 e.3 h)
-pm-grow (C c) (S s) f e h = absurd e
-pm-grow (S s) (C c) f e h = absurd e
-pm-grow (S s) (S s') f e h = tt
-
-pub extends-refl : (m : Machine) → Extends m m
-extends-refl (C c) = (refl, refl, [], grind (append-nil), [], grind (append-nil))
-extends-refl (S s) = refl
 
 -- The facts of the first HandshakeComplete in a list of actions.
 abbrev pub first_hc : List Action → Option Facts
@@ -182,6 +132,10 @@ once-sets false true k e h = (refl, refl)
 once-sets false false k e h = absurd (omega (e, h))
 once-sets true c' k e h = absurd (omega (e, h))
 
+once-stays : (c' : Bool) (k : ℕ) → k ≡ 0 + cond (not false && c') 1 0 → k ≡ 0 → c' ≡ false
+once-stays false k e z = refl
+once-stays true k e z = absurd (omega (e, z))
+
 once-done : (c' : Bool) (k : ℕ) → k ≡ 0 + cond (not true && c') 1 0 → k ≡ 0
 once-done c' k e = grind (e)
 
@@ -195,7 +149,8 @@ run-step c c' m m' n fo acts (inl h0) ext hist once =
     elim (opt-split (first_hc acts)) [
       inl e ↦
         let z : hcs acts ≡ 0 = first-none acts e in
-        inl (grind (h0.0, e), grind (h0.1, e))
+        let o1 : hcs acts ≡ 0 + cond (not false && c') 1 0 = subst (λ b. hcs acts ≡ 0 + cond (not b && c') 1 0) h0.2 once.1 in
+        inl (grind (h0.0, e), grind (h0.1, e), once-stays c' (hcs acts) o1 z)
     | inr fe ↦
         let fs = first-some (Pm m') acts fe.0 fe.1 hist in
         let st = once-sets c c' (hcs acts) once.1 fs.0 in

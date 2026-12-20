@@ -14,7 +14,9 @@ from Rattle.rfc9112theorems.specs.Lemmas.Agree use server-step-agree, cons_of, s
 from Rattle.rfc9112theorems.specs.Lemmas.AgreeClient use client-step-agree, ccons_of, client_after
 from Rattle.rfc9112theorems.specs.Lemmas.Mixed use client-ack-after
 from Rattle.cat_https.crate.needs use impl-ClientTls-step-acts-preserved-goal, impl-ClientTls-step-invariant_of-self-goal, impl-ClientTls-send-invariant_of-self-goal
-from Rattle.cat_https.specs.Run use ClientRun, first_hc, next_hc, first_hc-snoc, head-split, next_hc-keep, first-none, first-some, pm-grow, opt-split, run-step, count_hc, keep_hc
+from Rattle.cat_https.specs.Run use ClientRun, first_hc, next_hc, first_hc-snoc, head-split, next_hc-keep, first-none, first-some, opt-split, run-step, count_hc, keep_hc
+from Rattle.tls_engine.specs.Lemmas.Run use pm-grow, apps-app
+from Rattle.tls_engine.specs use apps
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
 
@@ -111,7 +113,18 @@ impl-ClientTls-step-acts-preserved known =
     | inr (inr (inr (inr (inr (inl w))))) ↦ grind (snoc, inv.2, w.got-is, next_hc-keep known.acts.got a (λ f e. absurd (cc (sym w.in-Close.is ∙ e))))
     | inr (inr (inr (inr (inr (inr w))))) ↦ grind (snoc, inv.2, w.got-is, next_hc-keep known.acts.got a (λ f e. absurd (cc (sym w.in-Fail.is ∙ e))))
     ] in
-  (p ++ [ a ], e1, e2)
+  let ap1 = apps-app p [ a ] in
+  let e3 : apps known.match-a.out ≡ apps (p ++ [ a ]) =
+    elim known.match-a.branch [
+      inl w ↦ grind (ap1, inv.3, w.out-is, w.in-HandshakeComplete.is)
+    | inr (inl w) ↦ grind (ap1, inv.3, w.out-is, w.push.ensures.value, apps-app known.acts.out [ a ], w.in-NeedInput.is)
+    | inr (inr (inl w)) ↦ grind (ap1, inv.3, w.out-is, w.push-in-NetWrite.ensures.value, apps-app known.acts.out [ a ], w.in-NetWrite.is)
+    | inr (inr (inr (inl w))) ↦ grind (ap1, inv.3, w.out-is, w.push-in-AppData.ensures.value, apps-app known.acts.out [ a ], w.in-AppData.is)
+    | inr (inr (inr (inr (inl w)))) ↦ grind (ap1, inv.3, w.out-is, w.push-in-AppEof.ensures.value, apps-app known.acts.out [ a ], w.in-AppEof.is)
+    | inr (inr (inr (inr (inr (inl w))))) ↦ grind (ap1, inv.3, w.out-is, w.push-in-Close.ensures.value, apps-app known.acts.out [ a ], w.in-Close.is)
+    | inr (inr (inr (inr (inr (inr w))))) ↦ grind (ap1, inv.3, w.out-is, w.push-in-Fail.ensures.value, apps-app known.acts.out [ a ], w.in-Fail.is)
+    ] in
+  (p ++ [ a ], e1, e2, e3)
 
 pub impl-ClientTls-step-invariant_of-self {𝓁} : impl-ClientTls-step-invariant_of-self-goal {𝓁}
 impl-ClientTls-step-invariant_of-self known =
