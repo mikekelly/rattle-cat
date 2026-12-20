@@ -17,6 +17,8 @@
 use core::marker::Model;
 
 mod trail;
+mod obs;
+pub use obs::{IssuerObservation, OrderObservation};
 pub use trail::{cause_name, id_prefix, phase_name, resource_name, Transition, TRAIL_MAX};
 use trail::{append_bounded, kind_of, phases, transitions_of as trail_of};
 use cat_acme::acme::{transition, AcmeRequest, Input, Operation, Principal as APrincipal, Validity};
@@ -371,6 +373,28 @@ impl Ca {
         match &self.core {
             Some(c) => c.trail.as_slice(),
             None => &[],
+        }
+    }
+
+    /// The order observations (schema v2 `acme.orders`): every order of A's state, in order,
+    /// read from it by `obs::orders_of` (`specs.orders_obs`).
+    pub fn acme_orders(&self) -> Vec<OrderObservation>
+        ensures { elim self.now.core [ None ↦ result ≡ [] | Some c ↦ result ≡ specs.orders_obs c.pair.acme ] }
+    {
+        match &self.core {
+            Some(c) => obs::orders_of(&c.pair.acme),
+            None => Vec::new(),
+        }
+    }
+
+    /// The issuer observations (schema v2 `acme.issuers`): the root, then the intermediate
+    /// (`specs.issuers_obs`).
+    pub fn acme_issuers(&self) -> Vec<IssuerObservation>
+        ensures { elim self.now.core [ None ↦ result ≡ [] | Some c ↦ result ≡ specs.issuers_obs c.pair.acme ] }
+    {
+        match &self.core {
+            Some(c) => obs::issuers_of(&c.pair.acme),
+            None => Vec::new(),
         }
     }
 

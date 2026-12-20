@@ -31,11 +31,13 @@ from Rattle.cat_dispatch.crate.needs use
     impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-account-loop-i-preserved-goal,
     impl-KeyLookup-for-Keys-known_key-returns-then-bytes_eq-goal, impl-KeyLookup-for-Keys-known_key-loop-i-preserved-goal
 
-from Rattle.cat_dispatch.crate.needs use trail-diff-loop-i-preserved-goal
+from Rattle.cat_dispatch.crate.needs use trail-diff-loop-i-preserved-goal, obs-op_at-returns-goal, obs-orders_of-loop-i-preserved-goal
+from native.List use get_elem?-eq-none
 from Rattle.cat_dispatch.specs.Trail use dl, emit, dl-step-in, dl-step-out
-from RattleGenerated.Prelude use drop, ◌++◌, ◌+◌, ◌<◌, length
+from Rattle.cat_dispatch.specs.Obs use count_issued-le, count_boot-le, count_invoked-le, obs_from-step
+from RattleGenerated.Prelude use drop, ◌++◌, ◌+◌, ◌<◌, ◌≤◌, length
 
-pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc, nonce_count-append)
+pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc, nonce_count-append, count_issued-le, count_boot-le, count_invoked-le)
 
 pub impl-KeyLookup-for-Keys-account-returns-then-bytes_eq {𝓁} : impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal {𝓁}
 impl-KeyLookup-for-Keys-account-returns-then-bytes_eq known =
@@ -208,3 +210,22 @@ trail-diff-loop-i-preserved known =
       inl way ↦ grind (way.push.ensures.value, way.out-is, way.if-f-t.is, way.cause.ensures.value)
     | inr way ↦ grind (way.out-is, way.if-f-t.is, append-nil known.loop-i.out) ] in
   (omega (known.i.is, lt), grind (inv.1, step, pushed, known.i.is, append_assoc))
+
+-- Operation p of s: the element at p.ix of A's ops, or none past their end.
+pub obs-op_at-returns {𝓁} : obs-op_at-returns-goal {𝓁}
+obs-op_at-returns known =
+  elim known.if-ix-len.branch [
+    inl way ↦ rw (way.value-is) (grind (way.element-ops.is, known.ops-ops.ensures.value, known.fields_of-p.is))
+  | inr way ↦
+      let le : length known.args.s.now.ops ≤ known.fields_of-p.ix =
+        grind (way.if-ix-len.is, known.len.ensures.value, known.ops-ops.ensures.value) in
+      rw (way.value-is) (rw (known.fields_of-p.is) (get_elem?-eq-none known.args.s.now.ops le)) ]
+
+-- The orders' observations: one order further, its observation moved from what is left to what
+-- is done.
+pub obs-orders_of-loop-i-preserved {𝓁} : obs-orders_of-loop-i-preserved-goal {𝓁}
+obs-orders_of-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let st = obs_from-step known.args.s.now known.orders-xs.result.now known.loop-i.i known.element-xs.value known.element-xs.is in
+  (omega (known.i.is, known.loop-i-test.is, known.len.ensures.value),
+   grind (inv.1, st, known.push.ensures.value, known.observe.ensures.value, known.i.is, append_assoc))

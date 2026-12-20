@@ -1,0 +1,294 @@
+//! The order and issuer observations (schema v2 `acme.orders`, `acme.issuers`; I5's emitter
+//! contract): read from A's state by functions proved equal to `specs.orders_obs` and
+//! `specs.issuers_obs` (specs/Obs.antt).
+
+use core::marker::Model;
+use cat_acme::view::Counters;
+use cat_acme::{Decision, HistEntry, Issued, IssuerId, Op, OpId, Order, Origin, State};
+
+ghost { from native.List use get_elem? };
+use cat_acme::op::copy;
+
+/// One order: its index (`o…`), its identifiers, its status (Trail.antt's phases 1–5), the policy
+/// decision (0 none, 1 approve, 2 deny), the five counters and `acks` of its operation (zero
+/// without one), its account (`a…`), its first authorization (`z…`) and that one's challenge
+/// (`h…`), its reservation (`r…`, the operation's index, once reserved) and its certificate
+/// (`k…`, once committed; the DER is `Ca::der`).
+#[derive(Drop)]
+pub struct OrderObservation {
+    pub id: usize,
+    pub names: Vec<Vec<u8>>,
+    pub status: u8,
+    pub policy: u8,
+    pub counters: Counters,
+    pub account: usize,
+    pub authz: Option<usize>,
+    pub challenge: Option<usize>,
+    pub reservation: Option<usize>,
+    pub cert: Option<usize>,
+}
+
+impl Model for OrderObservation {
+    ghost Value = { specs.OrderObs };
+    ghost OrderObservation = {
+        λ id names status policy counters account authz challenge reservation cert.
+          specs.order_obs id names status policy counters account authz challenge reservation cert
+    };
+}
+
+/// One issuer: whether it is the root, and its serials allocated, bootstrap signing actions and
+/// ACME signing actions.
+#[derive(Drop, Clone, Copy)]
+pub struct IssuerObservation {
+    pub root: bool,
+    pub serials_allocated: usize,
+    pub bootstrap_sign_actions: usize,
+    pub acme_sign_actions: usize,
+}
+
+impl Model for IssuerObservation {
+    ghost Value = { specs.IssuerObs };
+    ghost IssuerObservation = {
+        λ root serials_allocated bootstrap_sign_actions acme_sign_actions.
+          specs.issuer_obs root serials_allocated bootstrap_sign_actions acme_sign_actions
+    };
+}
+
+#[total]
+fn names_of(xs: &[Vec<u8>]) -> Vec<Vec<u8>>
+    ensures { result ≡ xs.now }
+{
+    let mut out = Vec::new();
+    for n in xs {
+        out.push(copy(n.as_slice()));
+    }
+    out
+}
+
+/// Operation p of s.
+#[total]
+fn op_at(s: &State, p: OpId) -> Option<&Op>
+    ensures { elim result [ None ↦ get_elem? s.now.ops p.ix ≡ None | Some x ↦ get_elem? s.now.ops p.ix ≡ Some x.now ] }
+{
+    let ops = cat_acme::view::ops(s);
+    if p.ix < ops.len() { Some(&ops[p.ix]) } else { None }
+}
+
+#[total]
+fn policy_of(d: Option<Decision>) -> u8
+    ensures { result ≡ specs.policy_of d }
+{
+    match d {
+        None => 0,
+        Some(Decision::Approve(_)) => 1,
+        Some(Decision::Deny) => 2,
+    }
+}
+
+#[total]
+fn obs_policy(s: &State, o: &Order) -> u8
+    ensures { result ≡ specs.obs_policy s.now o.now }
+{
+    match o.op {
+        None => 0,
+        Some(p) => match op_at(s, p) {
+            None => 0,
+            Some(x) => policy_of(x.decision),
+        },
+    }
+}
+
+#[total]
+fn obs_counters(s: &State, o: &Order) -> Counters
+    ensures { result ≡ specs.obs_counters s.now o.now }
+{
+    match o.op {
+        None => Counters { emitted: 0, actions: 0, successes: 0, signatures: 0, commits: 0, acks: 0 },
+        Some(p) => cat_acme::view::counters(s, p),
+    }
+}
+
+#[total]
+fn obs_authz(o: &Order) -> Option<usize>
+    ensures { result ≡ specs.obs_authz o.now }
+{
+    if 0 < o.authzs.len() { Some(o.authzs[0].ix) } else { None }
+}
+
+#[total]
+fn obs_challenge(s: &State, o: &Order) -> Option<usize>
+    ensures { result ≡ specs.obs_challenge s.now o.now }
+{
+    if 0 < o.authzs.len() {
+        match cat_acme::view::authz(s, o.authzs[0]) {
+            None => None,
+            Some(a) => Some(a.challenge.ix),
+        }
+    } else {
+        None
+    }
+}
+
+/// Whether an operation has its reservation.
+#[total]
+fn reserved(x: &Op) -> bool
+    ensures { result ≡ elim x.now.reservation [ None ↦ false | Some r ↦ true ] }
+{
+    match &x.reservation {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+#[total]
+fn obs_reservation(s: &State, o: &Order) -> Option<usize>
+    ensures { result ≡ specs.obs_reservation s.now o.now }
+{
+    match o.op {
+        None => None,
+        Some(p) => match op_at(s, p) {
+            None => None,
+            Some(x) => if reserved(x) { Some(p.ix) } else { None },
+        },
+    }
+}
+
+#[total]
+fn obs_cert(o: &Order) -> Option<usize>
+    ensures { result ≡ specs.obs_cert o.now }
+{
+    match o.cert {
+        None => None,
+        Some(k) => Some(k.ix),
+    }
+}
+
+#[total]
+fn ophase_of(o: &Order) -> u8
+    ensures { result ≡ specs.ophase o.now.status }
+{
+    match o.status {
+        cat_acme::OrderStatus::Pending => 1,
+        cat_acme::OrderStatus::Ready => 2,
+        cat_acme::OrderStatus::Processing => 3,
+        cat_acme::OrderStatus::Valid => 4,
+        cat_acme::OrderStatus::Invalid => 5,
+    }
+}
+
+#[total]
+fn observe(s: &State, i: usize, o: &Order) -> OrderObservation
+    ensures { result ≡ specs.obs s.now i o.now }
+{
+    OrderObservation {
+        id: i,
+        names: names_of(o.names.as_slice()),
+        status: ophase_of(o),
+        policy: obs_policy(s, o),
+        counters: obs_counters(s, o),
+        account: o.account.ix,
+        authz: obs_authz(o),
+        challenge: obs_challenge(s, o),
+        reservation: obs_reservation(s, o),
+        cert: obs_cert(o),
+    }
+}
+
+/// `specs.orders_obs s`: every order of s, in order.
+#[total]
+pub fn orders_of(s: &State) -> Vec<OrderObservation>
+    ensures { result ≡ specs.orders_obs s.now }
+{
+    let xs = cat_acme::view::orders(s);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < xs.len() {
+        out.push(observe(s, i, &xs[i]));
+        i += 1;
+    }
+    out
+}
+
+#[total]
+fn same_issuer(a: IssuerId, b: IssuerId) -> bool
+    ensures { result ≡ specs.st.issuer_eqb a b }
+{
+    match (a, b) {
+        (IssuerId::Root, IssuerId::Root) => true,
+        (IssuerId::Root, IssuerId::Intermediate) => false,
+        (IssuerId::Intermediate, IssuerId::Root) => false,
+        (IssuerId::Intermediate, IssuerId::Intermediate) => true,
+    }
+}
+
+#[total]
+fn is_boot(o: Origin) -> bool
+    ensures { result ≡ specs.is_boot o }
+{
+    match o {
+        Origin::Bootstrap => true,
+        Origin::Acme(_) => false,
+    }
+}
+
+#[total]
+fn count_issued(x: IssuerId, xs: &[Issued]) -> usize
+    ensures { result ≡ specs.count_issued x xs.now }
+{
+    let mut n: usize = 0;
+    for e in xs {
+        if same_issuer(x, e.issuer) {
+            n += 1;
+        }
+    }
+    n
+}
+
+#[total]
+fn count_boot(x: IssuerId, xs: &[Issued]) -> usize
+    ensures { result ≡ specs.count_boot x xs.now }
+{
+    let mut n: usize = 0;
+    for e in xs {
+        if same_issuer(x, e.issuer) && is_boot(e.origin) {
+            n += 1;
+        }
+    }
+    n
+}
+
+#[total]
+fn count_invoked(hs: &[HistEntry]) -> usize
+    ensures { result ≡ specs.count_invoked hs.now }
+{
+    let mut n: usize = 0;
+    for &h in hs {
+        match h {
+            HistEntry::Invoked(_) => n += 1,
+            HistEntry::NotInvoked(_) => {}
+        }
+    }
+    n
+}
+
+/// `specs.issuers_obs s`: the root, then the intermediate.
+#[total]
+pub fn issuers_of(s: &State) -> Vec<IssuerObservation>
+    ensures { result ≡ specs.issuers_obs s.now }
+{
+    let issued = cat_acme::view::issued(s);
+    let mut out = Vec::new();
+    out.push(IssuerObservation {
+        root: true,
+        serials_allocated: count_issued(IssuerId::Root, issued),
+        bootstrap_sign_actions: count_boot(IssuerId::Root, issued),
+        acme_sign_actions: 0,
+    });
+    out.push(IssuerObservation {
+        root: false,
+        serials_allocated: count_issued(IssuerId::Intermediate, issued),
+        bootstrap_sign_actions: count_boot(IssuerId::Intermediate, issued),
+        acme_sign_actions: count_invoked(cat_acme::view::history(s)),
+    });
+    out
+}

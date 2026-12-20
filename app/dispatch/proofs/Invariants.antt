@@ -4,9 +4,11 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.cat_dispatch.crate.given use
     impl-KeyLookup-for-Keys-account-given, impl-KeyLookup-for-Keys-known_key-given,
     trail-acct_ph-given, trail-ord_ph-given, trail-authz_ph-given, trail-chal_ph-given, trail-res_ph-given,
-    trail-diff-given, trail-append_bounded-given
+    trail-diff-given, trail-append_bounded-given,
+    obs-names_of-given, obs-orders_of-given, obs-count_issued-given, obs-count_boot-given, obs-count_invoked-given
+from Rattle.cat_dispatch.specs.Obs use obs_from, count_issued, count_boot, count_invoked
 from Rattle.cat_dispatch.specs.Trail use acct_ph, ord_ph, authz_ph, chal_ph, res_ph, dl, TRAIL_MAX
-from RattleGenerated.Prelude use take, ◌++◌
+from RattleGenerated.Prelude use take, ◌++◌, ◌+◌
 from Rattle.cat_dispatch.specs.Dispatch use find_kid, known_in
 from RattleGenerated.Prelude use drop, length, ℕ, ◌-◌, ◌≡◌, ◌≤◌
 
@@ -51,4 +53,32 @@ abbrev pub trail-append_bounded {𝓁} : trail-append_bounded-given {𝓁, _}
 trail-append_bounded = record {
   loop-x = λ now. now.trail.old ++ take (TRAIL_MAX - length now.trail.old) now.x-iterator
     ≡ now.args.trail.old ++ take (TRAIL_MAX - length now.args.trail.old) now.xs;
+}
+
+abbrev pub obs-names_of {𝓁} : obs-names_of-given {𝓁, _}
+obs-names_of = record { loop-n = λ now. now.out ++ now.n-iterator ≡ now.xs.now; }
+
+abbrev pub obs-orders_of {𝓁} : obs-orders_of-given {𝓁, _}
+obs-orders_of = record {
+  loop-i = λ now. (now.i ≤ length now.xs.now)
+    × (now.out ++ obs_from now.s.now (drop now.i now.xs.now) now.i ≡ obs_from now.s.now now.xs.now 0);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub obs-count_issued {𝓁} : obs-count_issued-given {𝓁, _}
+obs-count_issued = record {
+  loop-e = λ now. (now.n + count_issued now.x now.e-iterator ≡ count_issued now.x now.xs.now)
+    × (count_issued now.x now.xs.now ≤ length now.xs.now);
+}
+
+abbrev pub obs-count_boot {𝓁} : obs-count_boot-given {𝓁, _}
+obs-count_boot = record {
+  loop-e = λ now. (now.n + count_boot now.x now.e-iterator ≡ count_boot now.x now.xs.now)
+    × (count_boot now.x now.xs.now ≤ length now.xs.now);
+}
+
+abbrev pub obs-count_invoked {𝓁} : obs-count_invoked-given {𝓁, _}
+obs-count_invoked = record {
+  loop-h = λ now. (now.n + count_invoked now.h-iterator ≡ count_invoked now.hs.now)
+    × (count_invoked now.hs.now ≤ length now.hs.now);
 }

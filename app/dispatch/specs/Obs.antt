@@ -1,0 +1,135 @@
+-- The order and issuer observations (schema v2 `acme.orders`, `acme.issuers`; I5's emitter
+-- contract: read from model state by proved functions). Phases as in Trail.antt; policy 0 none,
+-- 1 approve, 2 deny.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, true, ℕ, ◌∷◌, ◌≡◌, ◌+◌
+from native.List use get_elem?
+from Rattle.cat_acme_twin.specs.State use
+    State, Order, Decision, Approve, Deny, Issued, IssuerId, Root, Intermediate, Origin, Bootstrap, Acme,
+    HistEntry, Invoked, NotInvoked, issuer_eqb
+from Rattle.cat_acme_twin.specs.Acme use Counters, counters
+from Rattle.cat_dispatch.specs.Trail use ophase
+
+from RattleGenerated.Prelude use length, ◌≤◌, drop, ◌++◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from std.Path use refl
+
+pub record OrderObs : Type 0 where
+  pub id : ℕ
+  pub names : List (List ℕ)
+  pub status : ℕ
+  pub policy : ℕ
+  pub counters : Counters
+  pub account : ℕ
+  pub authz : Option ℕ
+  pub challenge : Option ℕ
+  pub reservation : Option ℕ
+  pub cert : Option ℕ
+
+abbrev pub order_obs : ℕ → List (List ℕ) → ℕ → ℕ → Counters → ℕ → Option ℕ → Option ℕ → Option ℕ → Option ℕ → OrderObs
+order_obs i n st p c a z h r k = record {
+  id = i; names = n; status = st; policy = p; counters = c; account = a; authz = z; challenge = h;
+  reservation = r; cert = k }
+
+abbrev pub zero_counters : Counters
+zero_counters = record { emitted = 0; actions = 0; successes = 0; signatures = 0; commits = 0; acks = 0 }
+
+abbrev pub policy_of : Option Decision → ℕ
+policy_of None = 0
+policy_of (Some (Approve p)) = 1
+policy_of (Some Deny) = 2
+
+abbrev pub obs_policy : State → Order → ℕ
+obs_policy s o = elim o.op [ None ↦ 0 | Some p ↦ elim (get_elem? s.ops p.ix) [ None ↦ 0 | Some x ↦ policy_of x.decision ] ]
+
+abbrev pub obs_counters : State → Order → Counters
+obs_counters s o = elim o.op [ None ↦ zero_counters | Some p ↦ counters s p ]
+
+abbrev pub obs_authz : Order → Option ℕ
+obs_authz o = elim (get_elem? o.authzs 0) [ None ↦ None | Some z ↦ Some z.ix ]
+
+abbrev pub obs_challenge : State → Order → Option ℕ
+obs_challenge s o = elim (get_elem? o.authzs 0) [
+    None ↦ None
+  | Some z ↦ elim (get_elem? s.authzs z.ix) [ None ↦ None | Some a ↦ Some a.challenge.ix ] ]
+
+abbrev pub obs_reservation : State → Order → Option ℕ
+obs_reservation s o = elim o.op [
+    None ↦ None
+  | Some p ↦ elim (get_elem? s.ops p.ix) [
+        None ↦ None
+      | Some x ↦ elim x.reservation [ None ↦ None | Some r ↦ Some p.ix ] ] ]
+
+abbrev pub obs_cert : Order → Option ℕ
+obs_cert o = elim o.cert [ None ↦ None | Some k ↦ Some k.ix ]
+
+abbrev pub obs : State → ℕ → Order → OrderObs
+obs s i o = order_obs i o.names (ophase o.status) (obs_policy s o) (obs_counters s o) o.account.ix
+  (obs_authz o) (obs_challenge s o) (obs_reservation s o) (obs_cert o)
+
+abbrev pub obs_from : State → List Order → ℕ → List OrderObs
+obs_from s [] i = []
+obs_from s (o ∷ os) i = obs s i o ∷ obs_from s os (suc i)
+
+-- The orders of s, in order.
+abbrev pub orders_obs : State → List OrderObs
+orders_obs s = obs_from s s.orders 0
+
+-- ---- Issuers
+
+abbrev pub count_issued : IssuerId → List Issued → ℕ
+count_issued x [] = 0
+count_issued x (e ∷ es) = cond (issuer_eqb x e.issuer) (suc (count_issued x es)) (count_issued x es)
+
+abbrev pub is_boot : Origin → Bool
+is_boot o = elim o [ Bootstrap ↦ true | Acme p ↦ false ]
+
+abbrev pub count_boot : IssuerId → List Issued → ℕ
+count_boot x [] = 0
+count_boot x (e ∷ es) = cond (issuer_eqb x e.issuer) (cond (is_boot e.origin) (suc (count_boot x es)) (count_boot x es)) (count_boot x es)
+
+abbrev pub count_invoked : List HistEntry → ℕ
+count_invoked [] = 0
+count_invoked (Invoked o ∷ hs) = suc (count_invoked hs)
+count_invoked (NotInvoked o ∷ hs) = count_invoked hs
+
+-- One issuer: whether it is the root, serials allocated, bootstrap and ACME signing actions
+-- (the root signs only at bootstrap; the intermediate's ACME actions are the signer's `Invoked`).
+pub record IssuerObs : Type 0 where
+  pub root : Bool
+  pub serials : ℕ
+  pub boot : ℕ
+  pub acme : ℕ
+
+abbrev pub issuer_obs : Bool → ℕ → ℕ → ℕ → IssuerObs
+issuer_obs r n b a = record { root = r; serials = n; boot = b; acme = a }
+
+abbrev pub issuers_obs : State → List IssuerObs
+issuers_obs s =
+  [ issuer_obs true (count_issued Root s.issued) (count_boot Root s.issued) 0,
+    issuer_obs false (count_issued Intermediate s.issued) (count_boot Intermediate s.issued) (count_invoked s.history) ]
+
+-- ---- Lemmas for the observations' proofs
+
+
+pub count_issued-le : (x : IssuerId) (xs : List Issued) → count_issued x xs ≤ length xs
+count_issued-le x [] = omega
+count_issued-le x (e ∷ es) = grind (count_issued-le x es)
+
+pub count_boot-le : (x : IssuerId) (xs : List Issued) → count_boot x xs ≤ length xs
+count_boot-le x [] = omega
+count_boot-le x (e ∷ es) = grind (count_boot-le x es)
+
+pub count_invoked-le : (hs : List HistEntry) → count_invoked hs ≤ length hs
+count_invoked-le [] = omega
+count_invoked-le (Invoked o ∷ hs) = grind (count_invoked-le hs)
+count_invoked-le (NotInvoked o ∷ hs) = grind (count_invoked-le hs)
+
+pub obs_from-step : (s : State) (xs : List Order) (i : ℕ) (o : Order)
+  → get_elem? xs i ≡ Some o → obs_from s (drop i xs) i ≡ obs s i o ∷ obs_from s (drop (i + 1) xs) (i + 1)
+obs_from-step s xs i o h =
+  let a : drop i xs ≡ o ∷ drop (i + 1) xs = drop_next xs i h in
+  let c : suc i ≡ i + 1 = omega in
+  rw (a, c) refl

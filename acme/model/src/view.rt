@@ -325,3 +325,18 @@ pub fn ops(s: &State) -> &[crate::Op]
 {
     s.ops.as_slice()
 }
+
+/// The issuance history and the signer's history, read-only (F's `acme.issuers` evidence).
+#[total]
+pub fn issued(s: &State) -> &[crate::Issued]
+    ensures { result.now ≡ s.now.issued }
+{
+    s.issued.as_slice()
+}
+
+#[total]
+pub fn history(s: &State) -> &[crate::HistEntry]
+    ensures { result.now ≡ s.now.history }
+{
+    s.history.as_slice()
+}
