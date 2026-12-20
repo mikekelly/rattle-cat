@@ -38,13 +38,13 @@ entropy is involved.
 | The twin is the transition table of `docs/PLAN.md` §A.4, from RFC 8555 and ACME.md | **Reviewed** (worker T, `docs/SPEC-REVIEW.md` §A; Astra A-R1/A-R2 on revisions 1–2) | `acme/twin/specs/*.antt` |
 | Known-answer traces of the twin (success, deny, lost reply, overlapping finalize, uncertain, expiry, every injection point applicable to A, refusals, overflow) | **Proved** (kernel evaluation) | `acme/twin/specs/Kats.antt`, `OpKats.antt`, `acme/laws/specs/Traces.antt` |
 | H1: per op and per order, `commits ≤ signatures ≤ sign_successes ≤ sign_actions ≤ sign_effects_emitted ≤ 1`, `acks ≤ sign_actions`; two ops never share an order | **Proved**, with `sign_actions` counted from the signer's `Invoked` records, as INTERFACES I4 now defines it (A-CR1, approved in CR-1, rattle-http `6b82fbb`); `acks` are I4's `executed_acks` | `Laws.antt` `H1`, `H1-order`, `op-unique` |
-| H2: unique `(issuer, serial)` across bootstrap and ACME; `Sign` only with a fresh serial and the reservation it creates; tokens once | **Proved** | `H2-unique`, `H2-sign-fresh`, `H2-reservation`, `H2-tokens` |
+| H2: unique `(issuer, serial)` across bootstrap and ACME; every emitted `Sign t` comes from the accepted configured approval of `t.op`, with the reservation built from its stored request, the allocated serial and that step's window, `emitted` 0 → 1 and exactly that token appended; tokens once | **Proved** | `H2-unique`, `H2-sign-fresh`, `H2-reservation`, `H2-emission`, `H2-tokens` |
 | H3: stale, duplicate and reordered inputs are no-ops, both directions | **Proved** | `Steps.antt` |
 | H4: `Uncertain` never re-signs; exactly one matching ok record; resolved only by that `FoundSignature`; `NotSigned` never accepted after execution | **Proved** | `H4-*`, `resolve-step` |
 | H5: a `valid` order (and a successful finalize reply) implies one commit of `Cert(reservation.tbs, sig)` with its exact ok record | **Proved** | `H5`, `H5-exact`, `H5-reply` |
 | H6: committed facts immutable, counters monotone, `valid` stays `valid` | **Proved** | `H6`, `H6-monotone` |
 | H7: a `Sign` implies the accepted finalize (owner, `ready`, payload DER, names, key, authorizations) and the later accepted `Approve`, in the input sequence | **Proved** | `H7`, `H7-history` |
-| H8: under `DenyAll` no op ever emits `Sign`; invalid-by-denial ⇔ an accepted `Deny` | **Proved** | `H8-*` |
+| H8: under `DenyAll` no step ever emits a `Sign` effect and no op's counter moves; invalid-by-denial ⇔ an accepted `Deny` | **Proved** | `H8-no-sign`, `H8-no-sign-effect`, `H8-denial*`, `H8-deny-history` |
 | H9: ownership before any status; replies only to owners | **Proved** | `Steps.antt`, `Accept.antt` |
 | H10: finalize on a non-ready owned order, and `badCSR`, change nothing | **Proved** | `H10-*` |
 | H11: staged key sets | **Proved** | `H11`, `H11-append-only` |
@@ -53,7 +53,7 @@ entropy is involved.
 | `badNonce` retry composition (refusal isolation, single-use nonces, the same logical request) | **Open** (F's `authenticate` and `NonceStore`, Waves 3–4) | PLAN.md §A.5 |
 | The Rattle `transition` equals the twin's `step` on every representable timed A input; the signer stand-in equals `step` on `SignerIn`; `SignAuthorization` is linear | **Proved** | `acme/model/src/acme.rt`, `op.rt`, `lib.rt` |
 | The driver runs the acceptance traces through the proved transition and reproduces the twin's known answers | **Tested only** | `tests/acme_traces.py` on `bazel-bin/cli/acmecli` |
-| Planted bugs: 9 in the twin (and the revision-3 additions), m1–m9 in the implementation | **Tested only** (each refused by a proof goal; none caught by neither) | `tests/mutations.py`, `docs/PROOFS.md` §A.2–A.3 |
+| Planted bugs: 12 in the twin (incl. a real denial `Sign` effect, effect-only, and the actual reserved name), m1–m9 in the implementation | **Tested only** (each refused by a proof goal; none caught by neither; plant 9 is refused by the laws only, not by the twin's known answers) | `tests/mutations.py`, `docs/PROOFS.md` §A.2–A.3 |
 | Signer simulation, issuer binding, verified-input provenance, configured policy, production configuration (PLAN.md §A.10) | **Open** (F; B for B-CR1/B-CR5 sign-off) | PLAN.md §A.10 |
 | Wire rendering of §R and the exact T5-lost recovery at the HTTP level | **Open** (F, Wave 3) | PLAN.md §R |
 
@@ -63,8 +63,8 @@ H-WRAP-SIGN, H-MLDSA-*) is claimed where F binds them (Waves 3–4), never here.
 
 **What is not claimed.** Nothing about bytes on the wire, JWS, nonces, CSR or certificate encoding,
 or signing; no process-level theorem (F's drivers do not exist yet); no uniqueness across restarts;
-no progress. A-CR1 and B-CR1–B-CR8, which the twin follows, were approved in CR-1; A-CR2 (valid
-authorizations do not expire) and A-CR3 (the orders list) are still proposals.
+no progress. A-CR1 and B-CR1–B-CR8, which the twin follows, were approved in CR-1, and A-CR2 (D-A6:
+valid authorizations and processing or valid orders do not expire) and A-CR3 (the orders list) in CR-2.
 
 ## Commands
 

@@ -75,3 +75,13 @@ overstated several items as "fixed": the table below supersedes it where they di
 | S6 | Manifest mismatch still launches; evidence projection | **Assigned** (launcher refuses before launch); projection in PLAN.md revision 3. |
 | M1 | README claims table missing | **Fixed** (README "Workstream A"). |
 | M2, M3 | Revision-1 vocabulary; error kinds and configuration | **Fixed** (PLAN.md revision 3). |
+
+**A-R2 follow-up (17:50 UTC).** Worker T's revision 3 of the laws and plants landed (`b3f6d01`,
+`de33f62`, `6446b5b`, `20bbd3a`, `6eda2cb`): B3 (`H2-emission`, `H8-no-sign-effect`, `H7-from-sign`,
+`H1-global`), S1 (`H9-deferred-all`, `supplied-completion`/`-reconcile`, `H4-suffix`, `history-prefix`,
+`fields-step`, `disabled-run`/`-drop`, `unbound-completion`/`-reconcile`, exact overflow replies,
+`H12-production`), B5/S5 (plants 10–12: a denial that emits `Sign` with and without the counter,
+caught by the effect-level theorem; the actual reserved name under the normal configuration; plant
+1's same-order witness), and PROOFS.md's corrected attributions. Worker R re-proved the model
+against Op.antt rev 3 and added the driver coverage (`09a6403`, `67f2f8f`). CR-2 (rattle-http
+`670c0cb`) approved A-CR2 (deviation D-A6) and A-CR3.
