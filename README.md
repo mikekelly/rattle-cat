@@ -72,7 +72,7 @@ twin follows, await sign-off.
 |---|---|---|---|
 | Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. `required items crossed by checked code: 0/30`, `0/21` and `0/24`. Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
 | Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Harness self-tests | `python3 -I tests/test_harness.py` | 59 tests OK. They include Astra's seven W0-R1 counterexamples and its W0-R2 examples, stand-in drivers run under the launcher that must never integrate, and the build-manifest (B4) mismatches. | The harness is test code, outside every theorem |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 65 tests OK. They include Astra's seven W0-R1 counterexamples and its W0-R2 examples, stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches, and the exact lost-reply recovery. | The harness is test code, outside every theorem |
 | Validate evidence | `python3 -I evidence/validate.py FILE.json` | `valid (schema v1)`, or the first problem. Rejected values are never echoed. | — |
 | Trusted build of the drivers, then their build manifest (once the drivers exist) | `../rattle-http/tools/slice-lock 8-15 -- sh -c 'bazel build //app:ca //app:enroll && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
 | **Phase-1 gate** (once F lands the drivers and the W0-3 obligations) | `../rattle-http/tools/slice-lock 8-15 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, and every external check passed. Today: `not built`, exit 3. | THEOREM.md's ledger: H-WRAP-*, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
@@ -107,7 +107,7 @@ existence.
 |---|---|
 | `success` (T5) | One valid order with all five counters at 1 under `approve`. One delivered successful finalize, then the download, then `GET /health`. The health connection reaches the origin, is authenticated by the issued leaf, and returns 200 with the known body. |
 | `deny` (T5-deny) | Every finalized order is `deny`, `invalid`, without a certificate, with all five counters at 0. No 200 from `/acme/cert/{id}`. Finalize refused with `403 unauthorized`. No ACME signing by the intermediate. No origin connection and no health exchange. |
-| `lost_reply` (T5-lost) | `response_delivery` injected on finalize. One valid order at 1/1/1/1/1. Exactly one finalize, undelivered. After it, in order: a fresh nonce, a POST-as-GET of the order, and a POST-as-GET of the certificate. No further finalize. The recovered DER is identical to the committed DER. The endpoint is the download, not health. |
+| `lost_reply` (T5-lost) | `response_delivery` injected on finalize. One valid order at 1/1/1/1/1. Exactly one finalize, undelivered. After it, exactly these requests and nothing else, each 200 and delivered: HEAD newNonce, one POST-as-GET of the order, one POST-as-GET of the certificate. The order is polled once, because under `response_delivery` the reply is produced after commit and the order is already `valid`. Exactly one order in the run (one newOrder, one order record, one order id in the transitions) stands in for "the same order": schema v1 names no resource on an HTTP record, so per-request resource correlation waits for schema v2. The recovered DER is identical to the committed DER. The endpoint is the download, not health. |
 
 ## Which boundary items a run crossed
 
@@ -172,7 +172,14 @@ closed rather than guess.
 
 **The launcher's check.** Before it launches anything, `run.py --provider command` recomputes
 every section itself (`manifest.collect`) and compares. A driver is attested only when every
-check below passes. Any failure leaves its items `unattested`, so the run cannot integrate.
+check below passes.
+
+- **With a manifest present,** the launcher executes only what it attests. Any problem below
+  refuses the run before a driver process starts (`error: refused before launch: …`), and every
+  item is `not_crossed`.
+- **Without a manifest** (`manifest_missing`), the drivers run as an unattested trial, for
+  stand-ins and for drivers before their first manifest. Their items are `unattested` at best,
+  so such a run can never integrate.
 
 | Problem string | Meaning |
 |---|---|

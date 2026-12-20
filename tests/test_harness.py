@@ -543,8 +543,39 @@ class BuildManifest(unittest.TestCase):
         found = self.problems()
         self.assertIn("ca_manifest_digest_mismatch", found)
         self.assertNotIn("enroll_manifest_digest_mismatch", found)
-        r = self.assert_never_checked(self.config(), roles=("ca",))
-        self.assertIn("checked", {k for i, k in r.crossed.items() if i.startswith("enroll:")})
+        r = self.assert_never_checked(self.config())
+        self.assertTrue(r.error.startswith("refused before launch"), r.error)
+
+    def marked(self, role):
+        """A stand-in that leaves a marker the moment it is executed."""
+        marker = os.path.join(self.tmp, f"{role}.executed")
+        return FAKE_DRIVER.replace("import json, os, sys, time\n",
+                                   f"import json, os, sys, time\nopen({marker!r}, 'w').close()\n", 1), marker
+
+    def test_a_driver_the_manifest_does_not_attest_is_never_executed(self):
+        scripts = {role: self.marked(role) for role in ("ca", "enroll")}
+        for role, (script, _) in scripts.items():
+            self.build(role, script)
+        markers = [m for _, m in scripts.values()]
+        manifest.write(self.config())
+        # Control: an attested stand-in does run, so the marker can show an execution.
+        r = run.run_command("deny", self.config(), keep=False)
+        self.assertIsNone(r.error, r.error)
+        self.assertTrue(all(os.path.exists(m) for m in markers))
+        for m in markers:
+            os.remove(m)
+        self.build("ca", scripts["ca"][0] + "# rebuilt after the manifest\n")
+        r = run.run_command("deny", self.config(), keep=False)
+        self.assertTrue(r.error.startswith("refused before launch"), r.error)
+        self.assertIn("ca_manifest_digest_mismatch", r.integration_problems)
+        self.assertEqual(set(r.crossed.values()), {"not_crossed"})
+        self.assertFalse(any(os.path.exists(m) for m in markers))
+        # A manifest that matches a build which cannot be attested (here a dirty pin) refuses too.
+        write(os.path.join(self.sib, "lib", "edit.rs"), "// an uncommitted edit\n")
+        manifest.write(self.config())
+        r = run.run_command("deny", self.config(), keep=False)
+        self.assertTrue(r.error.startswith("refused before launch"), r.error)
+        self.assertFalse(any(os.path.exists(m) for m in markers))
 
     def test_published_copy_differing_from_the_verdict(self):
         path = os.path.join(self.out, "app", "ca")
@@ -727,6 +758,81 @@ class BuildManifest(unittest.TestCase):
         os.remove(os.path.join(self.out, "app", "ca.verdict"))
         r = subprocess.run(cmd + [cfg_path], env=dict(env, RATTLE_SLICE="8-15"), capture_output=True)
         self.assertEqual(r.returncode, 3)
+
+
+class ExactRecovery(unittest.TestCase):
+    """Astra's re-review (r2, end of B6): after the lost finalize, P's requests are exactly HEAD
+    newNonce, one POST-as-GET of the one order, and one POST-as-GET of its certificate."""
+
+    RECOVERY = "recovery_not_fresh_nonce_then_poll_then_download"
+    ONE_ORDER = "lost_reply_not_exactly_one_order"
+
+    def failures(self, ev):
+        r = evaluate("lost_reply", ev)
+        self.assertIsNone(r.error, r.error)
+        return r.trace.failures
+
+    @staticmethod
+    def with_http(ev, http):
+        for i, h in enumerate(http, 1):
+            h["seq"] = i
+        ev["http"] = http
+        return ev
+
+    def test_the_correct_sequence_passes(self):
+        ev = load("lost_reply")
+        self.assertEqual(self.failures(ev), [])
+        tail = [(h["method"], h["route"]) for h in ev["http"] if h["seq"] > 8]
+        self.assertEqual(tail, [("HEAD", "/acme/new-nonce"), ("POST", "/acme/order/{id}"), ("POST", "/acme/cert/{id}")])
+
+    def test_an_extra_intervening_request(self):
+        for at, extra in [(9, {"method": "POST", "post_as_get": True, "route": "/acme/authz/{id}"}),
+                          (10, {"method": "GET", "route": "/directory"}),
+                          (11, {"method": "HEAD", "route": "/acme/new-nonce"}),
+                          (11, {"method": "POST", "post_as_get": True, "route": "/acme/order/{id}"}),
+                          (12, {"method": "POST", "post_as_get": True, "route": "/acme/cert/{id}"})]:
+            with self.subTest(at=at, extra=extra):
+                ev = load("lost_reply")
+                http = ev["http"]
+                h = dict(http[at - 2], status=200, delivered=True, **extra)
+                if "post_as_get" not in extra:
+                    h.pop("post_as_get", None)
+                http.insert(at - 1, h)
+                self.assertIn(self.RECOVERY, self.failures(self.with_http(ev, http)))
+
+    def test_a_finalize_after_the_loss(self):
+        for at in (9, 10, 11, 12):
+            with self.subTest(at=at):
+                ev = load("lost_reply")
+                http = ev["http"]
+                http.insert(at - 1, dict(http[7], delivered=True))
+                self.assertIn(self.RECOVERY, self.failures(self.with_http(ev, http)))
+
+    def test_an_undelivered_or_failed_recovery_step(self):
+        for seq in (9, 10, 11):
+            for change in ({"delivered": False}, {"status": 404}, {"status": 400, "problem": "badNonce"}):
+                with self.subTest(seq=seq, change=change):
+                    ev = load("lost_reply")
+                    ev["http"][seq - 1].update(change)
+                    self.assertIn(self.RECOVERY, self.failures(ev))
+
+    def test_a_poll_of_a_different_order(self):
+        # Schema v1 names no resource on an HTTP record, so a poll of another order shows as a
+        # second order in the run. Each form of it is refused.
+        ev = load("lost_reply")
+        o2 = dict(ev["acme"]["orders"][0], id="o2", policy="none", final_status="pending", sign_actions=0,
+                  sign_effects_emitted=0, sign_successes=0, signatures=0, commits=0)
+        o2.pop("cert_der_sha256")
+        ev["acme"]["orders"].append(o2)
+        self.assertIn(self.ONE_ORDER, self.failures(ev))
+        ev = load("lost_reply")
+        ev["acme"]["transitions"].append({"seq": 13, "resource": "order", "id": "o2", "from": "none",
+                                          "to": "pending", "cause": "new_order"})
+        self.assertIn(self.ONE_ORDER, self.failures(ev))
+        ev = load("lost_reply")
+        http = ev["http"]
+        http.insert(4, dict(http[3]))
+        self.assertIn(self.ONE_ORDER, self.failures(self.with_http(ev, http)))
 
 
 class Pin(unittest.TestCase):

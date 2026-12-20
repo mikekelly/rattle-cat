@@ -299,20 +299,26 @@ def check_lost_reply(ev):
     fin = [h for h in http if h["route"] == "/acme/order/{id}/finalize"]
     f.require(len(fin) == 1 and not fin[0]["delivered"] and fin[0]["method"] == "POST",
               "exactly_one_finalize_post_and_it_was_lost")
+    # Exact recovery. After the lost finalize, P's requests are exactly: HEAD newNonce, then
+    # POST-as-GET of the order, then POST-as-GET of its certificate, each 200 and delivered, and
+    # nothing else. The order may be polled again only while it is `processing`. Under
+    # `response_delivery` the reply is produced after commit (docs/ACME.md), so the order is already
+    # `valid` at every poll and exactly one poll is allowed.
+    # Schema v1 carries no resource id on HTTP records, so "the same order" is established by
+    # the run having exactly one order: one successful newOrder, one order record, and order
+    # transitions for one id. Tying each request to its resource is a schema-v2 item (B6).
     if fin:
         after = [h for h in http if h["seq"] > fin[0]["seq"]]
-        steps = [(h["method"], h["route"]) for h in after]
-        try:
-            i = next(k for k, s in enumerate(steps) if s == ("HEAD", "/acme/new-nonce") and after[k]["status"] == 200
-                     and after[k]["delivered"])
-            j = next(k for k, s in enumerate(steps) if k > i and s == ("POST", "/acme/order/{id}")
-                     and after[k].get("post_as_get") and after[k]["status"] == 200 and after[k]["delivered"])
-            next(k for k, s in enumerate(steps) if k > j and s == ("POST", "/acme/cert/{id}")
-                 and after[k].get("post_as_get") and after[k]["status"] == 200 and after[k]["delivered"])
-            ordered = True
-        except StopIteration:
-            ordered = False
-        f.require(ordered, "recovery_not_fresh_nonce_then_poll_then_download")
+        expected = [("HEAD", "/acme/new-nonce", None), ("POST", "/acme/order/{id}", True),
+                    ("POST", "/acme/cert/{id}", True)]
+        f.require(len(after) == len(expected)
+                  and all((h["method"], h["route"], h.get("post_as_get")) == e and h["status"] == 200
+                          and h["delivered"] for h, e in zip(after, expected)),
+                  "recovery_not_fresh_nonce_then_poll_then_download")
+    order_ids = {t["id"] for t in ev["acme"]["transitions"] if t["resource"] == "order"}
+    new_orders = [h for h in http if h["route"] == "/acme/new-order" and h["status"] == 201]
+    f.require(len(ev["acme"]["orders"]) == 1 and len(new_orders) == 1 and len(order_ids) == 1,
+              "lost_reply_not_exactly_one_order")
     obs = {o["where"]: o for o in ev["fingerprint_observations"]}
     f.require(valid and obs.get("ca_commit", {}).get("der_sha256") == valid[0].get("cert_der_sha256")
               == obs.get("acme_download", {}).get("der_sha256"), "recovered_certificate_not_identical")

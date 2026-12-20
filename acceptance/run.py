@@ -22,7 +22,9 @@ Providers:
            An item counts as crossed by checked code only when the process that owns it reported
            it, and that process was launched here from an executable that the build manifest
            attests: before launching, the launcher recomputes every fact the manifest binds
-           (acceptance/manifest.py) and requires exact equality.
+           (acceptance/manifest.py) and requires exact equality. When a manifest is present and
+           anything is wrong, nothing is launched. Without a manifest the drivers run as an
+           unattested trial whose items can never count.
            Everything this launcher does is trusted test code (THEOREM.md, A-LAUNCH).
 
 Exit status: 0 when every requested case's trace passes (and, with --require-integration,
@@ -251,14 +253,22 @@ def run_command(case, config, keep):
         drivers[role] = path
     facts = evidence_facts(config)
     # B4: a driver is attested only when the build manifest matches what this launcher recomputes,
-    # exactly, before anything is launched. This replaces the former pathname heuristic.
+    # exactly. This replaces the former pathname heuristic. With a manifest present, the launcher
+    # executes only what it attests: any problem refuses the run before a process starts. Without
+    # one, the drivers run as an unattested trial (stand-ins, drivers before their manifest), and
+    # nothing they report can count as checked.
     manifest_problems, role_problems = manifest.check(config)
     run.integration_problems.extend(manifest_problems)
-    executables = []
-    for r, p in drivers.items():
+    for r in drivers:
         run.integration_problems.extend(role_problems[r])
-        executables.append({"role": r, "sha256": sha256_file(p),
-                            "attested": not manifest_problems and not role_problems[r]})
+    if "manifest_missing" not in manifest_problems and (manifest_problems or any(role_problems.values())):
+        first = (manifest_problems + [p for r in drivers for p in role_problems[r]])[0]
+        run.error = f"refused before launch: the build manifest does not attest the drivers ({first})"
+        for item in cases.ALL_ITEMS:
+            run.crossed[item] = "not_crossed"
+        return run
+    executables = [{"role": r, "sha256": sha256_file(p), "attested": not manifest_problems and not role_problems[r]}
+                   for r, p in drivers.items()]
     token = secrets.token_hex(16)
     run_dir = tempfile.mkdtemp(prefix=f"cat-{case}-")
     slice_ = os.environ.get("RATTLE_SLICE")
