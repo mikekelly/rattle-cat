@@ -14,6 +14,8 @@ rattle_library(
         "@rattle_http1//types:http1_types",
         "@rattle_http_shared//rattle_http_shared",
         "@rattle_pki//validate:pki_validate",
+        "@rattle_sha2//fips180",
+        "@rattle_sha2//sha2",
         "@rattle_tls//tls/engine:tls_engine",
         "@rattle_tls//tls/engine/spec:tls_engine_spec",
         "@rattle_tls//tls/hscrypto:tls_hscrypto",

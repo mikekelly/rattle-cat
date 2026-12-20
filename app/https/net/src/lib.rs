@@ -317,6 +317,11 @@ impl TlsRecords {
     }
 
     pub fn record(&mut self, link: &Link, server_role: &str, observer: &str, sni: &str) {
+        self.record_peer(link, server_role, observer, sni, None)
+    }
+
+    /// As `record`; a client passes the anchor's SPKI SHA-256 to record the validated peer.
+    pub fn record_peer(&mut self, link: &Link, server_role: &str, observer: &str, sni: &str, anchor_spki_sha256: Option<&str>) {
         let c = &link.conn;
         let conn_id = format!("c{}", link.id % 100000);
         let after = c.facts().is_some();
@@ -334,6 +339,15 @@ impl TlsRecords {
             j.key("cv_scheme"); j.str(&hex4(f.cv_scheme())); j.raw(",");
             j.key("cert_sig_scheme"); j.str(&hex4(f.cert_scheme())); j.raw(",");
             j.key("alpn"); j.str("http/1.1");
+            if let (Some(a), Some(p)) = (anchor_spki_sha256, f.peer().as_ref()) {
+                j.raw(",");
+                j.key("peer");
+                j.raw("{");
+                j.key("expected"); j.str(sni); j.raw(",");
+                j.key("leaf_sha256"); j.str(&sha256_hex(p.leaf_der())); j.raw(",");
+                j.key("anchor_spki_sha256"); j.str(a);
+                j.raw("}");
+            }
             j.raw("}");
             self.handshakes.push(j.out);
         }
@@ -610,4 +624,322 @@ where
         ended.push(l);
     }
     (ended, fetch)
+}
+
+// ---- Evidence helpers: fingerprints, SPKI, request classification (B6), HTTP records (B5)
+
+/// Lower-case hex.
+pub fn hex(b: &[u8]) -> String {
+    let d = b"0123456789abcdef";
+    let mut s = String::new();
+    for &x in b {
+        s.push(d[(x >> 4) as usize] as char);
+        s.push(d[(x & 15) as usize] as char);
+    }
+    s
+}
+
+/// SHA-256 of `b` (the core's proved wrapper over rattle-sha2), in hex.
+pub fn sha256_hex(b: &[u8]) -> String {
+    match cat_https::sha256(b) {
+        Some(d) => hex(&d),
+        None => String::new(),
+    }
+}
+
+/// The DER SubjectPublicKeyInfo of an ML-DSA-65 (1,952-byte) or ML-DSA-87 (2,592-byte) public
+/// key (RFC 9881: id-ml-dsa-65 2.16.840.1.101.3.4.3.18, id-ml-dsa-87 …3.19, no parameters).
+pub fn spki_der(alg: u64, key: &[u8]) -> Option<Vec<u8>> {
+    let (oid_last, len) = match alg {
+        65 => (0x12u8, 1952usize),
+        87 => (0x13u8, 2592usize),
+        _ => return None,
+    };
+    if key.len() != len {
+        return None;
+    }
+    let bits = len + 1; // the unused-bits octet
+    let inner = 13 + 4 + bits; // AlgorithmIdentifier (2 + 11) + BIT STRING header (4) + content
+    let mut v: Vec<u8> = Vec::new();
+    v.push(0x30);
+    v.push(0x82);
+    v.push((inner >> 8) as u8);
+    v.push((inner & 0xff) as u8);
+    v.extend_from_slice(&[0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, oid_last]);
+    v.push(0x03);
+    v.push(0x82);
+    v.push((bits >> 8) as u8);
+    v.push((bits & 0xff) as u8);
+    v.push(0x00);
+    v.extend_from_slice(key);
+    Some(v)
+}
+
+/// A certificate's facts for the evidence: its SPKI's SHA-256, its key algorithm (65/87), its
+/// outer signature algorithm and its serial (hex), by B's decoder.
+pub struct CertFacts {
+    pub der_sha256: String,
+    pub spki_sha256: String,
+    pub key_alg: u64,
+    pub sig_alg: u64,
+    pub serial_hex: String,
+}
+
+pub fn cert_facts(der: &[u8]) -> Option<CertFacts> {
+    let (tbs, alg, _sig) = pki_decode::decode_cert(der)?;
+    let spki = spki_der(tbs.key_alg(), tbs.key())?;
+    Some(CertFacts {
+        der_sha256: sha256_hex(der),
+        spki_sha256: sha256_hex(spki.as_slice()),
+        key_alg: tbs.key_alg(),
+        sig_alg: alg,
+        serial_hex: hex(tbs.serial()),
+    })
+}
+
+pub fn alg_name(a: u64) -> &'static str {
+    if a == 87 { "ML-DSA-87" } else { "ML-DSA-65" }
+}
+
+/// A `credentials` record (the CA's).
+pub fn credential_record(role: &str, der: &[u8], issuer_role: Option<&str>, dns: Option<&str>) -> Option<String> {
+    let c = cert_facts(der)?;
+    let mut j = Json::new();
+    j.raw("{");
+    j.key("role"); j.str(role); j.raw(",");
+    j.key("der_sha256"); j.str(&c.der_sha256); j.raw(",");
+    j.key("spki_sha256"); j.str(&c.spki_sha256); j.raw(",");
+    let mut serial = c.serial_hex.clone();
+    if serial.is_empty() {
+        serial = String::from("00");
+    }
+    j.key("serial_hex"); j.str(&serial); j.raw(",");
+    if let Some(i) = issuer_role {
+        j.key("issuer_role"); j.str(i); j.raw(",");
+    }
+    j.key("public_key_alg"); j.str(alg_name(c.key_alg)); j.raw(",");
+    j.key("signature_alg"); j.str(alg_name(c.sig_alg));
+    if let Some(d) = dns {
+        j.raw(",");
+        j.key("dns_names"); j.raw("["); j.str(d); j.raw("]");
+    }
+    j.raw("}");
+    Some(j.out)
+}
+
+/// A `fingerprint_observations` record.
+pub fn fingerprint_record(where_: &str, der: &[u8]) -> Option<String> {
+    let c = cert_facts(der)?;
+    let mut j = Json::new();
+    j.raw("{");
+    j.key("where"); j.str(where_); j.raw(",");
+    j.key("der_sha256"); j.str(&c.der_sha256); j.raw(",");
+    j.key("spki_sha256"); j.str(&c.spki_sha256);
+    j.raw("}");
+    Some(j.out)
+}
+
+/// What one request is (B6): operation, method, route, resource, POST-as-GET. The resource of a
+/// creating request (new-account, new-order) is the one its reply's `Location` names.
+pub struct Classified {
+    pub operation: &'static str,
+    pub method: &'static str,
+    pub route: &'static str,
+    pub resource: String,
+    pub post_as_get: Option<bool>,
+}
+
+fn decimal_of(t: &[u8]) -> Option<u64> {
+    if t.is_empty() || t.len() > 6 || !t.iter().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut v: u64 = 0;
+    for &c in t {
+        v = v * 10 + (c - b'0') as u64;
+    }
+    Some(v)
+}
+
+fn resource(kind: &str, prefix: char, id: Option<u64>) -> String {
+    match id {
+        Some(n) if n < 10000 => format!("{{\"kind\":\"{}\",\"id\":\"{}{}\"}}", kind, prefix, n),
+        _ => String::from("{\"kind\":\"none\"}"),
+    }
+}
+
+/// The path part of a URL or request target (everything from the first `/` after `//host`).
+pub fn path_of(url: &[u8]) -> &[u8] {
+    let start = if url.starts_with(b"https://") { 8 } else { 0 };
+    let rest = &url[start..];
+    if start == 0 {
+        return rest;
+    }
+    match rest.iter().position(|&c| c == b'/') {
+        Some(i) => &rest[i..],
+        None => b"/",
+    }
+}
+
+/// The id after `prefix` in `path` (`/acme/acct/7` with prefix `/acme/acct/` is 7), if the rest
+/// is exactly `suffix`.
+fn id_in(path: &[u8], prefix: &[u8], suffix: &[u8]) -> Option<u64> {
+    if !path.starts_with(prefix) || path.len() < prefix.len() + suffix.len() {
+        return None;
+    }
+    let mid = &path[prefix.len()..path.len() - suffix.len()];
+    if !path.ends_with(suffix) {
+        return None;
+    }
+    decimal_of(mid)
+}
+
+pub fn classify(method: http1_types::Method, target: &[u8], post_as_get: bool, location: Option<&[u8]>) -> Option<Classified> {
+    let m = match method {
+        http1_types::Method::Get => "GET",
+        http1_types::Method::Head => "HEAD",
+        http1_types::Method::Post => "POST",
+    };
+    let path = path_of(target);
+    let path = match path.iter().position(|&c| c == b'?') {
+        Some(i) => &path[..i],
+        None => path,
+    };
+    let loc = location.map(path_of);
+    let none = String::from("{\"kind\":\"none\"}");
+    let c = |operation, route, resource, pag| Some(Classified { operation, method: m, route, resource, post_as_get: pag });
+    if path == b"/directory" {
+        return c("directory", "/directory", none, None);
+    }
+    if path == b"/health" {
+        return c("health", "/health", none, None);
+    }
+    if path == b"/acme/new-nonce" {
+        return c("new_nonce", "/acme/new-nonce", none, None);
+    }
+    if path == b"/acme/new-account" {
+        let id = loc.and_then(|l| id_in(l, b"/acme/acct/", b""));
+        return c("new_account", "/acme/new-account", resource("account", 'a', id), Some(false));
+    }
+    if path == b"/acme/new-order" {
+        let id = loc.and_then(|l| id_in(l, b"/acme/order/", b""));
+        return c("new_order", "/acme/new-order", resource("order", 'o', id), Some(false));
+    }
+    if let Some(n) = id_in(path, b"/acme/acct/", b"/orders") {
+        return c("list_orders", "/acme/acct/{id}/orders", resource("account", 'a', Some(n)), Some(post_as_get));
+    }
+    if let Some(n) = id_in(path, b"/acme/acct/", b"") {
+        return c("get_account", "/acme/acct/{id}", resource("account", 'a', Some(n)), Some(post_as_get));
+    }
+    if let Some(n) = id_in(path, b"/acme/order/", b"/finalize") {
+        return c("finalize", "/acme/order/{id}/finalize", resource("order", 'o', Some(n)), Some(post_as_get));
+    }
+    if let Some(n) = id_in(path, b"/acme/order/", b"") {
+        return c("get_order", "/acme/order/{id}", resource("order", 'o', Some(n)), Some(post_as_get));
+    }
+    if let Some(n) = id_in(path, b"/acme/authz/", b"") {
+        return c("get_authz", "/acme/authz/{id}", resource("authz", 'z', Some(n)), Some(post_as_get));
+    }
+    if let Some(n) = id_in(path, b"/acme/chall/", b"") {
+        let op = if post_as_get { "get_challenge" } else { "challenge_ack" };
+        return c(op, "/acme/chall/{id}", resource("challenge", 'h', Some(n)), Some(post_as_get));
+    }
+    if let Some(n) = id_in(path, b"/acme/cert/", b"") {
+        return c("get_cert", "/acme/cert/{id}", resource("cert", 'k', Some(n)), Some(post_as_get));
+    }
+    None
+}
+
+/// Whether a JWS body (flattened JSON) carries the empty payload of a POST-as-GET.
+pub fn jws_payload_empty(body: &[u8]) -> bool {
+    let pat = b"\"payload\":\"\"";
+    body.windows(pat.len()).any(|w| w == pat)
+}
+
+/// The ACME problem type of a response body, as schema v2 names it.
+pub fn problem_of(body: &[u8]) -> Option<&'static str> {
+    let names: [&'static str; 10] = ["malformed", "badNonce", "badCSR", "orderNotReady", "unauthorized",
+        "accountDoesNotExist", "rejectedIdentifier", "serverInternal", "badSignatureAlgorithm", "badPublicKey"];
+    for n in names.iter() {
+        let pat = format!("\"type\":\"urn:ietf:params:acme:error:{}\"", n);
+        if body.windows(pat.len()).any(|w| w == pat.as_bytes()) {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// The first value of a response field (exact name, case-insensitive), for the client's view.
+pub fn header<'a>(r: &'a http1_types::Response, name: &[u8]) -> Option<&'a [u8]> {
+    for f in r.fields.iter() {
+        if f.name.len() == name.len() && f.name.iter().zip(name.iter()).all(|(a, b)| a.to_ascii_lowercase() == b.to_ascii_lowercase()) {
+            return Some(f.value.as_slice());
+        }
+    }
+    None
+}
+
+const STATUSES: [u16; 12] = [200, 201, 204, 400, 401, 403, 404, 405, 413, 415, 500, 501];
+
+/// An `http_responses` (server) or `http_deliveries` (client) record. `status` None for a
+/// delivery with no response; `disposition` Some for a response (`sent`/`dropped`, with the
+/// injection that dropped it).
+pub fn http_record(seq: u32, conn_id: u32, server_role: &str, c: &Classified, status: Option<u16>, problem: Option<&str>,
+    disposition: Option<(&str, Option<&str>)>) -> String {
+    let mut j = Json::new();
+    j.raw("{");
+    j.key("seq"); j.num(seq as u64); j.raw(",");
+    j.key("conn_id"); j.str(&format!("c{}", conn_id % 100000)); j.raw(",");
+    j.key("server_role"); j.str(server_role); j.raw(",");
+    j.key("operation"); j.str(c.operation); j.raw(",");
+    j.key("method"); j.str(c.method); j.raw(",");
+    j.key("route"); j.str(c.route); j.raw(",");
+    if let Some(p) = c.post_as_get {
+        j.key("post_as_get"); j.bool(p); j.raw(",");
+    }
+    j.key("resource"); j.raw(c.resource.as_str()); j.raw(",");
+    j.key("version"); j.str("HTTP/1.1"); j.raw(",");
+    match disposition {
+        Some((d, inj)) => {
+            if let Some(s) = status {
+                if STATUSES.contains(&s) {
+                    j.key("status"); j.num(s as u64); j.raw(",");
+                }
+            }
+            if let Some(p) = problem {
+                j.key("problem"); j.str(p); j.raw(",");
+            }
+            if let Some(i) = inj {
+                j.key("injection"); j.str(i); j.raw(",");
+            }
+            j.key("disposition"); j.str(d);
+        }
+        None => match status {
+            Some(s) => {
+                j.key("outcome"); j.str("received"); j.raw(",");
+                j.key("status"); j.num(s as u64);
+                if let Some(p) = problem {
+                    j.raw(",");
+                    j.key("problem"); j.str(p);
+                }
+            }
+            None => {
+                j.key("outcome"); j.str("no_response");
+            }
+        },
+    }
+    j.raw("}");
+    j.out
+}
+
+/// `"name":[r1,r2,…]`
+pub fn write_list(j: &mut Json, name: &str, records: &[String]) {
+    j.key(name);
+    j.raw("[");
+    for (i, r) in records.iter().enumerate() {
+        if i > 0 {
+            j.raw(",");
+        }
+        j.raw(r.as_str());
+    }
+    j.raw("]");
 }

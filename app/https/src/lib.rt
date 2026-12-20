@@ -60,6 +60,7 @@ use tls_engine::{Client as TClient, ClientConfig, ClientEntropy, HandshakeFacts,
 
 ghost { use Rattle.rfc9112.specs.Engine as eng };
 ghost { use Rattle.tls_engine.specs as tlss };
+ghost { use Rattle.fips180.specs.Sha256 as fips256 };
 ghost { use Rattle.tls_engine.types as tlstypes };
 ghost { use Rattle.tls_engine_spec.specs.Conn as tsp };
 
@@ -140,6 +141,22 @@ impl Model for Sent {
     ghost Blocked = { specs.Blocked };
     ghost Accepted = { λ k st. specs.Accepted k st };
     ghost Broken = { specs.Broken };
+}
+
+// ---- Fingerprints
+
+/// SHA-256 (FIPS 180-4, rattle-sha2) of `data`, for the observation records' fingerprints; None
+/// past FIPS 180-4's message bound (2^61 - 1 bytes).
+#[total]
+pub fn sha256(data: &[u8]) -> Option<[u8; 32]>
+    ensures { (d : List ℕ) → result ≡ Some d → d ≡ fips256.sha256 data.now }
+{
+    if data.len() > 2305843009213693951 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    sha2::sha256(data, &mut out);
+    Some(out)
 }
 
 // ---- The network input buffer

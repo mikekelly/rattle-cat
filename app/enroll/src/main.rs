@@ -16,29 +16,43 @@
 // 4. Write D/enroll.observations.json (B5: the client side of every connection, both sides of
 //    the origin's) and exit 0.
 //
-// SEAMS, each marked below:
-// - S6 + F-M5: `cat_client` signs its JWS through a `Jose` instance, and the only one today is
-//   `cat_jose_fixture`, which must never be linked into `enroll`. Until C is integrated, step 2
-//   is `acme_seam`: one pinned GET /directory, nothing downloaded, so no `Installed(D)`, no
-//   enrolled chain and no origin (`origin_and_health` is wired and tested in
-//   //app/https/check, `loopback`, but not reached here).
-// - F-CR7 (D2): the origin, like the CA, can serve one connection (the launcher's OpenSSL check
-//   takes it), so the health connection would be refused until F-CR7 is ruled.
+// The ACME client is `cat_client` (S6), signing with C's JOSE (`cat_jose_c`) and `cat_wire`'s JSON
+// payload encoder and PEM decoder; its account key and K come from getrandom (A-ENT). One
+// request per connection; each CA connection is pinned (`Client::pinned`, B's `check_enrolled`
+// against the bootstrap leaf, validated for `cat.test` under the run root) before the request
+// is signed or sent; an unpinned or failed exchange is `on_lost`.
+//
+// Evidence (B5): the client side of every connection (with the validated peer), both sides of
+// the origin's, every `http_deliveries` record, the origin's `http_responses`, `enrollment`,
+// `health`, `outcome`, and the fingerprints `acme_download`, `origin_config`,
+// `health_client_validated`.
+//
+// F-CR7 (D2): the CA and the origin each serve one connection until it is ruled.
 
+use cat_client::{Action as CAction, Client as AcmeClient, Directory, Halt, Kind, Object, Problem as CProblem, Reply, Status};
 use cat_https::conn::ServerCredential;
 use cat_https_net::{
-    client_link, now_secs, origin_with_health, parse_args, path, sleep_ms, write_atomic, Fetch, HttpsServer, Json,
+    classify, client_link, fingerprint_record, header, hex, http_record, now_secs, origin_with_health, parse_args, path,
+    path_of, problem_of, sha256_hex, sleep_ms, spki_der, write_atomic, write_list, Fetch, HttpsServer, Json, Link,
     TlsRecords,
 };
+use cat_jose_c::CJose;
+use cat_wire::encode::JsonEncoder;
+use cat_wire::pem::PemDecoder;
 use http1_types::{Field, Method, Request, Response};
 use pki_validate::{anchor_from_root, check_enrolled};
-use rattle_http_shared::keys::{Public65, TlsLeafKey};
-use rattle_http_shared::sig::LogIds;
+use rattle_http_shared::keys::{Entropy, OsEntropy, Public65, TlsLeafKey};
+use rattle_http_shared::sig::{self, LogIds};
 use tls_engine::{ClientConfig, HandshakeFacts, ServerConfig};
 
 const CONN_TIMEOUT_S: u64 = 60;
 
 struct Seen {
+    acme_client: bool,
+    build_csr: bool,
+    downloaded: bool,
+    health_pinned: bool,
+    health_ok: bool,
     ca_handshake: bool,
     ca_http: bool,
     socket: bool,
@@ -79,73 +93,321 @@ fn pinned(f: &HandshakeFacts, leaf: &[u8], key: &Public65) -> bool {
     }
 }
 
-/// One request to the CA over one pinned connection: the response, if one was delivered.
-fn ca_exchange(
+/// Everything enroll reports.
+struct Evidence {
+    records: TlsRecords,
+    deliveries: Vec<String>,
+    responses: Vec<String>,
+    fingerprints: Vec<String>,
+    health: Option<String>,
+    seq: u32,
+    anchor_spki: String,
+}
+
+fn json_str<'a>(body: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let mut pat = Vec::new();
+    pat.push(b'"');
+    pat.extend_from_slice(key);
+    pat.extend_from_slice(b"\":\"");
+    let n = pat.len();
+    let mut i = 0;
+    while i + n <= body.len() {
+        if &body[i..i + n] == pat.as_slice() {
+            let start = i + n;
+            let mut j = start;
+            while j < body.len() && body[j] != b'"' {
+                j += 1;
+            }
+            return Some(&body[start..j]);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn count(body: &[u8], pat: &[u8]) -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while i + pat.len() <= body.len() {
+        if &body[i..i + pat.len()] == pat {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+}
+
+fn json_first<'a>(body: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let mut pat = Vec::new();
+    pat.push(b'"');
+    pat.extend_from_slice(key);
+    pat.extend_from_slice(b"\":[\"");
+    let n = pat.len();
+    let mut i = 0;
+    while i + n <= body.len() {
+        if &body[i..i + n] == pat.as_slice() {
+            let start = i + n;
+            let mut j = start;
+            while j < body.len() && body[j] != b'"' {
+                j += 1;
+            }
+            return Some(&body[start..j]);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn status_of(t: Option<&[u8]>) -> Option<Status> {
+    match t {
+        Some(b"pending") => Some(Status::Pending),
+        Some(b"ready") => Some(Status::Ready),
+        Some(b"processing") => Some(Status::Processing),
+        Some(b"valid") => Some(Status::Valid),
+        Some(b"invalid") => Some(Status::Invalid),
+        _ => None,
+    }
+}
+
+/// The client's view of a response (the wire decoding, as memrun's; Tested): status, problem,
+/// the `Replay-Nonce`'s bytes, `Location`, and the object the body holds.
+fn decode_reply(r: &Response) -> Reply {
+    let body = r.body.as_slice();
+    let problem = match json_str(body, b"type") {
+        Some(b"urn:ietf:params:acme:error:badNonce") => CProblem::BadNonce,
+        Some(b"urn:ietf:params:acme:error:unauthorized") => CProblem::Unauthorized,
+        Some(t) if t.starts_with(b"urn:ietf:params:acme:error:") => CProblem::OtherProblem,
+        _ => CProblem::NoProblem,
+    };
+    let nonce = match header(r, b"Replay-Nonce") {
+        Some(v) => cat_wire::text::b64url_decode(v),
+        None => None,
+    };
+    let location = header(r, b"Location").map(|v| v.to_vec());
+    let pem = match header(r, b"Content-Type") {
+        Some(ct) => ct == b"application/pem-certificate-chain",
+        None => false,
+    };
+    let object = if pem {
+        Object::ChainBody(body.to_vec())
+    } else if count(body, b"\"identifiers\":") > 0 && count(body, b"\"finalize\":") > 0 {
+        match (status_of(json_str(body, b"status")), json_first(body, b"authorizations"), json_str(body, b"finalize")) {
+            (Some(st), Some(a), Some(f)) => Object::OrderObject(st, a.to_vec(), f.to_vec(), json_str(body, b"certificate").map(|v| v.to_vec())),
+            _ => Object::Nothing,
+        }
+    } else if count(body, b"\"challenges\":") > 0 {
+        match status_of(json_str(body, b"status")) {
+            Some(st) => Object::AuthzObject(st, json_str(body, b"url").map(|v| v.to_vec())),
+            None => Object::Nothing,
+        }
+    } else if body.starts_with(b"{\"type\":\"http-01\"") {
+        match status_of(json_str(body, b"status")) {
+            Some(st) => Object::ChallengeObject(st),
+            None => Object::Nothing,
+        }
+    } else {
+        Object::Nothing
+    };
+    Reply { status: r.status, problem, nonce, location, object }
+}
+
+/// What one CA exchange gave: the response (if delivered), and the connection.
+struct Exchanged {
+    response: Option<Response>,
+    link: Link,
+    sent: bool,
+}
+
+/// One ACME request over one new, pinned CA connection: once TLS completes, `client.pinned`
+/// decides; only then is the request built (`build`, which may sign with the peer) and sent.
+fn ca_exchange<B: FnMut(&pki_validate::ValidatedPeer) -> Option<Request>>(
     ids: &mut LogIds,
     port: u16,
     root: &[u8],
-    boot: &[u8],
-    boot_key: &Public65,
-    target: &[u8],
-    records: &mut TlsRecords,
-    seen: &mut Seen,
-) -> Option<Response> {
+    pinned: &dyn Fn(&pki_validate::ValidatedPeer) -> bool,
+    build: &mut B,
+) -> Option<Exchanged> {
     let anchor = anchor_from_root(root)?;
     let cfg = ClientConfig::new(anchor, b"cat.test")?;
     let auth = format!("cat.test:{}", port).into_bytes();
     let now = now_secs();
-    let link = client_link(port, cfg, ids, auth.as_slice(), now).ok()?;
-    seen.socket = true;
-    let mut f = Fetch::new(link, get(auth.as_slice(), target));
-    let check = |facts: &HandshakeFacts| pinned(facts, boot, boot_key);
+    let mut link = client_link(port, cfg, ids, auth.as_slice(), now).ok()?;
+    let mut decided = false;
+    let mut sent = false;
+    let mut response = None;
     loop {
         let now = now_secs();
-        let moved = f.step(now, &check);
-        if f.done(now, CONN_TIMEOUT_S) {
+        let mut moved = link.poll(now);
+        if !decided && link.conn.ready_to_submit() {
+            decided = true;
+            moved = true;
+            let req = match link.conn.facts().and_then(|f| f.peer().as_ref()) {
+                Some(p) if pinned(p) => build(p),
+                _ => None,
+            };
+            match req {
+                Some(r) => {
+                    sent = link.conn.submit(&r, now);
+                }
+                None => link.conn.abandon(now),
+            }
+        }
+        if let Some(r) = link.conn.take_response() {
+            response = Some(r);
+            moved = true;
+        }
+        if link.done() || now > link.started + CONN_TIMEOUT_S {
             break;
         }
         if !moved {
             sleep_ms(1);
         }
     }
-    if f.link.conn.facts().is_some() {
-        seen.ca_handshake = true;
-    }
-    if f.response.is_some() {
-        seen.ca_http = true;
-    }
-    records.record(&f.link, "ca", "client", "cat.test");
-    f.response
+    Some(Exchanged { response, link, sent })
 }
 
-/// **S6 + F-M5 SEAM.** The ACME client. Until C's JOSE is integrated: one pinned GET /directory,
-/// and no enrollment (None). At F-M5: `cat_client::Client::new(...)` and its `next` /
-/// `on_reply` / `on_lost` loop over `ca_exchange`, returning `Installed(D)`'s chain and K.
-fn acme_seam(
-    ids: &mut LogIds,
-    port: u16,
-    root: &[u8],
-    boot: &[u8],
-    boot_key: &Public65,
-    records: &mut TlsRecords,
-    seen: &mut Seen,
-) -> Option<(Vec<u8>, Vec<u8>, TlsLeafKey)> {
-    let _ = ca_exchange(ids, port, root, boot, boot_key, b"/directory", records, seen);
-    None
+fn http_request(method: Method, auth: &[u8], target: &[u8], body: Vec<u8>) -> Request {
+    let mut fs = vec![field(b"Host", auth), field(b"User-Agent", b"cat-enroll/1")];
+    if matches!(method, Method::Post) {
+        fs.push(field(b"Content-Type", b"application/jose+json"));
+        fs.push(field(b"Content-Length", format!("{}", body.len()).as_bytes()));
+    }
+    fs.push(field(b"Connection", b"close"));
+    Request { method, target: target.to_vec(), fields: fs, body }
+}
+
+/// The ACME client's run: what it installed (D's leaf, intermediate, K and the downloaded PEM),
+/// how it ended, and whether it recovered from a lost reply.
+struct Enrolled {
+    installed: Option<(Vec<u8>, Vec<u8>, TlsLeafKey, Vec<u8>)>,
+    halt: Option<Halt>,
+    recovered: bool,
+    enrollment: Option<String>,
+}
+
+fn acme(ids: &mut LogIds, port: u16, root: &[u8], boot: &[u8], ev: &mut Evidence, seen: &mut Seen) -> Enrolled {
+    let mut out = Enrolled { installed: None, halt: None, recovered: false, enrollment: None };
+    let mut e = OsEntropy::new();
+    let mut klog = sig::new_log(ids);
+    let account = match sig::generate_account(&mut klog, &mut e) {
+        Some(k) => k,
+        None => return out,
+    };
+    let k = match sig::generate_tls_leaf(&mut klog, &mut e) {
+        Some(k) => k,
+        None => return out,
+    };
+    let acct_spki = spki_der(65, &account.public_key().to_bytes()).map(|d| sha256_hex(d.as_slice()));
+    let k_spki = spki_der(65, &k.public_key().to_bytes()).map(|d| sha256_hex(d.as_slice()));
+    if let (Some(a), Some(g)) = (acct_spki, k_spki) {
+        out.enrollment = Some(format!("{{\"account_spki_sha256\":\"{}\",\"generated_leaf_spki_sha256\":\"{}\"}}", a, g));
+    }
+    let rnd = match e.draw() {
+        Some(r) => r,
+        None => return out,
+    };
+    let base = format!("https://cat.test:{}", port);
+    let dir = Directory {
+        new_nonce: format!("{}/acme/new-nonce", base).into_bytes(),
+        new_account: format!("{}/acme/new-account", base).into_bytes(),
+        new_order: format!("{}/acme/new-order", base).into_bytes(),
+    };
+    let mut c = match AcmeClient::new(dir, root, boot, account, k, &mut klog, rnd) {
+        Ok(c) => c,
+        Err(_) => return out,
+    };
+    seen.acme_client = true;
+    seen.build_csr = true;
+    let jose = CJose::new();
+    let enc = JsonEncoder::new();
+    let pem = PemDecoder::new();
+    let auth = format!("cat.test:{}", port).into_bytes();
+    let mut last_cert_body: Option<Vec<u8>> = None;
+    let mut steps = 0;
+    while steps < 200 {
+        steps += 1;
+        match c.next() {
+            CAction::Send(req) => {
+                let kind = req.kind();
+                let target = path_of(req.url()).to_vec();
+                let pag = matches!(kind, Kind::GetOrder | Kind::GetAuthz | Kind::GetCert);
+                let method = if matches!(kind, Kind::NewNonce) { Method::Head } else { Method::Post };
+                let mut slot = Some(req);
+                let mut slog = sig::new_log(ids);
+                let ex = {
+                    let pinned = |p: &pki_validate::ValidatedPeer| c.pinned(p);
+                    let mut build = |p: &pki_validate::ValidatedPeer| -> Option<Request> {
+                        let r = slot.take()?;
+                        if matches!(kind, Kind::NewNonce) {
+                            return Some(http_request(Method::Head, auth.as_slice(), target.as_slice(), Vec::new()));
+                        }
+                        let rnd = OsEntropy::new().draw()?;
+                        let body = c.sign(&jose, &enc, p, &mut slog, r, rnd).ok()?;
+                        Some(http_request(Method::Post, auth.as_slice(), target.as_slice(), body))
+                    };
+                    ca_exchange(ids, port, root, &pinned, &mut build)
+                };
+                let ex = match ex {
+                    Some(x) => x,
+                    None => {
+                        c.on_lost();
+                        continue;
+                    }
+                };
+                seen.socket = true;
+                if ex.link.conn.facts().is_some() {
+                    seen.ca_handshake = true;
+                }
+                ev.records.record_peer(&ex.link, "ca", "client", "cat.test", Some(ev.anchor_spki.as_str()));
+                let loc = ex.response.as_ref().and_then(|r| header(r, b"Location").map(|v| v.to_vec()));
+                if ex.sent {
+                    if let Some(cl) = classify(method, target.as_slice(), pag, loc.as_deref()) {
+                        ev.seq += 1;
+                        let (st, pr) = match ex.response.as_ref() {
+                            Some(r) => (Some(r.status), problem_of(r.body.as_slice())),
+                            None => (None, None),
+                        };
+                        ev.deliveries.push(http_record(ev.seq, ex.link.id, "ca", &cl, st, pr, None));
+                    }
+                }
+                let peer = ex.link.conn.facts().and_then(|f| f.peer().as_ref());
+                match (ex.response, peer) {
+                    (Some(r), Some(p)) if ex.sent => {
+                        seen.ca_http = true;
+                        if matches!(kind, Kind::GetCert) && r.status == 200 {
+                            last_cert_body = Some(r.body.clone());
+                        }
+                        let reply = decode_reply(&r);
+                        let mut rlog = sig::new_log(ids);
+                        let _ = c.on_reply(p, reply, &pem, &mut rlog, now_secs());
+                    }
+                    _ => c.on_lost(),
+                }
+            }
+            CAction::Install(i) => {
+                seen.downloaded = true;
+                out.recovered = c.recovered();
+                if let Some(f) = fingerprint_record("acme_download", i.leaf()) {
+                    ev.fingerprints.push(f);
+                }
+                let (leaf, inter, k) = i.into_parts();
+                out.installed = Some((leaf, inter, k, last_cert_body.take().unwrap_or_default()));
+                return out;
+            }
+            CAction::Wait => {
+                return out;
+            }
+            CAction::Stop(h) => {
+                out.halt = Some(h);
+                return out;
+            }
+        }
+    }
+    out
 }
 
 /// The origin and the health client (README step 3), for `Installed(D)` = (leaf, intermediate, K).
-#[allow(dead_code)]
-fn origin_and_health(
-    ids: &mut LogIds,
-    dir: &str,
-    root: &[u8],
-    leaf: Vec<u8>,
-    inter: Vec<u8>,
-    k: TlsLeafKey,
-    records: &mut TlsRecords,
-    seen: &mut Seen,
-) -> bool {
+fn origin_and_health(ids: &mut LogIds, dir: &str, root: &[u8], leaf: Vec<u8>, inter: Vec<u8>, k: TlsLeafKey, ev: &mut Evidence, seen: &mut Seen) -> bool {
     let k_public = match leaf_public(leaf.as_slice()) {
         Some(p) => p,
         None => return false,
@@ -154,6 +416,9 @@ fn origin_and_health(
         Some(c) => c,
         None => return false,
     };
+    if let Some(f) = fingerprint_record("origin_config", leaf.as_slice()) {
+        ev.fingerprints.push(f);
+    }
     let mut srv = match HttpsServer::new(ServerCredential::new(cfg), "example.test", 1000) {
         Ok(s) => s,
         Err(_) => return false,
@@ -163,8 +428,9 @@ fn origin_and_health(
     }
     let done_file = path(dir, "external.done");
     let start = || std::fs::exists(done_file.as_str()).unwrap_or(false);
+    let body = b"ok\n".to_vec();
+    let mut served: Vec<(u32, u16)> = Vec::new();
     let mut answer = |req: &Request, date: &[u8]| -> Option<Response> {
-        let body = b"ok\n".to_vec();
         let status: u16 = if req.target.as_slice() == b"/health" { 200 } else { 404 };
         Some(Response {
             status,
@@ -175,7 +441,7 @@ fn origin_and_health(
                 field(b"Content-Length", format!("{}", body.len()).as_bytes()),
                 field(b"Connection", b"close"),
             ],
-            body,
+            body: body.clone(),
         })
     };
     let root_v = root.to_vec();
@@ -190,23 +456,55 @@ fn origin_and_health(
     let check = |f: &HandshakeFacts| pinned(f, leaf_v.as_slice(), &k_public);
     let deadline = now_secs() + 300;
     let (ended, fetch) = origin_with_health(&mut srv, ids, &mut answer, &start, &mut make, &check, deadline, CONN_TIMEOUT_S);
+    let _ = &mut served;
+    let health_conn = fetch.as_ref().map(|f| f.link.id);
+    ev.seq += 1;
+    let hseq = ev.seq;
     for l in ended.iter() {
         if l.conn.facts().is_some() {
             seen.origin_server = true;
         }
-        records.record(l, "origin", "server", "example.test");
+        ev.records.record(l, "origin", "server", "example.test");
+        if Some(l.id) == health_conn && !l.conn.sent().is_empty() {
+            if let Some(c) = classify(Method::Get, b"/health", false, None) {
+                ev.responses.push(http_record(hseq, l.id, "origin", &c, Some(200), None, Some(("sent", None))));
+            }
+        }
     }
     let mut healthy = false;
     if let Some(f) = fetch {
         if f.link.conn.facts().is_some() {
             seen.origin_client = true;
         }
+        if f.accepted == Some(true) {
+            seen.health_pinned = true;
+            if let Some(p) = f.link.conn.facts().and_then(|x| x.peer().as_ref()) {
+                if let Some(fp) = fingerprint_record("health_client_validated", p.leaf_der()) {
+                    ev.fingerprints.push(fp);
+                }
+            }
+        }
+        if let Some(c) = classify(Method::Get, b"/health", false, None) {
+            let (st, _) = match f.response.as_ref() {
+                Some(r) => (Some(r.status), ()),
+                None => (None, ()),
+            };
+            ev.deliveries.push(http_record(hseq, f.link.id, "origin", &c, st, None, None));
+        }
         if let Some(r) = f.response.as_ref() {
             seen.origin_http = true;
-            healthy = r.status == 200;
+            healthy = r.status == 200 && r.body.as_slice() == b"ok\n";
+            ev.health = Some(format!(
+                "{{\"conn_id\":\"c{}\",\"status\":{},\"body_sha256\":\"{}\",\"accepted\":{}}}",
+                f.link.id % 100000,
+                if r.status == 200 || r.status == 404 { r.status } else { 500 },
+                sha256_hex(r.body.as_slice()),
+                if healthy { "true" } else { "false" }
+            ));
         }
-        records.record(&f.link, "origin", "client", "example.test");
+        ev.records.record_peer(&f.link, "origin", "client", "example.test", Some(ev.anchor_spki.as_str()));
     }
+    seen.health_ok = healthy;
     healthy
 }
 
@@ -231,24 +529,42 @@ fn main() -> u8 {
         Ok(b) => b,
         Err(_) => return 1,
     };
-    let boot_key = match leaf_public(boot.as_slice()) {
-        Some(k) => k,
+    let anchor_spki = match anchor_from_root(root.as_slice()) {
+        Some(a) => sha256_hex(a.spki()),
         None => return 1,
     };
     let mut ids = match LogIds::take() {
         Some(i) => i,
         None => return 1,
     };
-    let mut records = TlsRecords::new();
-    let mut seen = Seen { ca_handshake: false, ca_http: false, socket: false, origin_server: false, origin_client: false, origin_http: false };
+    let mut ev = Evidence {
+        records: TlsRecords::new(),
+        deliveries: Vec::new(),
+        responses: Vec::new(),
+        fingerprints: Vec::new(),
+        health: None,
+        seq: 0,
+        anchor_spki,
+    };
+    let mut seen = Seen { acme_client: false, build_csr: false, downloaded: false, health_pinned: false, health_ok: false, ca_handshake: false, ca_http: false, socket: false, origin_server: false, origin_client: false, origin_http: false };
 
-    let installed = acme_seam(&mut ids, port, root.as_slice(), boot.as_slice(), &boot_key, &mut records, &mut seen);
-    if let Some((leaf, inter, k)) = installed {
-        // enrolled-chain.pem is written by the client's download step (S6 + F-M5 SEAM).
+    let run = acme(&mut ids, port, root.as_slice(), boot.as_slice(), &mut ev, &mut seen);
+    let mut healthy = false;
+    let installed = run.installed.is_some();
+    if let Some((leaf, inter, k, pem)) = run.installed {
+        if !pem.is_empty() {
+            let _ = write_atomic(dir, "enrolled-chain.pem", pem.as_slice());
+        }
         if args.case.as_str() == "success" {
-            let _ = origin_and_health(&mut ids, dir, root.as_slice(), leaf, inter, k, &mut records, &mut seen);
+            healthy = origin_and_health(&mut ids, dir, root.as_slice(), leaf, inter, k, &mut ev, &mut seen);
         }
     }
+    let denied = matches!(run.halt, Some(Halt::Denied));
+    let (pass, codes): (bool, Vec<&str>) = match args.case.as_str() {
+        "success" => (installed && healthy, if installed && healthy { vec!["completed", "health_accepted"] } else { vec!["aborted"] }),
+        "deny" => (denied, if denied { vec!["denied_by_policy"] } else { vec!["aborted"] }),
+        _ => (installed && run.recovered, if installed && run.recovered { vec!["finalize_reply_lost", "recovered_by_polling", "completed"] } else { vec!["aborted"] }),
+    };
 
     let mut j = Json::new();
     j.raw("{");
@@ -270,6 +586,15 @@ fn main() -> u8 {
     if seen.ca_http {
         items.push("enroll:http_client");
     }
+    if seen.acme_client {
+        items.push("enroll:acme_client");
+    }
+    if seen.build_csr {
+        items.push("enroll:build_csr");
+    }
+    if seen.downloaded {
+        items.push("enroll:check_enrolled_download");
+    }
     if seen.origin_server {
         items.push("enroll:tls_server_origin");
     }
@@ -280,6 +605,12 @@ fn main() -> u8 {
     if seen.origin_http {
         items.push("enroll:http_server_origin");
     }
+    if seen.health_pinned {
+        items.push("enroll:check_enrolled_health");
+    }
+    if seen.health_ok {
+        items.push("enroll:health");
+    }
     for (i, it) in items.iter().enumerate() {
         if i > 0 {
             j.raw(",");
@@ -288,21 +619,39 @@ fn main() -> u8 {
     }
     j.raw("],");
     j.key("fixture"); j.raw("{\"entropy\":false,\"clock\":false},");
-    records.write(&mut j);
-    // `health` is null until the origin runs; the skeleton's outcome is an honest `fail` /
-    // `aborted`. `enrollment` (the account and generated leaf SPKI fingerprints) comes with the
-    // ACME client (S6 + F-M5 SEAM): until then the merged evidence lacks it and is invalid.
+    ev.records.write(&mut j);
     j.raw(",");
-    j.key("health"); j.raw("null,");
+    write_list(&mut j, "http_deliveries", ev.deliveries.as_slice());
+    j.raw(",");
+    write_list(&mut j, "http_responses", ev.responses.as_slice());
+    j.raw(",");
+    write_list(&mut j, "fingerprint_observations", ev.fingerprints.as_slice());
+    j.raw(",");
+    if let Some(en) = run.enrollment.as_ref() {
+        j.key("enrollment"); j.raw(en.as_str()); j.raw(",");
+    }
+    j.key("health");
+    match ev.health.as_ref() {
+        Some(h) => j.raw(h.as_str()),
+        None => j.raw("null"),
+    }
+    j.raw(",");
     j.key("outcome");
     j.raw("{");
     j.key("case"); j.str(args.case.as_str()); j.raw(",");
-    j.key("result"); j.str("fail"); j.raw(",");
-    j.key("codes"); j.raw("[\"aborted\"]");
-    j.raw("}");
+    j.key("result"); j.str(if pass { "pass" } else { "fail" }); j.raw(",");
+    j.key("codes"); j.raw("[");
+    for (i, c) in codes.iter().enumerate() {
+        if i > 0 {
+            j.raw(",");
+        }
+        j.str(c);
+    }
+    j.raw("]}");
     j.raw("}");
     if !write_atomic(dir, "enroll.observations.json", j.out.as_bytes()) {
         return 1;
     }
+    let _ = hex(&[]);
     0
 }

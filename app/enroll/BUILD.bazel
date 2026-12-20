@@ -7,7 +7,10 @@ load("@rattle//bazel:rules.bzl", "rattle_binary")
 rattle_binary(
     name = "enroll",
     deps = [
+        "//app/client:cat_client",
         "//app/https:cat_https",
+        "//app/jose_c:cat_jose_c",
+        "//app/wire:cat_wire",
         "//app/https/net:cat_https_net",
         "@rattle//library/std",
         "@rattle_http1//types:http1_types",

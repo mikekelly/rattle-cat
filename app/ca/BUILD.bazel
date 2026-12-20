@@ -6,9 +6,13 @@ load("@rattle//bazel:rules.bzl", "rattle_binary")
 rattle_binary(
     name = "ca",
     deps = [
+        "//acme/model:cat_acme",
+        "//app/dispatch:cat_dispatch",
         "//app/https:cat_https",
         "//app/https/net:cat_https_net",
-        "//app/signer:cat_signer",
+        "//app/jose_c:cat_jose_c",
+        "//app/nonce:cat_nonce",
+        "//app/wire:cat_wire",
         "@rattle//library/std",
         "@rattle_http1//types:http1_types",
         "@rattle_http_shared//rattle_http_shared",

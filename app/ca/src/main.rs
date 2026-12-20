@@ -12,23 +12,29 @@
 //    finalize; `success` approves.
 // 4. Write D/ca.observations.json (schema-v2 fragments this process owns, B5) and exit 0.
 //
-// SEAMS, each marked below:
-// - F-M5 (C): `cat_dispatch` needs a `Jose` and a `Payloads` instance; the only one today is
-//   `cat_jose_fixture`, which must never be linked into `ca` (its visibility admits only tests
-//   and memrun). Until C's crate is integrated, the bootstrap is `cat_signer::bootstrap` (the one
-//   `Ca::bootstrap` wraps) and every request is answered by `dispatch_seam`: E's 503 shape, no
-//   ACME state change. F-M5 replaces both with `Ca::bootstrap` and `cat_dispatch::dispatch`.
-// - F-CR7 (D2): one `ServerConfig` serves one connection (`ServerCredential::for_connection`);
-//   later connections are closed without TLS and counted (`refused_no_config`).
-// - Observation emitters for `http_responses`, `credentials`, `acme` and `ca_commit`: not yet
-//   written (they belong with the dispatcher's records); only the TLS records and items are.
+// The dispatcher is `cat_dispatch` (`Ca::bootstrap`, `dispatch`) with C's JOSE (`cat_jose_c`) and
+// `cat_wire`'s JSON payload decoder; nonces from getrandom (`OsNonces`, A-ENT); the clock is
+// the system's (A-CLK).
+//
+// Evidence (B5: the records this process owns): the server side of its connections, the
+// `http_responses` it produced (with `disposition`, and the injection that dropped one), the
+// `credentials` (root, intermediate, bootstrap leaf, and the enrolled leaf once committed), the
+// `ca_commit` fingerprint, and `acme`'s `injections`. Not yet emitted (the dispatcher's
+// observation views, Open): `acme.transitions`, `acme.orders`, `acme.issuers`.
+//
+// F-CR7 (D2): one `ServerConfig` serves one connection (`ServerCredential::for_connection`);
+// later connections are closed without TLS and counted (`refused_no_config`).
 
+use cat_dispatch::{Ca, Clock, Dispatched, Inject, Path, Validation};
 use cat_https::conn::ServerCredential;
+use cat_jose_c::CJose;
+use cat_nonce::OsNonces;
+use cat_wire::payloads::JsonPayloads;
 use cat_https_net::{
-    accept_one, listen_loopback, now_secs, parse_args, path, server_link, sleep_ms, write_atomic, Json,
-    Link, TlsRecords,
+    accept_one, classify, credential_record, fingerprint_record, header, http_record, jws_payload_empty, listen_loopback,
+    now_secs, parse_args, path, problem_of, server_link, sleep_ms, write_atomic, write_list, Json, Link, TlsRecords,
 };
-use http1_types::{Field, Request, Response};
+use http1_types::Method;
 use pki_x509::issue::IssuerIds;
 use rattle_http_shared::keys::OsEntropy;
 use rattle_http_shared::sig::LogIds;
@@ -37,45 +43,17 @@ use tls_engine::ServerConfig;
 /// A connection that has not finished in this many seconds is dropped.
 const CONN_TIMEOUT_S: u64 = 60;
 
-/// What the case asks of the CA (README "Driver protocol" step 3): the policy and the injection
-/// point, for `Ca::bootstrap` at F-M5.
-#[allow(dead_code)]
-enum Policy {
-    Approve,
-    Deny,
-}
+struct Wall;
 
-#[allow(dead_code)]
-enum Injection {
-    None,
-    ResponseDelivery,
-}
-
-fn field(name: &[u8], value: &[u8]) -> Field {
-    Field { name: name.to_vec(), value: value.to_vec() }
-}
-
-/// **F-M5 SEAM.** One request's response. Until C's JOSE is integrated this answers 503 with E's
-/// response shape (one Date, Content-Length, `Connection: close`) and changes no ACME state; at
-/// F-M5 it becomes `cat_dispatch::dispatch(&mut ca, &mut ids, req, date, &jose, &dec, &mut nonces,
-/// &mut e, &mut clock)`, whose `Undelivered`, `Faulted` and `Dropped` close the connection
-/// unwritten (None here).
-fn dispatch_seam(_req: &Request, date: &[u8]) -> Option<Response> {
-    let body = b"ACME dispatch awaits C (F-M5)\n".to_vec();
-    Some(Response {
-        status: 503,
-        reason: b"Service Unavailable".to_vec(),
-        fields: vec![
-            field(b"Date", date),
-            field(b"Content-Type", b"text/plain"),
-            field(b"Content-Length", format!("{}", body.len()).as_bytes()),
-            field(b"Connection", b"close"),
-        ],
-        body,
-    })
+impl Clock for Wall {
+    fn now(&mut self) -> u64 {
+        now_secs()
+    }
 }
 
 struct Seen {
+    authenticated: bool,
+    finalize_decided: bool,
     socket: bool,
     handshake: bool,
     http: bool,
@@ -91,10 +69,10 @@ fn main() -> u8 {
             return 2;
         }
     };
-    let (_policy, _inject) = match args.case.as_str() {
-        "success" => (Policy::Approve, Injection::None),
-        "deny" => (Policy::Deny, Injection::None),
-        "lost_reply" => (Policy::Approve, Injection::ResponseDelivery),
+    let (policy, inject) = match args.case.as_str() {
+        "success" => (cat_acme::Policy::ApproveAll, Inject::None),
+        "deny" => (cat_acme::Policy::DenyAll, Inject::None),
+        "lost_reply" => (cat_acme::Policy::ApproveAll, Inject::ResponseDelivery),
         _ => {
             eprintln!("ca: unknown case");
             return 2;
@@ -126,23 +104,36 @@ fn main() -> u8 {
         }
     };
     let auth = format!("cat.test:{}", port);
+    let base = format!("https://cat.test:{}", port);
     let t0 = now_secs();
     let mut e = OsEntropy::new();
-    // F-M5 SEAM: `Ca::bootstrap(&mut issuers, &mut ids, &run, t0, &mut e, policy,
-    // Validation::AlwaysValid, inject, base)`, which runs this same bootstrap.
-    let (_signer, boot) = match cat_signer::bootstrap(&mut issuers, &mut ids, &run, t0, &mut e) {
+    // `deny` uses AlwaysValid so that the policy is reached (F-R2 S1).
+    let (mut ca, boot) = match Ca::bootstrap(&mut issuers, &mut ids, &run, t0, &mut e, policy, Validation::AlwaysValid, inject, base.as_bytes()) {
         Some(b) => b,
         None => {
             eprintln!("ca: bootstrap refused");
             return 1;
         }
     };
-    let (_state, leaf_key, root_der, inter_der, leaf_der, _boot_log) = boot.into_parts();
-    if !write_atomic(dir, "root.der", root_der.as_slice()) || !write_atomic(dir, "bootstrap-leaf.der", leaf_der.as_slice()) {
+    if !write_atomic(dir, "root.der", boot.root_der.as_slice()) || !write_atomic(dir, "bootstrap-leaf.der", boot.leaf_der.as_slice()) {
         eprintln!("ca: cannot write the bootstrap certificates");
         return 1;
     }
-    let cfg = match ServerConfig::new(leaf_der.as_slice(), inter_der.as_slice(), leaf_key, b"cat.test") {
+    let mut credentials: Vec<String> = Vec::new();
+    for r in [
+        credential_record("root", boot.root_der.as_slice(), None, None),
+        credential_record("intermediate", boot.inter_der.as_slice(), Some("root"), None),
+        credential_record("bootstrap_leaf", boot.leaf_der.as_slice(), Some("intermediate"), Some("cat.test")),
+    ] {
+        match r {
+            Some(c) => credentials.push(c),
+            None => {
+                eprintln!("ca: a bootstrap certificate does not decode");
+                return 1;
+            }
+        }
+    }
+    let cfg = match ServerConfig::new(boot.leaf_der.as_slice(), boot.inter_der.as_slice(), boot.leaf_key, b"cat.test") {
         Some(c) => c,
         None => {
             eprintln!("ca: ServerConfig refused the bootstrap leaf");
@@ -154,8 +145,17 @@ fn main() -> u8 {
         return 1;
     }
 
+    let jose = CJose::new();
+    let dec = JsonPayloads::new();
+    let mut nonces = OsNonces::new();
+    let mut clock = Wall;
+    let mut responses: Vec<String> = Vec::new();
+    let mut fingerprints: Vec<String> = Vec::new();
+    let mut injections: Vec<String> = Vec::new();
+    let mut committed = false;
+    let mut seq: u32 = 0;
     let mut records = TlsRecords::new();
-    let mut seen = Seen { socket: false, handshake: false, http: false, dispatched: false, refused_no_config: 0 };
+    let mut seen = Seen { authenticated: false, finalize_decided: false, socket: false, handshake: false, http: false, dispatched: false, refused_no_config: 0 };
     let mut link: Option<Link> = None;
     let mut next_id: u32 = 0;
     let stop = path(dir, "stop");
@@ -185,9 +185,60 @@ fn main() -> u8 {
                 seen.http = true;
                 seen.dispatched = true;
                 moved = true;
-                match dispatch_seam(&req, l.date.as_slice()) {
-                    Some(resp) => l.conn.respond(&resp, now),
+                let pag = matches!(req.method, Method::Post) && jws_payload_empty(req.body.as_slice());
+                let d = cat_dispatch::dispatch(&mut ca, &mut ids, &req, l.date.as_slice(), &jose, &dec, &mut nonces, &mut e, &mut clock);
+                let (resp, path, dropped) = match d {
+                    Dispatched::Response(r, p) => (Some(r), Some(p), false),
+                    // `response_delivery`: produced after commit, then lost: close unwritten.
+                    Dispatched::Undelivered(r, p) => (Some(r), Some(p), true),
+                    Dispatched::Faulted => (None, None, true),
+                    Dispatched::Dropped => (None, None, true),
+                };
+                if let Some(p) = path {
+                    match p {
+                        Path::Refused(_) => seen.authenticated = true,
+                        Path::Decided => seen.authenticated = true,
+                        _ => {}
+                    }
+                }
+                match resp {
+                    Some(r) => {
+                        let loc = header(&r, b"Location").map(|v| v.to_vec());
+                        if let Some(c) = classify(req.method, req.target.as_slice(), pag, loc.as_deref()) {
+                            if c.operation == "finalize" {
+                                seen.finalize_decided = true;
+                            }
+                            seq += 1;
+                            let disp = if dropped { ("dropped", Some("response_delivery")) } else { ("sent", None) };
+                            responses.push(http_record(seq, l.id, "ca", &c, Some(r.status), problem_of(r.body.as_slice()), Some(disp)));
+                            if dropped {
+                                let mut j = Json::new();
+                                j.raw("{");
+                                j.key("point"); j.str("response_delivery"); j.raw(",");
+                                j.key("operation"); j.str(c.operation);
+                                j.raw("}");
+                                injections.push(j.out);
+                            }
+                        }
+                        if dropped {
+                            finished = true;
+                        } else {
+                            l.conn.respond(&r, now);
+                        }
+                    }
                     None => finished = true,
+                }
+                if !committed {
+                    if let Some(der) = ca.der(0) {
+                        committed = true;
+                        let der = der.to_vec();
+                        if let Some(f) = fingerprint_record("ca_commit", der.as_slice()) {
+                            fingerprints.push(f);
+                        }
+                        if let Some(c) = credential_record("enrolled_leaf", der.as_slice(), Some("intermediate"), Some("example.test")) {
+                            credentials.push(c);
+                        }
+                    }
                 }
             }
             if l.done() || now > l.started + CONN_TIMEOUT_S {
@@ -226,9 +277,23 @@ fn main() -> u8 {
     if seen.http {
         items.push("ca:http_server");
     }
-    // F-M5 SEAM: `ca:dispatch`, `ca:authenticate`, `ca:transition`, `ca:verify_jws`,
-    // `ca:verify_csr`, `ca:issue_leaf` and `ca:signer` come from the dispatcher's records.
-    let _ = seen.dispatched;
+    if seen.dispatched {
+        items.push("ca:dispatch");
+    }
+    if seen.authenticated {
+        items.push("ca:authenticate");
+        items.push("ca:verify_jws");
+    }
+    if ca.transitions() > 0 {
+        items.push("ca:transition");
+    }
+    if seen.finalize_decided {
+        items.push("ca:verify_csr");
+    }
+    if committed {
+        items.push("ca:issue_leaf");
+        items.push("ca:signer");
+    }
     for (i, it) in items.iter().enumerate() {
         if i > 0 {
             j.raw(",");
@@ -238,6 +303,17 @@ fn main() -> u8 {
     j.raw("],");
     j.key("fixture"); j.raw("{\"entropy\":false,\"clock\":false},");
     records.write(&mut j);
+    j.raw(",");
+    write_list(&mut j, "credentials", credentials.as_slice());
+    j.raw(",");
+    write_list(&mut j, "fingerprint_observations", fingerprints.as_slice());
+    j.raw(",");
+    write_list(&mut j, "http_responses", responses.as_slice());
+    j.raw(",");
+    j.key("acme");
+    j.raw("{\"transitions\":[],\"orders\":[],\"issuers\":[],");
+    write_list(&mut j, "injections", injections.as_slice());
+    j.raw("}");
     j.raw("}");
     if !write_atomic(dir, "ca.observations.json", j.out.as_bytes()) {
         return 1;
