@@ -450,6 +450,18 @@ fn main() -> u8 {
         oj.key("signatures"); oj.num(o.counters.signatures); oj.raw(",");
         oj.key("commits"); oj.num(o.counters.commits); oj.raw(",");
         oj.key("account_id"); oj.str(&format!("a{}", o.account));
+        let csr_error = match o.csr_error {
+            1 => Some("malformed"),
+            2 => Some("unsupported_profile"),
+            3 => Some("name_mismatch"),
+            4 => Some("key_prohibited"),
+            5 => Some("bad_signature"),
+            6 => Some("der_mismatch"),
+            _ => None,
+        };
+        if let Some(c) = csr_error {
+            oj.raw(","); oj.key("csr_error"); oj.str(c);
+        }
         if let Some(z) = o.authz {
             oj.raw(","); oj.key("authz_id"); oj.str(&format!("z{}", z));
         }
