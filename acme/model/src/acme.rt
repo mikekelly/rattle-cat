@@ -1,7 +1,7 @@
 //! The whole transition (rattle-cat docs/PLAN.md §A.4): expiry (row X), the request rows R1–R11,
 //! `ChallengeResult` (row C) and the operation sub-machine (`op::op_transition`), proved to be
-//! the twin's `step` (acme/twin/specs/Acme.antt) on the whole twin `State`, for every input that
-//! a `u64` can carry out (`specs.cat.fits`); for the others it fails closed.
+//! the twin's `step` (acme/twin/specs/Acme.antt) on the whole twin `State`, for every input,
+//! including the twin's overflow rows.
 //!
 //! Lists that expiry changes are rebuilt from copies, one element at a time, as the twin's
 //! `expire_*` map them; each request row mirrors its twin definition.
@@ -462,10 +462,7 @@ fn new_account(cfg: &Config, s: &mut State, k: Vec<u8>) -> (Vec<Effect>, Outcome
 
 #[total]
 fn new_order(cfg: &Config, s: &mut State, a: AccountId, ns: Vec<Vec<u8>>, tok: Vec<u8>, now: u64) -> (Vec<Effect>, Outcome)
-    ensures fits {
-        specs.cat.op_fits cfg.now s.old (specs.acme.NewOrder ns tok) now ≡ true
-        → (s.new, result.0, result.1) ≡ specs.acme.new_order cfg.now s.old a ns tok now
-    }
+    ensures { (s.new, result.0, result.1) ≡ specs.acme.new_order cfg.now s.old a ns tok now }
 {
     if ns.len() != 1 {
         return refuse(400, Problem::Malformed);
@@ -477,6 +474,7 @@ fn new_order(cfg: &Config, s: &mut State, a: AccountId, ns: Vec<Vec<u8>>, tok: V
     if cfg.max_orders <= s.orders.len() as u64 {
         return refuse(500, Problem::ServerInternal);
     }
+    // overflow row: `expires = now + lifetime` must fit a u64
     if now > u64::MAX - cfg.lifetime {
         return refuse(500, Problem::ServerInternal);
     }
@@ -537,10 +535,7 @@ fn account_key(s: &State, a: AccountId) -> Vec<u8>
 
 #[total]
 fn respond(s: &mut State, c: ChallengeId, k: Vec<u8>) -> (Vec<Effect>, Outcome)
-    ensures fits {
-        elim (get_elem? s.old.challenges c.ix) [ None ↦ ⊤ | Some x ↦ x.attempt + 1 < 18446744073709551616 ]
-        → (s.new, result.0, result.1) ≡ specs.acme.respond s.old c k
-    }
+    ensures { (s.new, result.0, result.1) ≡ specs.acme.respond s.old c k }
 {
     if c.ix >= s.challenges.len() {
         return refuse(404, Problem::Malformed);
@@ -549,6 +544,7 @@ fn respond(s: &mut State, c: ChallengeId, k: Vec<u8>) -> (Vec<Effect>, Outcome)
     if !(chal_is_pending(s.challenges[c.ix].status) && authz_pending_at(&*s, s.challenges[c.ix].authz)) {
         return reply(HttpReply::Ok200(Resource::ChallengeR(c)));
     }
+    // overflow row: `attempt + 1` must fit a u64
     if attempt == u64::MAX {
         return refuse(500, Problem::ServerInternal);
     }
@@ -686,10 +682,7 @@ fn finalize(cfg: &Config, s: &mut State, a: AccountId, o: OrderId, der: Vec<u8>,
 
 #[total]
 fn account_request(cfg: &Config, s: &mut State, a: AccountId, op: Operation, csr: Option<Result<Csr, CsrError>>, now: u64) -> (Vec<Effect>, Outcome)
-    ensures fits {
-        specs.cat.op_fits cfg.now s.old op now ≡ true
-        → (s.new, result.0, result.1) ≡ specs.acme.account_request cfg.now s.old a op csr now
-    }
+    ensures { (s.new, result.0, result.1) ≡ specs.acme.account_request cfg.now s.old a op csr now }
 {
     match op {
         Operation::NewAccount => refuse(400, Problem::Malformed),
@@ -824,49 +817,13 @@ fn challenge_result(s: &mut State, c: ChallengeId, n: u64, v: Validity, now: u64
 
 // ---- The step
 
-/// Whether `transition` can follow the twin on this input (`specs.cat.fits`).
-#[total]
-fn fits(cfg: &Config, s: &State, input: &Input, now: u64) -> bool
-    ensures { result ≡ specs.cat.fits cfg.now s.now input.now now }
-{
-    match input {
-        Input::Request(q, _) => match &q.operation {
-            Operation::NewAccount => true,
-            Operation::NewOrder(_, _) => now <= u64::MAX - cfg.lifetime,
-            Operation::GetAccount(_) => true,
-            Operation::GetOrders(_) => true,
-            Operation::GetOrder(_) => true,
-            Operation::GetAuthz(_) => true,
-            Operation::GetChallenge(_) => true,
-            Operation::RespondChallenge(c) => {
-                if c.ix < s.challenges.len() { s.challenges[c.ix].attempt < u64::MAX } else { true }
-            }
-            Operation::GetCert(_) => true,
-            Operation::Finalize(_, _) => true,
-            Operation::OtherOperation => true,
-        },
-        Input::ChallengeResult(_, _, _) => true,
-        Input::OpIn(_) => true,
-    }
-}
-
-/// One input of A: exactly the twin's `step` (expiry at `now`, then the row), whenever a `u64`
-/// can carry it out; otherwise expiry, then 500 serverInternal with nothing else changed.
+/// One input of A: exactly the twin's `step` (expiry at `now`, then the row), including its
+/// overflow rows (R2's `now + lifetime`, R8's `attempt + 1` at 2^64: 500 serverInternal).
 #[total]
 pub fn transition(s: &mut State, cfg: &Config, input: Input, now: u64) -> (Vec<Effect>, Outcome)
-    ensures fits {
-        specs.cat.fits cfg.now (specs.acme.expire now s.old) input now ≡ true
-        → (s.new, result.0, result.1) ≡ specs.acme.step cfg.now s.old input now
-    }
-    ensures overflow {
-        specs.cat.fits cfg.now (specs.acme.expire now s.old) input now ≡ false
-        → (s.new, result.0, result.1) ≡ specs.acme.refuse (specs.acme.expire now s.old) 500 specs.st.serverInternal
-    }
+    ensures { (s.new, result.0, result.1) ≡ specs.acme.step cfg.now s.old input now }
 {
     expire(s, now);
-    if !fits(cfg, &*s, &input, now) {
-        return refuse(500, Problem::ServerInternal);
-    }
     match input {
         Input::Request(q, csr) => {
             let AcmeRequest { principal, operation } = q;

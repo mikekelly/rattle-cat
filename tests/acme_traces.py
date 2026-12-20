@@ -4,8 +4,8 @@
 
 The driver (cli/src/main.rt) starts from `cat_acme::fixture::bootstrap`, exactly the twin's
 `bootstrap` with Kats.antt's keys (root [1], intermediate [2], cat.test leaf [3], DER [4]), and
-every state change goes through `cat_acme::acme::transition` (exactly the twin's `step` for every
-input a u64 carries out) or the signer stand-in (exactly `signer_step`). The counters are the
+every state change goes through `cat_acme::acme::transition` (exactly the twin's `step`, its
+overflow rows included) or the signer stand-in (exactly `signer_step`). The counters are the
 twin's `counters` of op 0 (of the input's op, for an op input), printed as
 emitted/actions/successes/signatures/commits/acks. Each expected line is the twin's answer in
 acme/twin/specs/Kats.antt or OpKats.antt, cited by theorem name.
@@ -225,12 +225,26 @@ TRACES = {
         ("1003 signed 0 2b 0", "stale-mismatch - 1/1/1/0/0/1"),  # p6_wrong_sig
         ("1003 signer-drop 0", "stale-notoken - 1/1/1/0/0/1"),
     ]),
-    # u64 overflow (specs/Cat.antt `fits`): fails closed where the twin's naturals go on.
+    # The twin's overflow rows: R2's `now + lifetime` reaching 2^64 is 500 serverInternal, but only
+    # after the account, one-name, reserved/allowed and capacity guards, so those refusals keep
+    # their answers at the boundary; just below it the order is created; R8's owner check comes
+    # before its own overflow row.
     "overflow": ("approve", [
         ("1000 key 05 new-account", f"reply-201-account-0 - {Z}"),
-        (f"18446744073709551000 by 0 new-order {EXAMPLE} {TOK}", f"reply-500-serverInternal - {Z}"),
-        ("18446744073709551000 issued", "issued 3 store 0 tokens 0"),
-        ("18446744073709551000 order 0", "order none"),
+        (f"18446744073709550000 by 0 new-order {EXAMPLE} {TOK}", f"reply-500-serverInternal - {Z}"),  # overflow_new_order
+        ("18446744073709550000 order 0", "order none"),  # overflow_no_order
+        (f"18446744073709548016 by 1 new-order {EXAMPLE} {TOK}", f"reply-400-accountDoesNotExist - {Z}"),
+        (f"18446744073709548016 key 06 new-order {EXAMPLE} {TOK}", f"reply-400-accountDoesNotExist - {Z}"),
+        (f"18446744073709548016 by 0 new-order {CAT} {TOK}", f"reply-400-rejectedIdentifier - {Z}"),
+        (f"18446744073709548016 by 0 new-order {EXAMPLE},{EXAMPLE} {TOK}", f"reply-400-malformed - {Z}"),
+        (f"18446744073709548016 by 0 new-order {EXAMPLE} {TOK}", f"reply-500-serverInternal - {Z}"),
+        ("18446744073709548016 issued", "issued 3 store 0 tokens 0"),
+        (f"18446744073709548015 by 0 new-order {EXAMPLE} {TOK}", f"reply-201-order-0 - {Z}"),  # overflow_boundary
+        ("18446744073709548015 key 06 new-account", f"reply-201-account-1 - {Z}"),
+        ("18446744073709548015 by 1 respond 0", f"reply-403-unauthorized - {Z}"),
+        ("18446744073709548015 by 1 get-order 0", f"reply-403-unauthorized - {Z}"),
+        ("18446744073709548015 by 0 respond 0", f"reply-200-challenge-0 validate-0-1-{TOK}-05 {Z}"),
+        ("18446744073709548015 order 0", "order pending - -"),
     ]),
 }
 

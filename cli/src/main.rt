@@ -1,7 +1,7 @@
 //! A's driver (rattle-cat docs/PLAN.md §A.7), as a proved program: its verdict covers this file
 //! and what it calls in `cat_acme`. It is `#![never_panics]`. Every state change it prints is
 //! made by `cat_acme::acme::transition` (exactly the twin's `step`: expiry at NOW, then the row,
-//! for every input a `u64` carries out) or by the signer stand-in (`op::signer_run`,
+//! for every input, its overflow rows included) or by the signer stand-in (`op::signer_run`,
 //! `op::signer_drop`: exactly the twin's `signer_step`); the state starts as
 //! `cat_acme::fixture::bootstrap`, exactly the twin's `bootstrap`, and the counters it prints are
 //! `cat_acme::view::counters`, exactly the twin's `counters`. The rendering of what it prints
