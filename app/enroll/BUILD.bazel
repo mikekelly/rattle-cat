@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The `enroll` driver of the launcher protocol (README "Driver protocol"; PLAN-F F-M6): the pinned
+# CA client, the ACME client (at the S6 + F-M5 seam), the origin and health client in one
+# cooperative loop, the observation fragment. Its verdict output is what acceptance/command.json
+# starts (bazel-bin/app/enroll/enroll.verdict).
+rattle_binary(
+    name = "enroll",
+    deps = [
+        "//app/https:cat_https",
+        "//app/https/net:cat_https_net",
+        "@rattle//library/std",
+        "@rattle_http1//types:http1_types",
+        "@rattle_http_shared//rattle_http_shared",
+        "@rattle_pki//decode:pki_decode",
+        "@rattle_pki//validate:pki_validate",
+        "@rattle_tls//tls/engine:tls_engine",
+    ],
+    o3 = True,
+    whole_program = True,
+)

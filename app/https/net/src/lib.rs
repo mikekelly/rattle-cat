@@ -186,7 +186,7 @@ pub fn server_link(sock: TcpStream, cred: &mut ServerCredential, ids: &mut rattl
 }
 
 /// A client connection to 127.0.0.1:port for one request, if entropy is available.
-pub fn client_link(port: u16, cfg: tls_engine::ClientConfig, ids: &mut rattle_http_shared::sig::LogIds, auth: &[u8], req: http1_types::Request, id: u32, now: u64) -> Result<Link, &'static str> {
+pub fn client_link(port: u16, cfg: tls_engine::ClientConfig, ids: &mut rattle_http_shared::sig::LogIds, auth: &[u8], id: u32, now: u64) -> Result<Link, &'static str> {
     let sock = match connect_loopback(port) {
         Ok(s) => s,
         Err(_) => return Err("connect"),
@@ -196,7 +196,7 @@ pub fn client_link(port: u16, cfg: tls_engine::ClientConfig, ids: &mut rattle_ht
         None => return Err("entropy"),
     };
     let log = rattle_http_shared::sig::new_log(ids);
-    Ok(Link::new(sock, Conn::client(cfg, log, e, auth, req, now), id, now))
+    Ok(Link::new(sock, Conn::client(cfg, log, e, auth, now), id, now))
 }
 
 // ---- Files
@@ -419,4 +419,182 @@ pub fn parse_args() -> Option<Args> {
         return None;
     }
     Some(Args { run_dir: run_dir?, token, case: case?, ca_port })
+}
+
+// ---- The cooperative pieces: a one-connection-at-a-time server and a one-request client, each
+// advanced by `step`, so that one loop can drive several of them (enroll's origin and health
+// client).
+
+/// An HTTPS server on a loopback listener, one connection at a time (phase 1).
+pub struct HttpsServer {
+    pub listener: TcpListener,
+    pub port: u16,
+    pub cred: ServerCredential,
+    pub auth: Vec<u8>,
+    pub link: Option<Link>,
+    pub next_id: u32,
+    pub accepted: u32,
+    /// Connections closed without TLS: no `ServerConfig` for them (F-CR7).
+    pub refused: u32,
+    pub dispatched: u32,
+}
+
+impl HttpsServer {
+    /// Listens on 127.0.0.1 (ephemeral port); E's authority is `host:port`.
+    pub fn new(cred: ServerCredential, host: &str, first_id: u32) -> std::io::Result<HttpsServer> {
+        let (listener, port) = listen_loopback()?;
+        let auth = format!("{}:{}", host, port).into_bytes();
+        Ok(HttpsServer { listener, port, cred, auth, link: None, next_id: first_id, accepted: 0, refused: 0, dispatched: 0 })
+    }
+
+    /// One round: accept if idle, move bytes, answer a dispatched request with `answer` (None:
+    /// close unwritten). Returns whether anything moved and the connection that ended, if one did.
+    pub fn step<F: FnMut(&http1_types::Request, &[u8]) -> Option<http1_types::Response>>(
+        &mut self,
+        ids: &mut rattle_http_shared::sig::LogIds,
+        now: u64,
+        timeout_s: u64,
+        answer: &mut F,
+    ) -> (bool, Option<Link>) {
+        let mut moved = false;
+        if self.link.is_none() {
+            if let Some(sock) = accept_one(&self.listener) {
+                moved = true;
+                self.accepted += 1;
+                self.next_id += 1;
+                let id = self.next_id;
+                let auth = self.auth.clone();
+                match server_link(sock, &mut self.cred, ids, auth.as_slice(), id, now) {
+                    Ok(l) => self.link = Some(l),
+                    Err(_) => self.refused += 1,
+                }
+            }
+        }
+        let mut finished = false;
+        if let Some(l) = self.link.as_mut() {
+            if l.poll(now) {
+                moved = true;
+            }
+            if let Some(req) = l.conn.take_request() {
+                moved = true;
+                self.dispatched += 1;
+                match answer(&req, l.date.as_slice()) {
+                    Some(resp) => l.conn.respond(&resp, now),
+                    None => finished = true,
+                }
+            }
+            if l.done() || now > l.started + timeout_s {
+                finished = true;
+            }
+        }
+        if finished {
+            return (true, self.link.take());
+        }
+        (moved, None)
+    }
+}
+
+/// One request over one client connection: the driver's `check` of the handshake facts (B2's
+/// pinning) runs before the request is submitted; a refused peer is abandoned unsent.
+pub struct Fetch {
+    pub link: Link,
+    pub req: Option<http1_types::Request>,
+    pub response: Option<http1_types::Response>,
+    /// None until the handshake completes; then whether `check` accepted the peer.
+    pub accepted: Option<bool>,
+}
+
+impl Fetch {
+    pub fn new(link: Link, req: http1_types::Request) -> Fetch {
+        Fetch { link, req: Some(req), response: None, accepted: None }
+    }
+
+    pub fn step<C: Fn(&tls_engine::HandshakeFacts) -> bool>(&mut self, now: u64, check: &C) -> bool {
+        let mut moved = self.link.poll(now);
+        if self.accepted.is_none() && self.link.conn.ready_to_submit() {
+            let ok = match self.link.conn.facts() {
+                Some(f) => check(f),
+                None => false,
+            };
+            self.accepted = Some(ok);
+            moved = true;
+            if ok {
+                if let Some(r) = self.req.take() {
+                    self.link.conn.submit(&r, now);
+                }
+            } else {
+                self.link.conn.abandon(now);
+            }
+        }
+        if let Some(r) = self.link.conn.take_response() {
+            self.response = Some(r);
+            moved = true;
+        }
+        moved
+    }
+
+    pub fn done(&self, now: u64, timeout_s: u64) -> bool {
+        self.link.done() || now > self.link.started + timeout_s
+    }
+}
+
+/// enroll's one cooperative loop (PLAN-F revision 2, S5): the origin `srv` serves every
+/// connection (answering with `answer`) while, once `start()` holds (the launcher's
+/// `external.done`), one health request `make` builds runs against it in the same loop. Ends when
+/// that request is done and the origin is idle again, or at `deadline`. Returns the origin's
+/// finished connections, in order, and the health request.
+pub fn origin_with_health<A, S, M, C>(
+    srv: &mut HttpsServer,
+    ids: &mut rattle_http_shared::sig::LogIds,
+    answer: &mut A,
+    start: &S,
+    make: &mut M,
+    check: &C,
+    deadline: u64,
+    timeout_s: u64,
+) -> (Vec<Link>, Option<Fetch>)
+where
+    A: FnMut(&http1_types::Request, &[u8]) -> Option<http1_types::Response>,
+    S: Fn() -> bool,
+    M: FnMut(&mut rattle_http_shared::sig::LogIds, u16, u64) -> Option<Fetch>,
+    C: Fn(&tls_engine::HandshakeFacts) -> bool,
+{
+    let mut ended: Vec<Link> = Vec::new();
+    let mut fetch: Option<Fetch> = None;
+    let mut started = false;
+    loop {
+        let now = now_secs();
+        if now > deadline {
+            break;
+        }
+        let (mut moved, done) = srv.step(ids, now, timeout_s, answer);
+        if let Some(l) = done {
+            ended.push(l);
+        }
+        if !started && start() {
+            started = true;
+            fetch = make(ids, srv.port, now);
+            moved = true;
+            if fetch.is_none() {
+                break;
+            }
+        }
+        let mut fetched = false;
+        if let Some(f) = fetch.as_mut() {
+            if f.step(now, check) {
+                moved = true;
+            }
+            fetched = f.done(now, timeout_s);
+        }
+        if started && fetched && srv.link.is_none() {
+            break;
+        }
+        if !moved {
+            sleep_ms(1);
+        }
+    }
+    if let Some(l) = srv.link.take() {
+        ended.push(l);
+    }
+    (ended, fetch)
 }

@@ -128,7 +128,7 @@ fn run(w: &mut World, max: usize, cut: Option<usize>) -> Result<Outcome, String>
     let anchor = pki_validate::anchor_from_root(w.root.as_slice()).ok_or("anchor")?;
     let ccfg = ClientConfig::new(anchor, b"cat.test").ok_or("client config")?;
     let clog = new_log(&mut w.ids);
-    let mut client = Conn::client(ccfg, clog, client_entropy(w.count), b"cat.test:443", request(b"/check"), NOW);
+    let mut client = Conn::client(ccfg, clog, client_entropy(w.count), b"cat.test:443", NOW);
     let mut got_request: Option<Request> = None;
     let mut got_response: Option<Response> = None;
     let mut left: Option<usize> = None;
@@ -151,6 +151,10 @@ fn run(w: &mut World, max: usize, cut: Option<usize>) -> Result<Outcome, String>
             }
         } else if !client.read_closed() {
             client.net_eof(NOW);
+            moved = true;
+        }
+        if client.ready_to_submit() {
+            client.submit(&request(b"/check"), NOW);
             moved = true;
         }
         if let Some(r) = server.take_request() {

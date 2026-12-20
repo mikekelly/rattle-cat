@@ -12,6 +12,8 @@
 //   `NetWriteCompleted(k)`, k at most the exposure.
 // - `HandshakeComplete` keeps the facts; only then do `AppData` reach E (through the core's
 //   `feed`, which takes the facts) and E's output reach `AppSend` (the core's send functions).
+//   The client's E is opened by the driver's `submit`, after the driver has checked the peer
+//   (B2: pinning before any request byte), or the driver `abandon`s the connection.
 //   `AppData` before it breaks the connection (`Broken::AppDataBeforeHandshake`).
 // - E's output goes to TLS one chunk at a time; if TLS takes nothing (back pressure) the offer
 //   is repeated after the next `net_written`. When E closes (its response sent, or its request
@@ -86,8 +88,9 @@ enum Side {
     SReading(ServerRead),
     /// The server's E after its read phase: responding, failed or closed.
     SWriting(HServer),
-    /// The client's request, waiting for `HandshakeComplete`.
-    CPending(Request),
+    /// The client, waiting for `HandshakeComplete` and then for the driver's `submit` (which
+    /// first checks the peer: B2's pinning happens before any request byte is sent).
+    CWaiting,
     /// The client's E, from its submit until its response is decided.
     CReading(ClientRead),
     /// E has finished.
@@ -180,13 +183,47 @@ impl Conn {
         Some(c)
     }
 
-    /// A client connection: TLS under `cfg` (owning the fresh `log`); once the handshake is
-    /// complete, E's client for authority `auth` submits `req`.
-    pub fn client(cfg: ClientConfig, log: CryptoLog, e: ClientEntropy, auth: &[u8], req: Request, now: u64) -> Conn {
+    /// A client connection: TLS under `cfg` (owning the fresh `log`); E's client for authority
+    /// `auth` is opened by `submit`, once the handshake is complete.
+    pub fn client(cfg: ClientConfig, log: CryptoLog, e: ClientEntropy, auth: &[u8], now: u64) -> Conn {
         let tls = Tls::C(TClient::new(cfg, log, e));
-        let mut c = new_conn(tls, Side::CPending(req), auth);
+        let mut c = new_conn(tls, Side::CWaiting, auth);
         c.start(now);
         c
+    }
+
+    /// Whether the client may `submit` now: the handshake is complete, nothing submitted yet,
+    /// and the connection is still running.
+    pub fn ready_to_submit(&self) -> bool {
+        self.facts.is_some() && matches!(self.side, Side::CWaiting) && !self.finished() && self.alert.is_none() && !self.app_closed
+    }
+
+    /// The client's one request, after the driver has checked the peer (`facts().peer()`). False,
+    /// with nothing sent, unless `ready_to_submit`; a request E cannot encode breaks the
+    /// connection (`Broken::Unencodable`).
+    pub fn submit(&mut self, req: &Request, now: u64) -> bool {
+        if !self.ready_to_submit() {
+            return false;
+        }
+        match ClientRead::submit(self.auth.as_slice(), req) {
+            Some(c) => self.side = Side::CReading(c),
+            None => {
+                self.side = Side::Gone;
+                self.broken = Some(Broken::Unencodable);
+                return false;
+            }
+        }
+        self.pump(now);
+        true
+    }
+
+    /// The client gives up before submitting (the peer failed the driver's check): our
+    /// close_notify, and nothing else is sent.
+    pub fn abandon(&mut self, now: u64) {
+        if let Side::CWaiting = self.side {
+            self.side = Side::Gone;
+        }
+        self.app_close(now);
     }
 
     fn start(&mut self, now: u64) {
@@ -368,7 +405,6 @@ impl Conn {
                 TlsAction::HandshakeComplete(f) => {
                     self.facts = Some(f);
                     completed = true;
-                    self.after_handshake();
                 }
                 TlsAction::AppData(d) => self.on_app_data(d.as_slice(), now),
                 TlsAction::AppEof { close_notify } => {
@@ -383,18 +419,6 @@ impl Conn {
             }
         }
         completed
-    }
-
-    /// The client submits its request once the handshake is complete.
-    fn after_handshake(&mut self) {
-        let side = core::mem::replace(&mut self.side, Side::Gone);
-        match side {
-            Side::CPending(req) => match ClientRead::submit(self.auth.as_slice(), &req) {
-                Some(c) => self.side = Side::CReading(c),
-                None => self.broken = Some(Broken::Unencodable),
-            },
-            other => self.side = other,
-        }
     }
 
     fn on_app_data(&mut self, d: &[u8], now: u64) {
@@ -454,7 +478,7 @@ impl Conn {
                 self.side = Side::SWriting(http);
                 self.on_http(st, now);
             }
-            Side::CPending(_) => {}
+            Side::CWaiting => self.side = Side::Gone,
             Side::Gone => {}
         }
     }
