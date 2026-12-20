@@ -1,0 +1,378 @@
+//! F's signer (rattle-cat docs/PLAN-F.md §2.5; rattle-http INTERFACES.md I4 "The signer", F's
+//! binding "The signer"; THEOREM.md I-R, I-5, I-6).
+//!
+//! - `Signer` owns `RootKey` and `IntermediateKey` by move. Its fields are private and it is not
+//!   `Clone`: nothing outside this crate reaches the keys, and only `bootstrap` makes a `Signer`.
+//! - `bootstrap` makes the three keys, B's three preparations (root serials 1 and 2, intermediate
+//!   serial 1, as A's bootstrap state), signs them through `issue_by_root` twice and
+//!   `issue_by_intermediate` once, and builds A's bootstrap state with exactly those keys and the
+//!   intermediate's DER (which is `None` unless the keys are pairwise distinct, H11). The root key
+//!   is used there and nowhere else (I-R confinement): no other function of this crate names it.
+//! - `execute` consumes one `SignAuthorization`: a fresh `CryptoLog` per execution; before
+//!   signing, the token must be outstanding in A's state and the prepared certificate must be B's
+//!   encoding of the token's TBS under the signer's intermediate (checked here, fail closed); then
+//!   one `Rnd32` and **one** call to B's `issue_by_intermediate`; then A's state update for
+//!   `SignerRun(auth, Produced sig | SignerError)`, or `SignerDrop(auth)` if it did not call.
+//!   The execution's log entry 0 is the production record: proved, `Produced sig` exactly when it
+//!   is the `ok` `(Sign, CertIssue, intermediate public, prepared.tbs, sig)` entry.
+
+#![targets("x86_64-linux")]
+
+use core::marker::Model;
+use cat_acme::{EntryId, IssuerId, Outcome, SignAuthorization, SignerResult, State, Tbs};
+use pki_api::{IssueRefusal, IssuedCertificate};
+use pki_x509::issue::{bootstrap_prepare, IssuerIds, IssuerInfo, PreparedCertificate, SerialAlloc, SerialCounter};
+use rattle_http_shared::keys::{Entropy, IntermediateKey, RootKey, TlsLeafKey};
+use rattle_http_shared::sig::{self, CryptoLog, LogIds};
+use rattle_http_shared::SignError;
+
+ghost { use Rattle.rattle_http_shared.specs.Sig as sg };
+ghost { use Rattle.rattle_http_shared.specs.Msg as msg };
+ghost { use Rattle.rattle_http_shared.types as ht };
+ghost { use Rattle.pki_spec.specs.X509 as x };
+ghost { from native.List use get_elem? };
+
+/// The CA's signing component: both issuer keys, both issuers' information (B's issuer
+/// contexts, fixed by bootstrap) and the intermediate's serial counter. Each key is paired with
+/// its own issuer information, and the counter is the intermediate's.
+#[derive(Drop)]
+pub struct Signer {
+    root: RootKey,
+    inter: IntermediateKey,
+    root_info: IssuerInfo,
+    int_info: IssuerInfo,
+    serials: SerialCounter,
+    ghost paired: { (root_info.5 ≡ root) × (int_info.5 ≡ inter) × (serials.0 ≡ int_info.0) },
+}
+
+impl Model for Signer {
+    ghost Value = {
+        List ℕ × List ℕ × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × ℕ)
+    };
+    ghost Signer = { λ root inter root_info int_info serials. (root, inter, root_info, int_info, serials) };
+}
+
+/// What `bootstrap` hands the server: A's bootstrap state, the `cat.test` TLS leaf key (moved,
+/// for the TLS server), the three certificates' DER, and the bootstrap's log.
+#[derive(Drop)]
+pub struct Boot {
+    state: State,
+    leaf_key: TlsLeafKey,
+    root_der: Vec<u8>,
+    inter_der: Vec<u8>,
+    leaf_der: Vec<u8>,
+    log: CryptoLog,
+}
+
+impl Model for Boot {
+    ghost Value = { specs.twin.State × List ℕ × List ℕ × List ℕ × List ℕ × sg.Log };
+    ghost Boot = { λ state leaf_key root_der inter_der leaf_der log. (state, leaf_key, root_der, inter_der, leaf_der, log) };
+}
+
+impl Boot {
+    /// Its parts: A's state, the `cat.test` key, the root, intermediate and leaf DER, the log.
+    pub fn into_parts(self) -> (State, TlsLeafKey, Vec<u8>, Vec<u8>, Vec<u8>, CryptoLog)
+        ensures { result ≡ self }
+    {
+        let Boot { state, leaf_key, root_der, inter_der, leaf_der, log } = self;
+        (state, leaf_key, root_der, inter_der, leaf_der, log)
+    }
+}
+
+/// Why the signer dropped an authorization without signing (`SignerDrop`).
+#[derive(Drop, Clone, Copy)]
+pub enum Refusal {
+    /// The token is not outstanding in this state (A answers `Stale NoToken`).
+    NotOutstanding,
+    /// The prepared certificate is not B's encoding of the token's TBS under this intermediate.
+    Preparation,
+    /// The entropy gave no signing randomness.
+    Entropy,
+    /// B's `issue_by_intermediate` refused the preparation's binding (nothing signed).
+    Binding,
+    /// The signing wrapper found the log full (nothing signed or recorded). Never, for a
+    /// preparation that B binds to this intermediate (`execute`'s `never_full`): the log is fresh.
+    LogFull,
+}
+
+/// What one execution did.
+#[derive(Drop)]
+pub enum Executed {
+    /// One signing call, which produced this signature; A's production record is at this index;
+    /// the assembled certificate.
+    Produced(Vec<u8>, EntryId, IssuedCertificate),
+    /// One signing call, which failed (never `LogFull`).
+    Failed(SignError),
+    /// No signing call.
+    Dropped(Refusal),
+}
+
+/// A copy of the bytes.
+#[total]
+fn copy(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ bytes.now }
+{
+    let mut out = Vec::new();
+    for &b in bytes {
+        out.push(b);
+    }
+    out
+}
+
+/// Whether two octet strings are equal.
+fn same_bytes(a: &[u8], b: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
+{
+    a == b
+}
+
+/// The 1,952 octets of an ML-DSA-65 public key.
+#[total]
+fn key_array(b: &[u8]) -> [u8; 1952]
+    requires { length b.now ≡ 1952 }
+    ensures { result ≡ b.now }
+{
+    let mut a: [u8; 1952] = [0u8; 1952];
+    a.copy_from_slice(b);
+    a
+}
+
+/// Whether `p` is B's encoding of the abstract leaf TBS `t` under the issuer `i`: recomputed by
+/// B's `leaf_tbs` from `t`'s serial, window, key and one name, and compared octet by octet, with
+/// `p`'s issuer id and serial compared too. Nothing here rests on `encode_tbs` being injective.
+#[partial]
+fn prepared_for(t: &Tbs, p: &PreparedCertificate, i: &IssuerInfo) -> bool
+    ensures { result ≡ true → specs.prepared_for t.now p.now i.now }
+{
+    match t.issuer {
+        IssuerId::Intermediate => {}
+        IssuerId::Root => return false,
+    }
+    prove! { t.now.issuer ≡ specs.twin.Intermediate };
+    if p.issuer() != i.id() {
+        return false;
+    }
+    let serial: u64 = t.serial.value;
+    if serial == 0u64 || p.serial() != serial {
+        return false;
+    }
+    prove! { (serial ≡ t.now.serial.value) × (p.now.2 ≡ t.now.serial.value) };
+    if t.names.len() != 1usize {
+        return false;
+    }
+    let dns: &[u8] = t.names[0].as_slice();
+    if dns.len() > 253usize || t.public.len() != 1952usize {
+        return false;
+    }
+    prove! { t.now.names ≡ [ dns.now ] };
+    let nb: u64 = t.not_before;
+    if nb >= 2524607940u64 {
+        return false;
+    }
+    let now: u64 = nb + 60u64;
+    let ina: u64 = i.not_after();
+    let na: u64 = if now + 86400u64 < ina { now + 86400u64 } else { ina };
+    if na != t.not_after {
+        return false;
+    }
+    prove! { x.leaf_nb now ≡ t.now.not_before };
+    prove! { x.leaf_na (x.info i.now.1 i.now.2 i.now.3 i.now.4) now ≡ t.now.not_after };
+    let key: [u8; 1952] = key_array(t.public.as_slice());
+    prove! { key ≡ t.now.public };
+    let expected: Vec<u8> = pki_x509::leaf_tbs(i.name(), i.key_id(), i.not_before(), ina, serial, now, &key, dns);
+    same_bytes(p.tbs(), expected.as_slice())
+}
+
+impl Signer {
+    /// The intermediate's issuer information, for B's `prepare_leaf`.
+    pub fn int_info(&self) -> &IssuerInfo
+        ensures { result.now ≡ self.now.3 }
+    {
+        &self.int_info
+    }
+
+    /// The next serial of the intermediate (B's counter), for B's `prepare_leaf`: exactly the
+    /// counter's `take`, nothing else changed. A's `next_serial.intermediate` equals the counter
+    /// after bootstrap (`bootstrap`'s `serials`); `execute` checks the serial again before signing.
+    pub fn take_serial(&mut self) -> Option<SerialAlloc>
+        ensures taken {
+            (a : ℕ × ℕ) → result ≡ Some a
+            → (a ≡ self.old.4) × (self.new ≡ (self.old.0, self.old.1, self.old.2, self.old.3, (self.old.4.0, self.old.4.1 + 1)))
+        }
+        ensures exhausted { result ≡ None → self.new ≡ self.old }
+        ensures exhaustion { (result ≡ None) ↔ (2 ^ 63 ≤ self.old.4.1) }
+    {
+        self.serials.take()
+    }
+
+    /// Executes `auth` in A's state `s`, with B's preparation `prepared`, at most once.
+    #[partial]
+    pub fn execute<E: Entropy>(&mut self, ids: &mut LogIds, s: &mut State, auth: SignAuthorization, prepared: PreparedCertificate, e: &mut E) -> (Outcome, CryptoLog, Executed)
+        ensures log { (result.1.id ≡ ids.old.next) × (ids.new.next ≡ ids.old.next + 1) }
+        ensures signer { self.new ≡ self.old }
+        ensures produced {
+            (sig : List ℕ) (k : specs.twin.EntryId) (c : List ℕ × (List ℕ × ℕ × ℕ × List ℕ × ℕ × List ℕ) × List ℕ × ℕ)
+            → result.2 ≡ types.Executed.Produced sig k c
+            → (result.1.entries ≡ [ sg.entry ht.Sign ht.CertIssue self.old.1 (msg.tbs prepared.0) sig true ])
+              × (c ≡ (x.encode_cert prepared.0 87 sig, prepared, sig, 0))
+              × (k.ix ≡ length s.old.records)
+              × (result.0 ≡ specs.twin.Applied)
+              × (specs.op.signer_step s.old (specs.op.SignerRun auth (specs.op.Produced sig)) ≡ (s.new, [], result.0))
+              × specs.prepared_for auth.tbs prepared self.old.3
+              × (prepared.5 ≡ self.old.1) × (prepared.4 ≡ 2)
+        }
+        ensures failed {
+            (err : ht.SignError) → result.2 ≡ types.Executed.Failed err
+            → (err ≢ ht.LogFull)
+              × (result.1.entries ≡ [ sg.entry ht.Sign ht.CertIssue self.old.1 (msg.tbs prepared.0) [] false ])
+              × (result.0 ≡ specs.twin.Applied)
+              × (specs.op.signer_step s.old (specs.op.SignerRun auth specs.op.SignerError) ≡ (s.new, [], result.0))
+              × specs.prepared_for auth.tbs prepared self.old.3
+        }
+        ensures dropped {
+            (why : types.Refusal) → result.2 ≡ types.Executed.Dropped why
+            → (result.1.entries ≡ [])
+              × (specs.op.signer_step s.old (specs.op.SignerDrop auth) ≡ (s.new, [], result.0))
+        }
+        ensures never_full {
+            prepared.5 ≡ self.old.1 → prepared.4 ≡ 2 → result.2 ≡ types.Executed.Dropped types.Refusal.LogFull → ⊥
+        }
+        ensures record {
+            (sig : List ℕ)
+            → get_elem? result.1.entries 0 ≡ Some (sg.entry ht.Sign ht.CertIssue self.old.1 (msg.tbs prepared.0) sig true)
+            → specs.op.signer_step s.old (specs.op.SignerRun auth (specs.op.Produced sig)) ≡ (s.new, [], result.0)
+        }
+    {
+        let mut log: CryptoLog = sig::new_log(ids);
+        if !cat_acme::signer::outstanding(s, &auth) {
+            let out = cat_acme::signer::record_signer_drop(s, auth);
+            return (out, log, Executed::Dropped(Refusal::NotOutstanding));
+        }
+        if !prepared_for(auth.tbs(), &prepared, &self.int_info) {
+            let out = cat_acme::signer::record_signer_drop(s, auth);
+            return (out, log, Executed::Dropped(Refusal::Preparation));
+        }
+        let rnd = match e.draw() {
+            Some(r) => r,
+            None => {
+                let out = cat_acme::signer::record_signer_drop(s, auth);
+                return (out, log, Executed::Dropped(Refusal::Entropy));
+            }
+        };
+        let at: usize = cat_acme::view::record_count(s);
+        let iid: u64 = self.int_info.id();
+        match pki_api::issue_by_intermediate(&mut log, &self.inter, prepared, iid, rnd) {
+            Ok(c) => {
+                let for_a: Vec<u8> = copy(c.signature());
+                let mine: Vec<u8> = copy(c.signature());
+                let out = cat_acme::signer::record_signer_run(s, auth, SignerResult::Produced(for_a));
+                (out, log, Executed::Produced(mine, EntryId { ix: at }, c))
+            }
+            Err(IssueRefusal::Binding) => {
+                let out = cat_acme::signer::record_signer_drop(s, auth);
+                (out, log, Executed::Dropped(Refusal::Binding))
+            }
+            Err(IssueRefusal::Signing(SignError::LogFull)) => {
+                let out = cat_acme::signer::record_signer_drop(s, auth);
+                (out, log, Executed::Dropped(Refusal::LogFull))
+            }
+            Err(IssueRefusal::Signing(err)) => {
+                let out = cat_acme::signer::record_signer_run(s, auth, SignerResult::SignerError);
+                (out, log, Executed::Failed(err))
+            }
+        }
+    }
+}
+
+/// The bootstrap (PLAN-F §2.5; I2 `bootstrap`; A's `bootstrap`): in one fresh log, the root,
+/// intermediate and `cat.test` leaf keys from `e`; B's preparations from `issuers` for the run-id
+/// `run` at `t0` (root serials 1 and 2, intermediate serial 1); the root's self-certificate and the
+/// intermediate signed by `issue_by_root`, the `cat.test` leaf by `issue_by_intermediate`; and A's
+/// bootstrap state over the three public keys and the intermediate's DER. `None` if anything
+/// refuses, or if the three keys are not pairwise distinct (H11, by A's `bootstrap`).
+#[partial]
+pub fn bootstrap<E: Entropy>(issuers: &mut IssuerIds, ids: &mut LogIds, run: &[u8; 16], t0: u64, e: &mut E) -> Option<(Signer, Boot)>
+    ensures issuers { (r : (List ℕ × List ℕ × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × ℕ)) × (specs.twin.State × List ℕ × List ℕ × List ℕ × List ℕ × sg.Log)) → result ≡ Some r → issuers.new ≡ issuers.old + 2 }
+    ensures root_info { (r : (List ℕ × List ℕ × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × ℕ)) × (specs.twin.State × List ℕ × List ℕ × List ℕ × List ℕ × sg.Log)) → result ≡ Some r → r.0.2 ≡ (issuers.old, x.root_name run.now, x.ski r.0.0, t0 - 60, t0 + 86400, r.0.0, 0) }
+    ensures int_info { (r : (List ℕ × List ℕ × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × ℕ)) × (specs.twin.State × List ℕ × List ℕ × List ℕ × List ℕ × sg.Log)) → result ≡ Some r → r.0.3 ≡ (issuers.old + 1, x.int_name run.now, x.ski r.0.1, t0 - 60, t0 + 86400, r.0.1, 1) }
+    ensures serials { (r : (List ℕ × List ℕ × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × ℕ)) × (specs.twin.State × List ℕ × List ℕ × List ℕ × List ℕ × sg.Log)) → result ≡ Some r → r.0.4 ≡ (issuers.old + 1, 2) }
+    ensures state { (r : (List ℕ × List ℕ × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × ℕ)) × (specs.twin.State × List ℕ × List ℕ × List ℕ × List ℕ × sg.Log)) → result ≡ Some r → (cfg : specs.twin.Config) → specs.acme.bootstrap cfg r.0.0 r.0.1 r.1.1 r.1.3 ≡ Some r.1.0 }
+    ensures agree { (r : (List ℕ × List ℕ × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × ℕ)) × (specs.twin.State × List ℕ × List ℕ × List ℕ × List ℕ × sg.Log)) → result ≡ Some r → r.0.4.1 ≡ r.1.0.next_serial.intermediate.value }
+    ensures log_id { (r : (List ℕ × List ℕ × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × ℕ)) × (specs.twin.State × List ℕ × List ℕ × List ℕ × List ℕ × sg.Log)) → result ≡ Some r → r.1.5.id ≡ ids.old.next }
+    ensures chain {
+        (r : (List ℕ × List ℕ × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ) × (ℕ × ℕ)) × (specs.twin.State × List ℕ × List ℕ × List ℕ × List ℕ × sg.Log)) → result ≡ Some r
+        → (t1 : List ℕ) × (t2 : List ℕ) × (t3 : List ℕ)
+          × (r.1.2 ≡ x.encode_cert (x.encode_tbs (x.root_model run.now 1 t0 r.0.0)) 87 t1)
+          × (r.1.3 ≡ x.encode_cert (x.encode_tbs (x.int_model (x.info (x.root_name run.now) (x.ski r.0.0) (t0 - 60) (t0 + 86400)) run.now 2 t0 r.0.1)) 87 t2)
+          × (r.1.4 ≡ x.encode_cert (x.encode_tbs (x.leaf_model (x.info (x.int_name run.now) (x.ski r.0.1) (t0 - 60) (t0 + 86400)) 1 (x.leaf_nb t0) (x.leaf_na (x.info (x.int_name run.now) (x.ski r.0.1) (t0 - 60) (t0 + 86400)) t0) r.1.1 [ 99, 97, 116, 46, 116, 101, 115, 116 ])) 87 t3)
+          × (r.1.5.entries ≡ [
+                sg.entry ht.KeyGen ht.CertIssue r.0.0 [] [] true,
+                sg.entry ht.KeyGen ht.CertIssue r.0.1 [] [] true,
+                sg.entry ht.KeyGen ht.TlsServerCv r.1.1 [] [] true,
+                sg.entry ht.Sign ht.CertIssue r.0.0 (msg.tbs (x.encode_tbs (x.root_model run.now 1 t0 r.0.0))) t1 true,
+                sg.entry ht.Sign ht.CertIssue r.0.0 (msg.tbs (x.encode_tbs (x.int_model (x.info (x.root_name run.now) (x.ski r.0.0) (t0 - 60) (t0 + 86400)) run.now 2 t0 r.0.1))) t2 true,
+                sg.entry ht.Sign ht.CertIssue r.0.1 (msg.tbs (x.encode_tbs (x.leaf_model (x.info (x.int_name run.now) (x.ski r.0.1) (t0 - 60) (t0 + 86400)) 1 (x.leaf_nb t0) (x.leaf_na (x.info (x.int_name run.now) (x.ski r.0.1) (t0 - 60) (t0 + 86400)) t0) r.1.1 [ 99, 97, 116, 46, 116, 101, 115, 116 ]))) t3 true ])
+    }
+{
+    let mut log: CryptoLog = sig::new_log(ids);
+    let root: RootKey = match sig::generate_root(&mut log, e) {
+        Some(k) => k,
+        None => return None,
+    };
+    let inter: IntermediateKey = match sig::generate_intermediate(&mut log, e) {
+        Some(k) => k,
+        None => return None,
+    };
+    let leaf: TlsLeafKey = match sig::generate_tls_leaf(&mut log, e) {
+        Some(k) => k,
+        None => return None,
+    };
+    let root_pub: [u8; 2592] = root.public_key().to_bytes();
+    let int_pub: [u8; 2592] = inter.public_key().to_bytes();
+    let leaf_pub: [u8; 1952] = leaf.public_key().to_bytes();
+    let b = match bootstrap_prepare(issuers, run, t0, &root_pub, &int_pub, &leaf_pub) {
+        Ok(b) => b,
+        Err(_) => return None,
+    };
+    let (p_root, p_int, p_leaf, rinfo, iinfo, counter) = b.into_parts();
+    let rid: u64 = rinfo.id();
+    let iid: u64 = iinfo.id();
+    let r1 = match e.draw() {
+        Some(r) => r,
+        None => return None,
+    };
+    let root_cert: IssuedCertificate = match pki_api::issue_by_root(&mut log, &root, p_root, rid, r1) {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    let r2 = match e.draw() {
+        Some(r) => r,
+        None => return None,
+    };
+    let int_cert: IssuedCertificate = match pki_api::issue_by_root(&mut log, &root, p_int, rid, r2) {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    let r3 = match e.draw() {
+        Some(r) => r,
+        None => return None,
+    };
+    let leaf_cert: IssuedCertificate = match pki_api::issue_by_intermediate(&mut log, &inter, p_leaf, iid, r3) {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    let state: State = match cat_acme::fixture::bootstrap(copy(&root_pub), copy(&int_pub), copy(&leaf_pub), copy(int_cert.der())) {
+        Some(st) => st,
+        None => return None,
+    };
+    let signer = Signer { root: root, inter: inter, root_info: rinfo, int_info: iinfo, serials: counter };
+    let boot = Boot {
+        state: state,
+        leaf_key: leaf,
+        root_der: copy(root_cert.der()),
+        inter_der: copy(int_cert.der()),
+        leaf_der: copy(leaf_cert.der()),
+        log: log,
+    };
+    Some((signer, boot))
+}

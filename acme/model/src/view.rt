@@ -112,6 +112,15 @@ pub fn store_count(s: &State) -> usize
     s.store.len()
 }
 
+/// The number of the signer's production records (the twin's `records`): the index that the
+/// next `SignerRun` record takes, which a `SignCompleted(Signed(sig, e))` names.
+#[total]
+pub fn record_count(s: &State) -> usize
+    ensures { result ≡ length s.now.records }
+{
+    s.records.len()
+}
+
 /// The number of outstanding `SignAuthorization`s that the state records (the twin's `tokens`).
 #[total]
 pub fn token_count(s: &State) -> usize

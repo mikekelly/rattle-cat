@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cat_signer.crate.given use copy-given
+from RattleGenerated.Prelude use List, ℕ, ◌++◌, ◌≡◌
+
+-- What is copied so far, then what is left, is the whole.
+abbrev pub copy {𝓁} : copy-given {𝓁, _}
+copy = record {
+  loop-b = λ now. now.out ++ now.b-iterator ≡ now.bytes.now;
+}

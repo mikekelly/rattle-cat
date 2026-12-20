@@ -1,0 +1,58 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists
+from Rattle.cat_signer.crate.needs use prepared_for-returns-goal, bootstrap-returns-2-clause-agree-goal, bootstrap-returns-2-clause-chain-goal
+from Rattle.cat_acme_twin.specs.State use ApproveAll, Config, State, phase1
+from Rattle.cat_acme_twin.specs.Acme use bootstrap
+from Rattle.cat_acme.contracts use State-read-Hidden
+from Rattle.rattle_http_shared.contracts use keys-TlsLeafKey-read-Hidden, keys-RootKey-read-Hidden, keys-IntermediateKey-read-Hidden, sig-CryptoLog-read-Hidden, sig-LogIds-read-Hidden
+from Rattle.pki_x509.contracts use issue-SerialCounter-read-Hidden, issue-IssuerIds-read-Hidden, issue-IssuerInfo-read-Hidden
+from RattleGenerated.Prelude use List, None, Some, [], ℕ, ◌≡◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc)
+
+-- The octets compared equal, so p's TBS is `leaf_tbs`'s, which is the leaf model of t.
+pub prepared_for-returns {𝓁} : prepared_for-returns-goal {𝓁}
+prepared_for-returns known = λ h.
+  let eq = (known.same_bytes.ensures.value).0 h in
+  let tb = sym known.tbs.ensures.value ∙ eq ∙ known.as_slice-2.ensures.value ∙ known.leaf_tbs-expected.ensures.value in
+  (known.prove,
+   grind only (known.issuer.ensures.value, known.id.ensures.value, known.if-issuer-id.is),
+   known.prove-2.1,
+   (known.as_slice-dns.result.now, known.prove-3,
+    cc only (tb, known.name.ensures.value, known.key_id.ensures.value, known.not_before.ensures.value,
+             known.not_after-ina.ensures.value, known.prove-4, known.prove-5, known.prove-6, known.prove-2.0)))
+
+-- A's bootstrap state, whenever there is one, has the intermediate's next serial at 2.
+pub boot-serial : (cfg : Config) (a b c d : List ℕ) (st : State) → bootstrap cfg a b c d ≡ Some st
+  → st.next_serial.intermediate.value ≡ 2
+boot-serial cfg a b c d st h = grind_qf only (h)
+
+pub bootstrap-returns-2-clause-agree {𝓁} : ⦃the-State-read : State-read-Hidden {𝓁}⦄ → ⦃the-keys-TlsLeafKey-read : keys-TlsLeafKey-read-Hidden {𝓁}⦄ → ⦃the-keys-RootKey-read : keys-RootKey-read-Hidden {𝓁}⦄ → ⦃the-keys-IntermediateKey-read : keys-IntermediateKey-read-Hidden {𝓁}⦄ → ⦃the-sig-CryptoLog-read : sig-CryptoLog-read-Hidden {𝓁}⦄ → ⦃the-sig-LogIds-read : sig-LogIds-read-Hidden {𝓁}⦄ → ⦃the-issue-SerialCounter-read : issue-SerialCounter-read-Hidden {𝓁}⦄ → ⦃the-issue-IssuerIds-read : issue-IssuerIds-read-Hidden {𝓁}⦄ → ⦃the-issue-IssuerInfo-read : issue-IssuerInfo-read-Hidden {𝓁}⦄ → bootstrap-returns-2-clause-agree-goal {𝓁}
+bootstrap-returns-2-clause-agree g known = λ r h.
+  let cfg : Config = phase1 ApproveAll [] [] 0 in
+  let st = known.bootstrap.ensures.value cfg in
+  grind (h, known.in-Some-bootstrap.is, st, boot-serial cfg known.copy.result known.copy-2.result known.copy-3.result known.copy-4.result known.in-Some-bootstrap.field-0 (sym st ∙ known.in-Some-bootstrap.is), known.into_parts-p_root.ensures.value, known.bootstrap_prepare.ensures.ok known.in-Ok.field-0 known.in-Ok.is)
+
+pub bootstrap-returns-2-clause-chain {𝓁} : ⦃the-State-read : State-read-Hidden {𝓁}⦄ → ⦃the-keys-TlsLeafKey-read : keys-TlsLeafKey-read-Hidden {𝓁}⦄ → ⦃the-keys-RootKey-read : keys-RootKey-read-Hidden {𝓁}⦄ → ⦃the-keys-IntermediateKey-read : keys-IntermediateKey-read-Hidden {𝓁}⦄ → ⦃the-sig-CryptoLog-read : sig-CryptoLog-read-Hidden {𝓁}⦄ → ⦃the-sig-LogIds-read : sig-LogIds-read-Hidden {𝓁}⦄ → ⦃the-issue-SerialCounter-read : issue-SerialCounter-read-Hidden {𝓁}⦄ → ⦃the-issue-IssuerIds-read : issue-IssuerIds-read-Hidden {𝓁}⦄ → ⦃the-issue-IssuerInfo-read : issue-IssuerInfo-read-Hidden {𝓁}⦄ → bootstrap-returns-2-clause-chain-goal {𝓁}
+bootstrap-returns-2-clause-chain g known = λ r h.
+  let I1 = known.issue_by_root.ensures.issued known.in-Ok-issue_by_root.field-0 known.in-Ok-issue_by_root.is in
+  let I2 = known.issue_by_root-2.ensures.issued known.in-Ok-issue_by_root-2.field-0 known.in-Ok-issue_by_root-2.is in
+  let I3 = known.issue_by_intermediate.ensures.issued known.in-Ok-issue_by_intermediate.field-0 known.in-Ok-issue_by_intermediate.is in
+  let B = known.bootstrap_prepare.ensures.ok known.in-Ok.field-0 known.in-Ok.is in
+  let G1 = known.generate_root.ensures.made known.in-Some.field-0 known.in-Some.is in
+  let G2 = known.generate_intermediate.ensures.made known.in-Some-generate_intermediate.field-0 known.in-Some-generate_intermediate.is in
+  let G3 = known.generate_tls_leaf.ensures.made known.in-Some-generate_tls_leaf.field-0 known.in-Some-generate_tls_leaf.is in
+  let N = known.new_log-log.ensures.value.0 in
+  let P = known.into_parts-p_root.ensures.value in
+  let K1 = known.to_bytes-root_pub.ensures.value ∙ known.public_key.ensures.value in
+  let K2 = known.to_bytes-int_pub.ensures.value ∙ known.public_key-2.ensures.value in
+  let K3 = known.to_bytes-leaf_pub.ensures.value ∙ known.public_key-3.ensures.value in
+  (I1.0, I2.0, I3.0,
+   cc only (h, I1.1, B.1, P, known.der-2.ensures.value, known.copy-5.ensures.value, K1),
+   cc only (h, I2.1, B.2, P, known.der-3.ensures.value, known.copy-6.ensures.value, K1, K2),
+   cc only (h, I3.1, B.3, P, known.der-4.ensures.value, known.copy-7.ensures.value, K2, K3),
+   cc only (h, I3.2, I2.2, I1.2, G3.1, G2.1, G1.1, N, B.1, B.2, B.3, P, K1, K2, K3))

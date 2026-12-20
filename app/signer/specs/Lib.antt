@@ -1,0 +1,28 @@
+-- The vocabulary of cat_signer's contracts: A's twin (`twin`, `op`, `acme`), and the relation of
+-- a prepared certificate (B) to the abstract TBS of an A `SignAuthorization`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, [], ℕ, ◌∷◌, ◌≡◌
+from Rattle.cat_acme_twin.specs.State use Intermediate, Tbs
+from Rattle.pki_spec.specs.X509 use encode_tbs, info, leaf_model
+
+pub use Rattle.cat_acme_twin.specs.State as twin
+pub use Rattle.cat_acme_twin.specs.Op as op
+pub use Rattle.cat_acme_twin.specs.Acme as acme
+
+-- B's `PreparedCertificate` model: TBS octets, issuer id, serial, subject key, role, issuer key.
+abbrev pub Prepared : Type 0
+Prepared = List ℕ × ℕ × ℕ × List ℕ × ℕ × List ℕ
+
+-- B's `IssuerInfo` model: id, Name, key identifier, notBefore, notAfter, public key, role.
+abbrev pub Info : Type 0
+Info = ℕ × List ℕ × List ℕ × ℕ × ℕ × List ℕ × ℕ
+
+-- p is B's encoding of the abstract leaf TBS t under the issuer i: t is the intermediate's, p is
+-- prepared under i's id with t's serial, t names exactly one DNS name n, and p's TBS octets are
+-- exactly `encode_tbs` of the leaf model of i with t's serial, window, key and name.
+abbrev pub prepared_for : Tbs → Prepared → Info → Type 0
+prepared_for t p i =
+  (t.issuer ≡ Intermediate) × (p.1 ≡ i.0) × (p.2 ≡ t.serial.value)
+  × ((n : List ℕ) × (t.names ≡ [ n ])
+     × (p.0 ≡ encode_tbs (leaf_model (info i.1 i.2 i.3 i.4) t.serial.value t.not_before t.not_after t.public n)))
