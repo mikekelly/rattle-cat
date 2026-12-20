@@ -13,7 +13,7 @@ I2/I4 and RFC 8555, never from `cat_acme`. Files: `specs/State.antt` (vocabulary
 
 | Row | Twin definition | Source |
 |---|---|---|
-| X expiry | `Acme.expire` = `expire_orders` ∘ `expire_authzs`, each order/authz judged on the pre-expiry state (`expire_order`, `expire_authz`, `authz_due`, `any_due`); applied first by `Acme.step` | ACME.md "Statuses"; I4 "Expiry"; RFC 8555 §7.1.3 `expires`, §7.1.6 |
+| X expiry | `Acme.expire` = `expire_orders`, `expire_authzs`, `expire_challenges` (rev 2: a pending or processing challenge of a due authorization becomes `invalid`), each judged on the pre-expiry state; applied first by `Acme.step` to A's inputs only (`prepare`: the signer's inputs are not timed, rev 2) | ACME.md "Statuses"; I4 "Expiry"; RFC 8555 §7.1.3 `expires`, §7.1.6 |
 | R1 newAccount | `Acme.new_account` (via `key_request … NewAccount`) | RFC 8555 §7.3, §7.3.1 (existing key → 200, fields ignored); ACME.md row 14; I4 H11 |
 | R2 newOrder | `Acme.new_order`, `create_order`, `one_name` | RFC 8555 §7.4 (201), §6.7 `rejectedIdentifier`; ACME.md "newOrder is not idempotent"; H12 |
 | R3 account | `account_request … (GetAccount b)` | RFC 8555 §7.3, §6.3 POST-as-GET; ACME.md row 13 |
@@ -23,20 +23,22 @@ I2/I4 and RFC 8555, never from `cat_acme`. Files: `specs/State.antt` (vocabulary
 | R10 finalize | `Acme.finalize` → `finalize_csr` → `accept_finalize`; `known_keys`, `all_authzs_valid`, `outstanding` | RFC 8555 §7.4 (`orderNotReady`, `badCSR`); I4 "Finalize", "The policy request"; I2 `verify_csr` prohibited set; H10 |
 | R11 | `account_request … OtherOperation`, `key_request` for non-newAccount routes | PLAN §A.4 R11 |
 | C | `Acme.challenge_result`, `challenge_applies`, `order_after_valid`, `order_after_invalid` | RFC 8555 §7.1.6, §7.5.1; ACME.md "challenge_validation" |
-| P1, P1a, P1b | `Op.policy_result` → `Op.approve` (`allocate`, `reservation_of`, `leaf_tbs`, `tbs_window`, `p1_state`, `token_of`) | I4 "Policy results", "Approval", "The signing effect"; I2 `prepare_leaf` window `(now − 60, min (now + 86400) not_after)` |
+| P1, P1a, P1b | `Op.policy_result` → `Op.approve` (`allocate`, `reservation_of`, `leaf_tbs`, `tbs_window`, `p1_state`, `token_of`). P1a (serial exhausted, checked first) → `NoSerial`; P1b (no window) → `PrepFailed` (rev 2): approval recorded, serial burned, no reservation or token, order error `serverInternal` | I4 "Policy results", "Approval", "The signing effect"; I2 `prepare_leaf` window `(now − 60, min (now + 86400) not_after)`; Astra S1 |
 | P2 | `Op.deny` | I4 H8; ACME.md "Issuance policy denies" |
 | P3 | `Op.policy_lost` | ACME.md injection `before_reservation` |
 | P4 | `Op.sign_executed` (guard `Op.invoked`) | I4 "What A's transition sees"; A-CR1 |
 | P5 | `Op.sign_not_executed` (guard `Op.not_invoked`) | I4; ACME.md `after_reservation` |
 | P6 | `Op.sign_completed … Signed` → `commit_if` → `commit` (guard `entry_matches`/`record_matches`) | I4 "Commit"; H5 |
 | P7 | `Op.sign_completed … SignFailed` (guard `failed_record`) | ACME.md "Signing fails definitely" |
-| P8 | `Op.sign_completed … SignUncertain` | ACME.md `after_signing`; H4 |
+| P8 | `Op.sign_completed … SignUncertain`, guard `ok_record` (rev 2: an `ok` production record of op with the reservation's TBS, else `Stale Mismatch`) | ACME.md `after_signing`; H4; Astra B1 |
 | P9 | `Op.reconcile … FoundSignature` → `commit_if` | I4 "Reconcile(op, FoundSignature(e))" |
 | P10 | `Op.reconcile … NotSigned` (guard `not_invoked`) | I4 "Reconcile(op, NotSigned)" |
 | P0 | `Op.with_op` (unknown → `Stale NoSuchId`, wrong stage → `Stale WrongStage`), every other failed guard → `Stale Mismatch` | PLAN §A.4 P0; I4 H3 |
 | S | `Op.signer_step` (`SignerRun`, `SignerDrop`, `token_for`, `without`, `run_record`) | PLAN §A.3 "The signer as environment"; I4 "The signer", "Dropping a token" |
 | Counters | `Op.actions`, `Op.successes` (from history and records); `Op` fields `emitted`, `acks`, `signatures`, `commits`; `Acme.counters` | PLAN §A.3; I4 "Counters"; A-CR1 |
-| Bootstrap | `Acme.bootstrap`, `bootstrap_state` | PLAN §A.3; I4 H11, H2 |
+| Bootstrap | `Acme.bootstrap cfg root inter leaf ider`, `bootstrap_state`; `ider` is the intermediate's DER, kept as `State.intermediate_der` (rev 2) | PLAN §A.3; I4 H11, H2; Astra B2 |
+| Cert chain | `Acme.chain s k = [Leaf store[k].cert, IssuerDer intermediate_der]` (rev 2) | ACME.md "Resources"; Astra B2 |
+| Effects | `EvaluatePolicy(PolicyRequest)` carries the stored request itself; `ValidateChallenge(c, attempt, token, account key)`; the challenge token comes with newOrder from F and is stored in the challenge (rev 2) | I4 effects; PROFILE ACME profile; Astra B2 |
 | `run` | `Acme.run` over `List Event` (`Event { input; now }`) | PLAN §A.5 |
 
 ### A.2 Decisions the table left open
@@ -58,8 +60,10 @@ I2/I4 and RFC 8555, never from `cat_acme`. Files: `specs/State.antt` (vocabulary
    `400 accountDoesNotExist`; on every other route but newAccount, R11's `400 malformed` (before
    R3–R10's 404/403). `ByAccount` on newAccount is R1's `400 malformed`. `NewAccount` takes its key
    from the principal (the `jwk`); it has no payload of its own.
-5. **Effects.** `EvaluatePolicy(op)` carries the OperationId (the request is stored by it);
-   `ValidateChallenge(c, attempt)` carries no key authorization (F computes it). Both as PLAN §A.4.
+5. **Effects (rev 2, Astra B2).** `EvaluatePolicy` carries the stored `PolicyRequest`;
+   `ValidateChallenge` carries the challenge, the attempt, the challenge token (supplied by F with
+   newOrder: F's obligation, 32 random bytes) and the account key, from which F computes the key
+   authorization.
 6. **Order errors.** P1a, P1b, P3, P5, P7 and P10 set `error serverInternal`; P2 sets
    `unauthorized`; expiry and a failed challenge set **no** order error (the challenge carries
    `unauthorized`). So "invalid by denial" (H8) is `order.error = Some unauthorized`. If F renders
@@ -75,8 +79,10 @@ I2/I4 and RFC 8555, never from `cat_acme`. Files: `specs/State.antt` (vocabulary
 10. **Signer.** `SignerRun`/`SignerDrop` remove every token of op (`without`); the record's `op` is
     the input's op. A disabled signer input is `Stale NoToken`.
 11. **Expiry** is one simultaneous step on the pre-expiry state: an order expires at its own
-    `expires` if `pending`/`ready`, or if `pending` with a due authorization. It is idempotent and
-    monotone (`Retry.expire-twice`).
+    `expires` if `pending`/`ready`, or if `pending` with a due authorization; a pending or
+    processing challenge of a due authorization becomes `invalid` (rev 2). It is idempotent and
+    monotone (`Retry.expire-twice`). The signer's inputs apply no expiry (rev 2); RETRY is stated
+    for A's inputs.
 12. **Commit** when the order is missing leaves orders unchanged; unreachable (Link `InvL`).
 
 ### A.3 Defects found in the table
@@ -88,3 +94,23 @@ needed these facts, which the table implies but does not state; they are now pro
 an order that is `pending` or `ready` has no operation (`InvL`); a `PolicyPending` operation has no
 decision, no reservation and `emitted = 0` (`q6`, `q7`); a `Deny` decision is only at `Denied`
 (`q8`); an operation's CSR key is the CSR-key list's entry at its index (`InvK`).
+
+### A.4 Revision 2 (after Astra's plan review, `781aef2` "Op.antt rev 2")
+
+B1 (P8 guard), S1 (P1b `PrepFailed`, P1a first), B2 (effect contents, challenge token, chain),
+S2.1 (untimed signer inputs), S2.2 (challenge expiry). Traces: `b1_*`, `p1a_stage`, `p1b_stage`,
+`deadline_*`, `signer_untimed`, `success_chain` (twin `Kats.antt`); S5 traces in
+`acme/laws/specs/Traces.antt`.
+
+### A.5 Injection point × operation (ACME.md "Failure injection points"; Astra S5)
+
+| Point | Operations it applies to | In the twin |
+|---|---|---|
+| `before_authenticate` | every POST | no transition (F refuses before A): the lifecycle state is unchanged; no event in `es` |
+| `after_nonce_invalidate` | every POST | no transition, as above; F proves the old-nonce refusal and fresh-nonce retry (RETRY is A's side) |
+| `before_reservation` | finalize | `PolicyLost` (P3): traces `lost`, `before_reservation_*` |
+| `after_reservation` | finalize | `SignerDrop` then `SignNotExecuted` (P5): `after_reservation_*` |
+| `after_signing` | finalize | `SignerRun Produced`, `SignExecuted`, `SignCompleted Uncertain` (P8): `uncertain_*` |
+| `response_delivery` | every POST | a lost reply; the state is the committed one: `lost_reply_*` (R5 then R9, no second finalize) |
+| `challenge_validation` | challenge response | `ChallengeResult Invalid` (C): `challenge_validation_*` |
+| any point | newAccount, newOrder, reads | not applicable but the two authentication points and `response_delivery` |
