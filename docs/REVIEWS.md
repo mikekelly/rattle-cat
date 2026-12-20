@@ -43,3 +43,34 @@ re-proved after the twin's revision 2. Nothing proved against revision 1 is clai
 | M1 | Claims plan | **Fixed.** The laws crate is linked into the proved driver `acmecli`; README claims table with Open rows. |
 | M2 | Config domain | The laws hold for **every** `cfg` (stronger than a well-formed-config premise); small-limit configurations appear only in traces. |
 | M3 | Wording | **Fixed.** |
+
+## A-R2: Astra 6.3 (high), focused re-review of revision 2 and the artefacts built against it
+
+**What was reviewed.** `rattle-cat@cc60c75`: PLAN.md revision 2, this file's A-R1 disposition,
+the twin, the laws, the Rattle model, the driver, the traces and the plants. **The run:**
+`/home/ubuntu/code/rattle/logs/astra-cat-plan-r2/`, read-only, 17:21–17:27 UTC. No builds or tests
+were run by Astra.
+
+**Verdict: "A0 not released."** Credited: the corrected P8 guard, the ownership-qualified H10,
+operation uniqueness, the historical finalize and denial witnesses, and the whole-state refinement
+("no precondition, reachability premise or lifecycle projection"); no reachable duplicate
+issuance found; no driver path that bypasses the proved transition for timed inputs; the
+disposable-copy procedure meets the convention. Astra also judged that A-R1's disposition above
+overstated several items as "fixed": the table below supersedes it where they differ.
+
+| A-R2 | Finding | Disposition |
+|---|---|---|
+| B1 | A-CR1 still unapproved | **Open** (orchestrator). The claims table keeps "H1 under frozen I4" Open. |
+| B2 | Resource contracts inconsistent with PROFILE (`/directory`), incomplete (examples, payloads, cursor, problems, `WWW-Authenticate`), A-CR2/A-CR3 not filed | **Fixed in PLAN.md §R** (revision 3) and **filed** (`rattle-http@ba8d1a0`); the byte-exact rendering is F's Wave 3 plan. |
+| B3 | No theorem tying an emitted `Sign` to the approval, request, reservation, counter and token; effect-level `DenyAll`; H7 from an actual `Sign`; global sums | **Assigned** to worker T (laws revision 3); status in the final report and `docs/PROOFS.md`. |
+| B4 | Preparation completeness assumed; assembly failure vs `H4-resolution`; issuer binding; verified-input log relation | **Fixed in the twin and plan**: B-CR1's domain in `tbs_window` (`f748bec`), B-CR5's infallible assembly (no failure row; H4 unchanged), B-CR6's issuer binding, the log relation (PLAN.md §A.10). Provider proofs Open. |
+| B5 | Plant 4 changes only a counter; no implementation plants | **Implementation plants m1–m9 done** (`cb6da1c`, all refused by the refinement proof); a real `Sign`-effect denial plant assigned to worker T. |
+| B6 | `lost_reply` sends a finalize after the loss; driver coverage below the known answers; the launcher's recovery check is a subsequence | **Assigned**: R splits the traces and adds the missing driver sequences; F's launcher check made exact (B4 worker). |
+| S1 | Law-by-law gaps (deferred replies vacuous for errors, supplied entry, H4 over a suffix, H6 history prefix, H3 disabled signer, overflow response, closed config) | **Assigned** to worker T. |
+| S2 | `transition` refines timed A inputs; signer refinement is separate | **Fixed** (wording, PLAN.md §A.6/revision 3). |
+| S3 | A held authorization could be consumed against another state's token for the same op | **Fixed in the twin** (`f748bec`: signer inputs carry the whole token, enabled only for that exact outstanding token); R re-proves the signer functions. |
+| S4 | Driver: disabled-signer branch unspecified, diagnostic reads, cleanup | **Assigned** to R (a specified helper; documentation). |
+| S5 | Plants 1, 4, 9 witnesses; PROOFS.md wording | **Assigned** to T. |
+| S6 | Manifest mismatch still launches; evidence projection | **Assigned** (launcher refuses before launch); projection in PLAN.md revision 3. |
+| M1 | README claims table missing | **Fixed** (README "Workstream A"). |
+| M2, M3 | Revision-1 vocabulary; error kinds and configuration | **Fixed** (PLAN.md revision 3). |
