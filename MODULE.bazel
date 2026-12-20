@@ -36,8 +36,8 @@ local_path_override(
     path = "../rattle-http1",
 )
 
-# D2's TLS engines (F-M6, the HTTPS adapter `cat_https`): rattle-tls at acb9b6e (CR-6, handed to
-# F), its own transitive pins restated below (rattle-tls MODULE.bazel at acb9b6e).
+# D2's TLS engines (F-M6, the HTTPS adapter `cat_https`): rattle-tls at 698a395 (D2 closed, CR-6; was
+# acb9b6e), its own transitive pins restated below (unchanged at 698a395).
 # F-M5: C, the JOSE profile (rattle-jose 89585d3).
 bazel_dep(name = "rattle_jose")
 local_path_override(
