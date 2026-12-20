@@ -19,9 +19,11 @@ from Rattle.cat_acme_twin.specs.Op use
     PolicyLost, SignExecuted, SignNotExecuted
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ByAccount, ChallengeResult, Input, OpIn, Request, RespondChallenge, SignerIn, authz_pending_at, chal_is_pending,
-    expire, owner_of_challenge, prepare, same_account, step, u64_limit, NewOrder, ChallengeResult
+    expire, owner_of_challenge, prepare, same_account, step, u64_limit, NewOrder, ChallengeResult, Operation,
+    NewAccount, GetAccount, GetOrders, GetOrder, GetAuthz, GetChallenge, GetCert, Finalize, OtherOperation
 from Rattle.cat_acme_laws.specs.Serials use sign_of
 from Rattle.cat_acme_laws.specs.Steps use is_stale
+from Rattle.cat_acme_laws.specs.Retry use RETRY
 from Rattle.cat_acme_laws.specs.Inv1 use req-old, input_op
 from Rattle.cat_acme_laws.specs.Link use bytes_eqb-refl
 
@@ -202,3 +204,33 @@ signless cfg s (SignExecuted o) now h = grind_qf only (h)
 signless cfg s (SignNotExecuted o) now h = grind_qf only (h)
 signless cfg s (SignCompleted o c) now h = grind_qf only (h)
 signless cfg s (Reconcile o f) now h = grind_qf only (h)
+
+-- ---- Reads (A-R4 B1): a lost reply to a read is recovered by repeating it
+
+abbrev pub is_read : Operation → Bool
+is_read NewAccount = false
+is_read (NewOrder ns tok) = false
+is_read (GetAccount b) = true
+is_read (GetOrders b) = true
+is_read (GetOrder o) = true
+is_read (GetAuthz z) = true
+is_read (GetChallenge c) = true
+is_read (RespondChallenge c) = false
+is_read (GetCert k) = true
+is_read (Finalize o der) = false
+is_read OtherOperation = false
+
+-- Every read (R3 GetAccount, R4 GetOrders, R5 GetOrder, R6 GetAuthz, R7 GetChallenge, R9 GetCert),
+-- by any principal, leaves the state expired at `now` and nothing else, with no effect; repeating
+-- it at the same time gives the same step (same state, effects and reply); repeating it later, at
+-- t2 ≥ now, gives exactly the step of the original state at t2.
+pub reads-preserve : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → is_read q.operation ≡ true
+  → ((step cfg s (Request q c) now).0 ≡ expire now s) × ((step cfg s (Request q c) now).1 ≡ [])
+    × (step cfg (step cfg s (Request q c) now).0 (Request q c) now ≡ step cfg s (Request q c) now)
+    × ((t2 : ℕ) → now ≤ t2 → step cfg (step cfg s (Request q c) now).0 (Request q c) t2 ≡ step cfg s (Request q c) t2)
+reads-preserve cfg s q c now h =
+  let st : (step cfg s (Request q c) now).0 ≡ expire now s = grind_qf only (h) in
+  (st, grind_qf only (h),
+   subst (λ x. step cfg x (Request q c) now ≡ step cfg s (Request q c) now) (sym st) (RETRY cfg s (Request q c) now now refl (omega)),
+   λ t2 le. subst (λ x. step cfg x (Request q c) t2 ≡ step cfg s (Request q c) t2) (sym st) (RETRY cfg s (Request q c) now t2 refl le))
