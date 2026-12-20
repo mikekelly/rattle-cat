@@ -109,3 +109,38 @@ implementation to be retained.
 | S4 | The lost finalize event under-checked | **Fixed** (`779e937`). |
 | S5 | Projection: P9 `uncertain→committed`, challenge `pending→invalid`, ordered sequences | **Fixed in PLAN.md**; the launcher's ordered check: B4 worker. |
 | M1–M3 | Records out of date; README claims and reproduction; stale references | **Fixed** in PLAN.md and README (`dceede8`); model references: worker R; SPEC-REVIEW wording: worker T. |
+
+## A-R4: Astra 6.3 (high), third focused re-review of revision 4
+
+**What was reviewed.** `rattle-cat@a84091f` against A-R3 and `rattle-http@f44d6d7`. **The run:**
+`/home/ubuntu/code/rattle/logs/astra-cat-plan-r4/`, read-only, 18:09–18:15 UTC. The lead's own
+rebuild at `a84091f`: build exit 0, `acmecli` `d4782e02…6de7`, 33 traces / 455 checks, 74 harness
+tests, 23 plant patches, no proof escapes.
+
+**Verdict: "A0 not released"**, on one material condition. Credited: A-R3 B2 (implementation
+plants m2b, m4b) and S4 resolved; the transition table "substantially met"; no reachable duplicate
+issuance, successful finalize before commit, or denial-generated signing effect; twin, laws, model
+and driver to be retained. Astra would release A0 after **a short corrective revision of three
+items**, and explicitly does not require another rewrite of H1–H12, the event-count equality,
+provider proofs, the production signer, or schema v2 before A0:
+
+1. **B1, the injection matrix's authentication columns** (`docs/SPEC-REVIEW.md`): `before_authenticate`
+   must leave the nonce **usable** (only `after_nonce_invalidate` consumes it, then `badNonce` and a
+   retry with the fresh nonce); and the delivery-loss cells for R3–R7 and R9 need matching
+   witnesses (owner-read retries or a common read-preservation lemma).
+2. **B2 and S1, specification synchronization** (`docs/PLAN.md` §R, §A.3 vocabulary): `415` as
+   `malformed` problem+json with a fixed detail and a fresh nonce (PROFILE requires problem
+   documents); `termsOfServiceAgreed` of either Boolean value; a concrete directory example; the
+   superseded placeholder example removed; `CsrLogFull`, the preparation vocabulary and
+   `issuer_not_after` in the state sketch; R4's visible list (the driver's diagnostic shows invalid
+   orders too).
+3. **M1–M3, records**: remaining current wording that presents approved requests as pending; the
+   README's claims for the eleven-plant implementation campaign, H9's scope and signer isolation;
+   obsolete helper descriptions.
+
+Should-fix items (not release conditions): the launcher's ordered-sequence check now refuses
+legitimate orphan orders (S6); cross-state signer association remains a production obligation
+(S4); event accounting is bounds, not equality (S3).
+
+**Disposition.** Per the orchestrator's instruction for this session, no further round was
+started: these three items are the work that releases A0.

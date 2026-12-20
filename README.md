@@ -30,9 +30,10 @@ The frozen design is in rattle-http's `docs/`. The theorem these cases test is
 //acme/laws:cat_acme_laws //acme/model:cat_acme //cli:acmecli 9>&-'` (exit 0), then
 `python3 -I tests/acme_traces.py` and `python3 -I tests/mutations.py --check`. Compiler SHA-256
 `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0` (Rattle
-`3237c1496bb7566637d2bacf51c67d8c984d4e56`). **Last lead-reproduced result** at rattle-cat `6eda2cb`:
-build exit 0, `acmecli` SHA-256 `0d6977f614568851916a328e8bd1c43bfb862de75553867517f156298f093e25`,
-30 traces and 414 checks, 65 harness tests, 21 plant patches matching once, no proof escapes. The driver `bazel-bin/cli/acmecli` links the laws crate, so the
+`3237c1496bb7566637d2bacf51c67d8c984d4e56`). **Last lead-reproduced result** at rattle-cat `a84091f`:
+build exit 0, `acmecli` SHA-256 `d4782e02d92b04163440f17aeab3b731fb4a26f7ae80a16c6edf0d9d0fa26de7`,
+33 traces and 455 checks, 74 harness tests, 23 plant patches matching once (twin 1–12;
+implementation m1–m9, m2b, m4b), no proof escapes. The driver `bazel-bin/cli/acmecli` links the laws crate, so the
 laws are in its verdict's closure. The traces use fixture keys and an explicit fixture clock; no
 entropy is involved.
 
