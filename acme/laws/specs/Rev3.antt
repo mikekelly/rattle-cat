@@ -12,7 +12,7 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at
 from Rattle.cat_acme_twin.specs.State use
     AccountId, ApprovedLeafProfile, Approve, ChallengeId, Challenge, Config, Csr, CsrError, DenyAll, EntryId, Executed,
     bytes_eqb, Fail, HistEntry, Invoked, Mismatch, NoToken, NotInvoked, Op, OpId, Reply, State, Stale, Token, Uncertain,
-    serverInternal, stage_is, PolicyPending, Deny, decide, Reservation
+    serverInternal, stage_is, PolicyPending, Deny, decide, Reservation, op_at
 from Rattle.cat_acme_twin.specs.Op use
     FoundSignature, OpInput, PolicyResult, Reconcile, SignCompleted, Signed, SignerDrop, SignerInput, SignerResult,
     SignerRun, entry_matches, has_token, SignCompleted, SignNotExecuted, SignExecuted, PolicyLost, op_step, signer_step, Window, tbs_window, token_of, reservation_of,
@@ -22,7 +22,7 @@ from Rattle.cat_acme_twin.specs.Acme use
     expire, owner_of_challenge, prepare, same_account, step, u64_limit, NewOrder, ChallengeResult
 from Rattle.cat_acme_laws.specs.Serials use sign_of
 from Rattle.cat_acme_laws.specs.Steps use is_stale
-from Rattle.cat_acme_laws.specs.Inv1 use req-old
+from Rattle.cat_acme_laws.specs.Inv1 use req-old, input_op
 from Rattle.cat_acme_laws.specs.Link use bytes_eqb-refl
 
 -- DenyAll (effect level): under `DenyAll` no step, from any state, emits a `Sign`.
@@ -192,3 +192,13 @@ fields-step cfg s (OpIn (SignExecuted o)) now k p p' e e' = (grind (e, e', at_se
 fields-step cfg s (OpIn (SignNotExecuted o)) now k p p' e e' = (grind (e, e', at_set_same, at_set_other, at_bound), grind (e, e', at_set_same, at_set_other, at_bound))
 fields-step cfg s (OpIn (SignCompleted o c)) now k p p' e e' = (grind (e, e', at_set_same, at_set_other, at_bound), grind (e, e', at_set_same, at_set_other, at_bound))
 fields-step cfg s (OpIn (Reconcile o ff)) now k p p' e e' = (grind (e, e', at_set_same, at_set_other, at_bound), grind (e, e', at_set_same, at_set_other, at_bound))
+
+-- An operation input for an operation that does not exist emits nothing.
+pub signless : (cfg : Config) (s : State) (x : OpInput) (now : ℕ) → op_at s (input_op x) ≡ None
+  → sign_of (step cfg s (OpIn x) now).1 ≡ None
+signless cfg s (PolicyResult o d) now h = grind_qf only (h)
+signless cfg s (PolicyLost o) now h = grind_qf only (h)
+signless cfg s (SignExecuted o) now h = grind_qf only (h)
+signless cfg s (SignNotExecuted o) now h = grind_qf only (h)
+signless cfg s (SignCompleted o c) now h = grind_qf only (h)
+signless cfg s (Reconcile o f) now h = grind_qf only (h)

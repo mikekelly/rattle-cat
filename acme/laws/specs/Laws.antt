@@ -26,11 +26,13 @@ from Rattle.cat_acme_laws.specs.Counts use ok-successes, two-ok, toks, drops, in
 from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some, at_bound, at_set_same, at_set_other
 from Rattle.cat_acme_laws.specs.Steps use is_stale
 from Rattle.cat_acme_laws.specs.Serials use sign-none, InvS, invs-all, invs-bootstrap, next_of, sign-step, sign_of
-from Rattle.cat_acme_laws.specs.Denial use InvD2, deny_ok, deny-is, invalid-is, unauth-is, invd2-run, is_deny, InvD, denied-sound, invd-run, q8
+from Rattle.cat_acme_laws.specs.Denial use os-none, InvD2, deny_ok, deny-is, invalid-is, unauth-is, invd2-run, is_deny, InvD, denied-sound, invd-run, q8
 from Rattle.cat_acme_laws.specs.Prep use prepare-cases
-from Rattle.cat_acme_laws.specs.Sums use gsum, gsum-le, gsum-bound
+from std.List use append-nil, append_assoc
+from Rattle.cat_acme_laws.specs.Sums use gsum, gsum-le, gsum-bound, esum, esum-diff, esum-ext, esum-bound
 from native.Nat use zero-add
-from Rattle.cat_acme_laws.specs.Rev3 use Emits, emits, denyall-no-sign
+from native.Bool use eqb-eq-true_iff
+from Rattle.cat_acme_laws.specs.Rev3 use Emits, emits, denyall-no-sign, signless
 from Rattle.cat_acme_laws.specs.History use run-append, run-not-pp, InvR, invr-run, Same, step-same, approved, created, decided, deny-step, prefix-mono, run-frozen, run-split
 from Rattle.cat_acme_laws.specs.Accept use accepted-finalize, H9-deferred
 from Rattle.cat_acme_laws.specs.Uncertain use InvU, invu-run, q9, q9-new, q9-self, uok
@@ -47,7 +49,7 @@ from Rattle.cat_acme_laws.specs.Orders use InvK, InvO, invk-run, invo-run, invo-
 from Rattle.cat_acme_laws.specs.Sound use bytes_eqb-sound, names_eqb-sound, tbs_eqb-sound
 from Rattle.cat_acme_laws.specs.Keys use csr-unknown, Inv11, inv11-all, inv11-bootstrap, issuer_leaf, keys-fixed
 from Rattle.cat_acme_laws.specs.Deny use Inv8, approves, inv8-all
-from Rattle.cat_acme_laws.specs.Inv1 use input_op, req-old, Inv1, OpOk, bootstrap-is, inv1-all, inv1-bootstrap, oid
+from Rattle.cat_acme_laws.specs.Inv1 use op-len, op-other, input_op, req-old, Inv1, OpOk, bootstrap-is, inv1-all, inv1-bootstrap, oid
 
 -- H1: for every operation (its id is its index i), at every state reached:
 --   commits ≤ signatures ≤ sign_successes ≤ sign_actions ≤ sign_effects_emitted ≤ 1,
@@ -979,3 +981,147 @@ pub H12-production : (pol : Policy) (na : ℕ) (root inter leaf ider : List ℕ)
 H12-production pol na root inter leaf ider s0 es b =
   let h = H12 (production pol na) root inter leaf ider s0 es b in
   (refl, λ j x e. (h.0 j x e).0, λ k z e. (h.1 k z e).0, λ i p e. ((h.2 i p e).0, (h.2 i p e).2), h.3)
+
+-- ---- Sign events counted over the input sequence (A-R3 S1)
+
+abbrev pub sign_for : OpId → Option Token → ℕ
+sign_for o None = 0
+sign_for o (Some t) = cond (eqb t.op.ix o.ix) 1 0
+
+abbrev pub is_some_t : Option Token → ℕ
+is_some_t None = 0
+is_some_t (Some t) = 1
+
+-- The number of steps of es, run from s, that emit a `Sign` for operation o; and for any.
+abbrev pub signs_for : Config → OpId → State → List Event → ℕ
+signs_for cfg o s [] = 0
+signs_for cfg o s (e ∷ es) = sign_for o (sign_of (step cfg s e.input e.now).1) + signs_for cfg o (step cfg s e.input e.now).0 es
+
+abbrev pub signs : Config → State → List Event → ℕ
+signs cfg s [] = 0
+signs cfg s (e ∷ es) = is_some_t (sign_of (step cfg s e.input e.now).1) + signs cfg (step cfg s e.input e.now).0 es
+
+abbrev pub em : State → OpId → ℕ
+em s o = elim (get_elem? s.ops o.ix) [ None ↦ 0 | Some p ↦ p.emitted ]
+
+pub em-step : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (pre : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0 → (o : OpId) (e : Event)
+  → sign_for o (sign_of (step cfg (run cfg s0 pre) e.input e.now).1) + em (run cfg s0 pre) o
+    ≤ em (step cfg (run cfg s0 pre) e.input e.now).0 o
+em-step cfg root inter leaf ider s0 pre b o e =
+  mono (sign_of (step cfg (run cfg s0 pre) e.input e.now).1) refl
+  where
+    -- no Sign for o: emitted never decreases
+    keep : em (run cfg s0 pre) o ≤ em (step cfg (run cfg s0 pre) e.input e.now).0 o
+    keep = g (get_elem? (run cfg s0 pre).ops o.ix) refl
+      where
+        g : (y : Option Op) → get_elem? (run cfg s0 pre).ops o.ix ≡ y
+          → em (run cfg s0 pre) o ≤ em (step cfg (run cfg s0 pre) e.input e.now).0 o
+        g None r = grind only (r)
+        g (Some p) r =
+          let h6 = H6 cfg root inter leaf ider s0 pre b e.input e.now in
+          let f = has_some (step cfg (run cfg s0 pre) e.input e.now).0.ops o.ix (omega only (at_bound (run cfg s0 pre).ops o.ix r, h6.3)) in
+          let m = (H6-monotone cfg root inter leaf ider s0 pre b e.input e.now o).2 o.ix p f.0 r f.1 in
+          grind only (r, f.1, m.0)
+    mono : (y : Option Token) → sign_of (step cfg (run cfg s0 pre) e.input e.now).1 ≡ y
+      → sign_for o y + em (run cfg s0 pre) o ≤ em (step cfg (run cfg s0 pre) e.input e.now).0 o
+    mono None r = grind only (keep)
+    mono (Some t) r = g2 (eqb t.op.ix o.ix) refl
+      where
+        g2 : (c : Bool) → eqb t.op.ix o.ix ≡ c → sign_for o (Some t) + em (run cfg s0 pre) o ≤ em (step cfg (run cfg s0 pre) e.input e.now).0 o
+        g2 false w = grind only (w, keep)
+        g2 true w =
+          let ht = H2-emission cfg root inter leaf ider s0 pre b e.input e.now t r in
+          let em0 = (ht.1 ht.0.4 ht.0.5).1 in
+          let to : t.op.ix ≡ o.ix = (eqb-eq-true_iff t.op.ix o.ix).0 w in
+          grind only (w, to, ht.0.5, ht.0.9, ht.0.11, em0)
+
+-- Per operation (so per order, by op-unique): at most one `Sign` is ever emitted for it over
+-- any input sequence from bootstrap, and none after its emitted counter is 1.
+pub signs-per-op : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State)
+  → bootstrap cfg root inter leaf ider ≡ Some s0 → (o : OpId) (pre es : List Event)
+  → signs_for cfg o (run cfg s0 pre) es + em (run cfg s0 pre) o ≤ 1
+signs-per-op cfg root inter leaf ider s0 b o pre [] = grind only ((H1-counters cfg root inter leaf ider s0 pre b o).4)
+signs-per-op cfg root inter leaf ider s0 b o pre (e ∷ es) =
+  let ih = signs-per-op cfg root inter leaf ider s0 b o (pre ++ [ e ]) es in
+  let ra : run cfg s0 (pre ++ [ e ]) ≡ (step cfg (run cfg s0 pre) e.input e.now).0 = run-append cfg s0 pre [ e ] in
+  let st = em-step cfg root inter leaf ider s0 pre b o e in
+  grind only (ih, ra, st)
+
+-- Globally: each step that emits a `Sign` raises the sum of the emitted counters by one, and no
+-- step lowers it.
+pub esum-step : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (pre : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0 → (e : Event)
+  → is_some_t (sign_of (step cfg (run cfg s0 pre) e.input e.now).1) + esum (run cfg s0 pre).ops
+    ≤ esum (step cfg (run cfg s0 pre) e.input e.now).0.ops
+esum-step cfg root inter leaf ider s0 pre b e = go e.input refl
+  where
+    go : (x : Input) → e.input ≡ x
+      → is_some_t (sign_of (step cfg (run cfg s0 pre) e.input e.now).1) + esum (run cfg s0 pre).ops
+        ≤ esum (step cfg (run cfg s0 pre) e.input e.now).0.ops
+    go (Request q c) w =
+      let le = esum-ext (run cfg s0 pre).ops (step cfg (run cfg s0 pre) (Request q c) e.now).0.ops
+                 (dispatch-ops-len cfg (expire e.now (run cfg s0 pre)) (Request q c) e.now)
+                 (λ k lt. req-old cfg (expire e.now (run cfg s0 pre)) q c e.now k lt) in
+      rw w (grind only (le))
+    go (ChallengeResult c n v) w =
+      let fo : (step cfg (run cfg s0 pre) (ChallengeResult c n v) e.now).0.ops ≡ (run cfg s0 pre).ops = grind_qf in
+      rw w (grind only (fo))
+    go (SignerIn x) w =
+      let fo : (step cfg (run cfg s0 pre) (SignerIn x) e.now).0.ops ≡ (run cfg s0 pre).ops = grind_qf in
+      rw w (grind only (fo))
+    go (OpIn x) w = rw w (opgo x (get_elem? (run cfg s0 pre).ops (input_op x).ix) refl)
+      where
+        rise : (x : OpInput) (p p' : Op) → get_elem? (run cfg s0 pre).ops (input_op x).ix ≡ Some p
+          → get_elem? (step cfg (run cfg s0 pre) (OpIn x) e.now).0.ops (input_op x).ix ≡ Some p'
+          → p.emitted ≤ p'.emitted
+          → esum (step cfg (run cfg s0 pre) (OpIn x) e.now).0.ops + p.emitted ≡ esum (run cfg s0 pre).ops + p'.emitted
+          → (z : Option Token) → sign_of (step cfg (run cfg s0 pre) (OpIn x) e.now).1 ≡ z
+          → is_some_t (sign_of (step cfg (run cfg s0 pre) (OpIn x) e.now).1) + esum (run cfg s0 pre).ops
+            ≤ esum (step cfg (run cfg s0 pre) (OpIn x) e.now).0.ops
+        rise x p p' r r' m d None z = grind only (z, m, d)
+        rise x p p' r r' m d (Some t) z =
+          let ht = H2-emission cfg root inter leaf ider s0 pre b (OpIn x) e.now t z in
+          let io : (input_op x).ix ≡ t.op.ix = grind only (ht.0.0) in
+          let pp : p ≡ ht.0.4 = grind only (r, io, ht.0.5) in
+          let pp' : p' ≡ ht.0.9 = grind only (r', io, ht.0.10) in
+          let e0 = (ht.1 ht.0.4 ht.0.5).1 in
+          grind only (z, d, pp, pp', e0, ht.0.12)
+        opgo : (x : OpInput) → (y : Option Op) → get_elem? (run cfg s0 pre).ops (input_op x).ix ≡ y
+          → is_some_t (sign_of (step cfg (run cfg s0 pre) (OpIn x) e.now).1) + esum (run cfg s0 pre).ops
+            ≤ esum (step cfg (run cfg s0 pre) (OpIn x) e.now).0.ops
+        opgo x None r =
+          let eq : (op_step cfg (expire e.now (run cfg s0 pre)) x e.now).0 ≡ expire e.now (run cfg s0 pre) = os-none cfg (expire e.now (run cfg s0 pre)) x e.now r in
+          let ns : sign_of (step cfg (run cfg s0 pre) (OpIn x) e.now).1 ≡ None = signless cfg (run cfg s0 pre) x e.now r in
+          grind only (eq, ns)
+        opgo x (Some p) r =
+          let ln = op-len cfg (expire e.now (run cfg s0 pre)) x e.now in
+          let f = has_some (step cfg (run cfg s0 pre) (OpIn x) e.now).0.ops (input_op x).ix
+                    (omega only (at_bound (run cfg s0 pre).ops (input_op x).ix r, ln)) in
+          let d = esum-diff (run cfg s0 pre).ops (step cfg (run cfg s0 pre) (OpIn x) e.now).0.ops (input_op x).ix p f.0 ln
+                    (λ k ne. op-other cfg (expire e.now (run cfg s0 pre)) x e.now k (grind only (ne))) r f.1 in
+          let m = (H6-monotone cfg root inter leaf ider s0 pre b (OpIn x) e.now (input_op x)).2 (input_op x).ix p f.0 r f.1 in
+          rise x p f.0 r f.1 m.0 d (sign_of (step cfg (run cfg s0 pre) (OpIn x) e.now).1) refl
+
+pub signs-global : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State)
+  → bootstrap cfg root inter leaf ider ≡ Some s0 → (pre es : List Event)
+  → signs cfg (run cfg s0 pre) es + esum (run cfg s0 pre).ops ≤ esum (run cfg s0 (pre ++ es)).ops
+signs-global cfg root inter leaf ider s0 b pre [] = grind (append-nil pre)
+signs-global cfg root inter leaf ider s0 b pre (e ∷ es) =
+  let ih = signs-global cfg root inter leaf ider s0 b (pre ++ [ e ]) es in
+  let ra : run cfg s0 (pre ++ [ e ]) ≡ (step cfg (run cfg s0 pre) e.input e.now).0 = run-append cfg s0 pre [ e ] in
+  let st = esum-step cfg root inter leaf ider s0 pre b e in
+  let assoc : (pre ++ [ e ]) ++ es ≡ pre ++ (e ∷ es) = append_assoc pre [ e ] es in
+  grind only (ih, ra, st, assoc)
+
+-- H1 as events (A-R3 S1): over any input sequence from bootstrap, at most one step emits a
+-- `Sign` for any one operation (so for any one order: op-unique, H1-order), and the number of
+-- steps that emit a `Sign` is at most the number of operations created.
+pub H1-sign-events : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → ((o : OpId) → signs_for cfg o s0 es ≤ 1) × (signs cfg s0 es ≤ length (run cfg s0 es).ops)
+H1-sign-events cfg root inter leaf ider s0 es b =
+  (λ o. omega only (signs-per-op cfg root inter leaf ider s0 b o [] es),
+   let g = signs-global cfg root inter leaf ider s0 b [] es in
+   let bd = esum-bound (run cfg s0 es).ops (λ k p e. (H1 cfg root inter leaf ider s0 es b k p e).4) in
+   omega only (g, bd))

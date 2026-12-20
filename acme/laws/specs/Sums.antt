@@ -1,9 +1,9 @@
 -- Global sums over the operations (from the index i on), and their order.
 
 from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use List, None, Option, Some, [], length, ℕ, ◌+◌, ◌∷◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use List, None, Option, Some, [], length, ℕ, ◌+◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌
 from std.Path use refl
-from native.List use get_elem?
+from native.List use get_elem?, set
 from Rattle.cat_acme_twin.specs.State use Op
 
 abbrev pub gsum : (ℕ → Op → ℕ) → ℕ → List Op → ℕ
@@ -25,3 +25,53 @@ gsum-bound f i (p ∷ ps) h =
   let here : f (i + 0) p ≤ 1 = h zero p refl in
   let rest : gsum f (suc i) ps ≤ length ps = gsum-bound f (suc i) ps (λ k q e. grind (h (suc k) q e)) in
   grind (here, rest)
+
+-- The sum of the operations' emitted counters.
+abbrev pub esum : List Op → ℕ
+esum [] = 0
+esum (p ∷ ps) = p.emitted + esum ps
+
+pub esum-set : (l : List Op) (j : ℕ) (p q : Op) → get_elem? l j ≡ Some p
+  → esum (set l j q) + p.emitted ≡ esum l + q.emitted
+esum-set [] j p q e = absurd (grind only e)
+esum-set (x ∷ l) zero p q e = grind only (e)
+esum-set (x ∷ l) (suc j) p q e = grind only (esum-set l j p q e)
+
+pub esum-append : (l : List Op) (x : Op) → esum (l ++ [ x ]) ≡ esum l + x.emitted
+esum-append [] x = grind
+esum-append (y ∷ l) x = grind only (esum-append l x)
+
+pub esum-bound : (l : List Op) → ((k : ℕ) (p : Op) → get_elem? l k ≡ Some p → p.emitted ≤ 1) → esum l ≤ length l
+esum-bound [] h = omega
+esum-bound (p ∷ l) h = grind only (h zero p refl, esum-bound l (λ k q e. h (suc k) q e))
+
+pub esum-same : (l l' : List Op) → length l' ≡ length l → ((k : ℕ) → get_elem? l' k ≡ get_elem? l k) → esum l' ≡ esum l
+esum-same [] [] hl h = refl
+esum-same [] (y ∷ l') hl h = absurd (grind only hl)
+esum-same (x ∷ l) [] hl h = absurd (grind only hl)
+esum-same (x ∷ l) (y ∷ l') hl h =
+  let xy : y ≡ x = grind only (h zero) in
+  let r = esum-same l l' (grind only hl) (λ k. h (suc k)) in
+  grind only (xy, r)
+
+pub esum-diff : (l l' : List Op) (j : ℕ) (p q : Op) → length l' ≡ length l
+  → ((k : ℕ) → (k ≡ j → ⊥) → get_elem? l' k ≡ get_elem? l k)
+  → get_elem? l j ≡ Some p → get_elem? l' j ≡ Some q → esum l' + p.emitted ≡ esum l + q.emitted
+esum-diff [] l' j p q hl ho e e' = absurd (grind only e)
+esum-diff (x ∷ l) [] j p q hl ho e e' = absurd (grind only hl)
+esum-diff (x ∷ l) (y ∷ l') zero p q hl ho e e' =
+  let rest : esum l' ≡ esum l = esum-same l l' (grind only hl) (λ k. grind only (ho (suc k) (λ w. grind only w))) in
+  grind only (e, e', rest)
+esum-diff (x ∷ l) (y ∷ l') (suc j) p q hl ho e e' =
+  let xy : y ≡ x = grind only (ho zero (λ w. grind only w)) in
+  let r = esum-diff l l' j p q (grind only hl) (λ k ne. grind only (ho (suc k) (λ w. ne (grind only w)))) e e' in
+  grind only (xy, r)
+
+pub esum-ext : (l l' : List Op) → length l ≤ length l' → ((k : ℕ) → k < length l → get_elem? l' k ≡ get_elem? l k)
+  → esum l ≤ esum l'
+esum-ext [] l' hl h = omega
+esum-ext (x ∷ l) [] hl h = absurd (grind only hl)
+esum-ext (x ∷ l) (y ∷ l') hl h =
+  let xy : y ≡ x = grind only (h zero (grind only hl)) in
+  let r = esum-ext l l' (grind only hl) (λ k lt. h (suc k) (grind only lt)) in
+  grind only (xy, r)
