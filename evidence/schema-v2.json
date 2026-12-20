@@ -764,7 +764,9 @@
          "sign_uncertain",
          "commit",
          "expiry",
-         "reconcile"
+         "reconcile",
+         "policy_lost",
+         "sign_not_executed"
         ]
        }
       }

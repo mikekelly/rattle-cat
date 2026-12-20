@@ -534,9 +534,12 @@ def _sequence(ev, case, f, orders):
             f.require(resource != "order" or rid in finalized or ("order", rid) in orphan,
                       "orphan_order_not_created_or_expired_only", rid)
     # The order records agree with the transitions (A-R5 condition 3): exactly the finalized order
-    # carries a policy decision, and an orphan order has no effects and no certificate.
+    # carries a policy decision, unless its decision was lost (A's P3, `policy_lost`: no decision,
+    # policy `none`, and only then); an orphan order has no effects and no certificate.
+    lost = {t["id"] for t in ts if t["resource"] == "order" and t["cause"] == "policy_lost"}
     decided = {o["id"] for o in ev["acme"]["orders"] if o["policy"] != "none"}
-    f.require(decided == finalized, "order_policy_disagrees_with_finalize", str(sorted(decided ^ finalized)))
+    f.require(decided == finalized - lost and lost <= finalized, "order_policy_disagrees_with_finalize",
+              str(sorted((decided ^ (finalized - lost)) | (lost - finalized))))
     for o in ev["acme"]["orders"]:
         if ("order", o["id"]) in orphan:
             f.require(_counters(o) == (0, 0, 0, 0, 0) and "cert_der_sha256" not in o and "reservation_id" not in o,

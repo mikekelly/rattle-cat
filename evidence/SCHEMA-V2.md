@@ -64,6 +64,9 @@ evidence can satisfy an acceptance case.
    `authz_id`, `challenge_id`, and its `reservation_id` and `cert_id` once committed (at most
    64 order records, for orphans). `acme.injections[].operation` uses the same operation names.
    Routes add `/acme/acct/{id}` and `/acme/acct/{id}/orders` (CR-2, A-CR3).
+   *As built, additive:* transition causes include `policy_lost` (A's P3, `before_reservation`)
+   and `sign_not_executed` (P5, `after_reservation`). A finalized order whose decision was lost
+   has policy `none`, which the cases accept exactly when its transitions show `policy_lost`.
 4. **Hypothesis registry and claims (S4).** `claims[].id` is one of T5, T5-deny, T5-lost,
    I-1–I-9, I-R, I-D, I-L, H1–H12 and RETRY. `claims[].hypotheses` (`maxItems` 32) names
    entries of THEOREM.md's ledger: H-WRAP-VERIFY, H-WRAP-SIGN, H-WRAP-KEYGEN, H-TAKEONCE,

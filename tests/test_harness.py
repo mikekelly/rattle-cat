@@ -1533,6 +1533,27 @@ class OrphanOrders(unittest.TestCase):
         ev["acme"]["orders"][0]["policy"] = "none"          # the finalized order without its decision
         self.assertIn("order_policy_disagrees_with_finalize", self.failures("success", ev))
 
+    def test_a_lost_policy_decision_leaves_policy_none(self):
+        # A's P3 (`before_reservation`): PolicyLost makes the order invalid with no decision, so a
+        # finalized order may have policy `none` exactly when its transitions show `policy_lost`.
+        code = "order_policy_disagrees_with_finalize"
+        ev = load("deny")
+        ev["acme"]["transitions"][-1]["cause"] = "policy_lost"
+        ev["acme"]["orders"][0]["policy"] = "none"
+        self.assertNotIn(code, self.failures("deny", ev))
+        ev["acme"]["orders"][0]["policy"] = "deny"                  # a decision beside a lost one
+        self.assertIn(code, self.failures("deny", ev))
+        ev = load("deny")
+        ev["acme"]["orders"][0]["policy"] = "none"                  # no decision, and none lost
+        self.assertIn(code, self.failures("deny", ev))
+        ev = self.with_orphan("success", expire=False,
+                              extra_steps=(("order", "o2", "pending", "invalid", "policy_lost"),))
+        self.assertIn(code, self.failures("success", ev))          # lost on an order never finalized
+        # P5's cause is vocabulary too (`after_reservation`).
+        ev = load("success")
+        ev["acme"]["transitions"][-1]["cause"] = "sign_not_executed"
+        validate.validate_bytes(json.dumps(ev).encode(), version=2)
+
     def test_an_orphan_with_effects_is_refused(self):
         for case in ("success", "deny"):
             for key in cases.COUNTERS:
