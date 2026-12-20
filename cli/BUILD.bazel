@@ -2,11 +2,13 @@ load("@rattle//bazel:rules.bzl", "rattle_binary")
 
 # A's driver (rattle-cat docs/PLAN.md §A.7), as a proved program: its verdict covers it and what
 # it calls in //acme/model:cat_acme, whose op_transition and signer stand-in are proved to be
-# exactly the twin's op_step and signer_step. It reads one input per line and prints the outcome,
-# the effects and the counters.
+# exactly the twin's step, op_step and signer_step; and //acme/laws:cat_acme_laws, so that the
+# twin's laws H1-H12 are in the verdict's closure (Astra M1). It reads one input per line and
+# prints the outcome, the effects and the counters.
 rattle_binary(
     name = "acmecli",
     deps = [
+        "//acme/laws:cat_acme_laws",
         "//acme/model:cat_acme",
         "@rattle//library/std",
     ],
