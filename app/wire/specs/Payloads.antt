@@ -1,133 +1,118 @@
--- The F-local JSON reader of the exact payload shapes (PLAN.md §R "Payloads"; ACME.md row 12;
--- docs/WIRE.md "Requests"), as the `cat_auth::Payloads` instance's ghost members: each decoder is
--- proved equal to one of these. To be replaced by C's bounded JSON at F-M5.
+-- The typed payload decoders of ACME.md row 12 (PROFILE.md "ACME profile", "JOSE profile":
+-- JSON), as the `cat_auth::Payloads` instance's ghost members. Each reads C's bounded JSON parse
+-- of the payload (`jose_json` `parse`, the twin of RFC 8259's subset: whitespace, member order
+-- and escapes as JSON allows; duplicate names refused) and then the parsed events:
+--   * newAccount for a new key: an object whose only member, if any, is
+--     `termsOfServiceAgreed` with a boolean; `contact`, `onlyReturnExisting` and any other
+--     member refused (D-A3);
+--   * a challenge response, and newAccount for a known key: any JSON object, its members ignored
+--     (RFC 8555 §7.5.1, §7.3.1);
+--   * newOrder: exactly `{"identifiers":[{"type":"dns","value":NAME}]}`, the inner members in
+--     either order; anything else (`notBefore`, `notAfter`, unknown members) refused;
+--   * finalize: exactly `{"csr":TEXT}`, TEXT canonical base64url (C's `decode_url`).
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
-    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌||◌, ◌∷◌
-from native.List use get_or
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, true, ℕ, ◌&&◌, ◌||◌, ◌∷◌
+from native.List use get_elem?
 from Rattle.cat_acme_twin.specs.State use bytes_eqb
+from Rattle.jose_json.types use Event, BeginObj, BeginArr, Close, Name, Text, True, False, Null
+from Rattle.jose_json.specs.Rfc8259 use parse
+from Rattle.jose_b64.specs.Rfc4648 use decode_url
 
--- `{}`
-abbrev pub EMPTY_OBJECT : List ℕ
-EMPTY_OBJECT = [ 123, 125 ]
+-- An event's kind: 1 `{`, 2 `[`, 3 a close, 4 a member name, 5 a string, 6 true, 7 false,
+-- 8 null; and the bytes of a name or a string.
+abbrev pub ek : Event → ℕ
+ek BeginObj = 1
+ek BeginArr = 2
+ek Close = 3
+ek (Name n) = 4
+ek (Text t) = 5
+ek True = 6
+ek False = 7
+ek Null = 8
 
--- `{"termsOfServiceAgreed":true}` and `…false}`
-abbrev pub TOS_TRUE : List ℕ
-TOS_TRUE = [ 123, 34, 116, 101, 114, 109, 115, 79, 102, 83, 101, 114, 118, 105, 99, 101, 65, 103, 114, 101, 101, 100, 34, 58, 116, 114, 117, 101, 125 ]
+abbrev pub et : Event → List ℕ
+et BeginObj = []
+et BeginArr = []
+et Close = []
+et (Name n) = n
+et (Text t) = t
+et True = []
+et False = []
+et Null = []
 
-abbrev pub TOS_FALSE : List ℕ
-TOS_FALSE = [ 123, 34, 116, 101, 114, 109, 115, 79, 102, 83, 101, 114, 118, 105, 99, 101, 65, 103, 114, 101, 101, 100, 34, 58, 102, 97, 108, 115, 101, 125 ]
+abbrev pub kind_at : List Event → ℕ → ℕ
+kind_at evs i = elim (get_elem? evs i) [ None ↦ 0 | Some e ↦ ek e ]
 
--- `{"identifiers":[{"type":"dns","value":"` and `"}]}`
-abbrev pub ORDER_PRE : List ℕ
-ORDER_PRE = [ 123, 34, 105, 100, 101, 110, 116, 105, 102, 105, 101, 114, 115, 34, 58, 91, 123, 34, 116, 121, 112, 101, 34, 58, 34, 100, 110, 115, 34, 44, 34, 118, 97, 108, 117, 101, 34, 58, 34 ]
+abbrev pub text_at : List Event → ℕ → List ℕ
+text_at evs i = elim (get_elem? evs i) [ None ↦ [] | Some e ↦ et e ]
 
-abbrev pub ORDER_SUF : List ℕ
-ORDER_SUF = [ 34, 125, 93, 125 ]
+abbrev pub name_is : List Event → ℕ → List ℕ → Bool
+name_is evs i s = eqb (kind_at evs i) 4 && bytes_eqb (text_at evs i) s
 
--- `{"csr":"` and `"}`
-abbrev pub CSR_PRE : List ℕ
-CSR_PRE = [ 123, 34, 99, 115, 114, 34, 58, 34 ]
+abbrev pub text_is : List Event → ℕ → List ℕ → Bool
+text_is evs i s = eqb (kind_at evs i) 5 && bytes_eqb (text_at evs i) s
 
-abbrev pub CSR_SUF : List ℕ
-CSR_SUF = [ 34, 125 ]
+-- "termsOfServiceAgreed", "identifiers", "type", "value", "dns", "csr"
+abbrev pub TOS : List ℕ
+TOS = [ 116, 101, 114, 109, 115, 79, 102, 83, 101, 114, 118, 105, 99, 101, 65, 103, 114, 101, 101, 100 ]
 
--- newAccount for a new key: exactly `{}` or `{"termsOfServiceAgreed":B}`.
+abbrev pub IDENTIFIERS : List ℕ
+IDENTIFIERS = [ 105, 100, 101, 110, 116, 105, 102, 105, 101, 114, 115 ]
+
+abbrev pub TYPE : List ℕ
+TYPE = [ 116, 121, 112, 101 ]
+
+abbrev pub VALUE : List ℕ
+VALUE = [ 118, 97, 108, 117, 101 ]
+
+abbrev pub DNS : List ℕ
+DNS = [ 100, 110, 115 ]
+
+abbrev pub CSR : List ℕ
+CSR = [ 99, 115, 114 ]
+
+-- `{}` or `{"termsOfServiceAgreed":B}`.
+abbrev pub acct_evs : List Event → Bool
+acct_evs evs =
+  (eqb (length evs) 2 && (eqb (kind_at evs 0) 1 && eqb (kind_at evs 1) 3))
+  || (eqb (length evs) 4 && (eqb (kind_at evs 0) 1 && (name_is evs 1 TOS
+      && ((eqb (kind_at evs 2) 6 || eqb (kind_at evs 2) 7) && eqb (kind_at evs 3) 3))))
+
+-- Any object (a parsed document that begins with `{` is one object).
+abbrev pub obj_evs : List Event → Bool
+obj_evs evs = eqb (kind_at evs 0) 1
+
+-- The frame of a newOrder: `{"identifiers":[{` … `}]}`, eleven events.
+abbrev pub order_frame : List Event → Bool
+order_frame evs =
+  eqb (length evs) 11 && (eqb (kind_at evs 0) 1 && (name_is evs 1 IDENTIFIERS && (eqb (kind_at evs 2) 2
+  && (eqb (kind_at evs 3) 1 && (eqb (kind_at evs 8) 3 && (eqb (kind_at evs 9) 3 && eqb (kind_at evs 10) 3))))))
+
+abbrev pub order_evs : List Event → Option (List ℕ)
+order_evs evs =
+  cond (order_frame evs)
+    (cond (name_is evs 4 TYPE && (text_is evs 5 DNS && (name_is evs 6 VALUE && eqb (kind_at evs 7) 5)))
+      (Some (text_at evs 7))
+      (cond (name_is evs 4 VALUE && (eqb (kind_at evs 5) 5 && (name_is evs 6 TYPE && text_is evs 7 DNS)))
+        (Some (text_at evs 5)) None))
+    None
+
+abbrev pub csr_evs : List Event → Option (List ℕ)
+csr_evs evs =
+  cond (eqb (length evs) 4 && (eqb (kind_at evs 0) 1 && (name_is evs 1 CSR && (eqb (kind_at evs 2) 5 && eqb (kind_at evs 3) 3))))
+    (decode_url (text_at evs 2)) None
+
+-- The `Payloads` members.
 abbrev pub account_ok : List ℕ → Bool
-account_ok p = bytes_eqb p EMPTY_OBJECT || (bytes_eqb p TOS_TRUE || bytes_eqb p TOS_FALSE)
+account_ok p = elim (parse p) [ None ↦ false | Some evs ↦ acct_evs evs ]
 
--- A challenge response: a JSON object, read as far as its braces (the members are ignored,
--- RFC 8555 §7.5.1): `{` first, `}` last.
 abbrev pub is_object : List ℕ → Bool
-is_object p = leb 2 (length p) && (eqb (get_or p 0 0) 123 && eqb (get_or p (length p - 1) 0) 125)
+is_object p = elim (parse p) [ None ↦ false | Some evs ↦ obj_evs evs ]
 
--- The bytes before the first `"`.
-abbrev pub quote_len : List ℕ → ℕ
-quote_len [] = 0
-quote_len (c ∷ cs) = cond (eqb c 34) 0 (suc (quote_len cs))
-
--- A JSON string's content with no escape: printable ASCII but `"` and `\`.
-abbrev pub plain : ℕ → Bool
-plain c = leb 32 c && (leb c 126 && (not (eqb c 34) && not (eqb c 92)))
-
-abbrev pub clean : List ℕ → Bool
-clean [] = true
-clean (c ∷ cs) = plain c && clean cs
-
--- The rest after a prefix: a non-empty clean string, then exactly `suf`.
-abbrev pub string_then : List ℕ → List ℕ → Option (List ℕ)
-string_then suf r =
-  cond (ltb 0 (quote_len r) && (clean (take (quote_len r) r) && bytes_eqb (drop (quote_len r) r) suf))
-    (Some (take (quote_len r) r)) None
-
--- `pre`, a string, `suf`, and nothing else.
-abbrev pub framed : List ℕ → List ℕ → List ℕ → Option (List ℕ)
-framed pre suf p =
-  cond (leb (length pre) (length p) && bytes_eqb (take (length pre) p) pre)
-    (string_then suf (drop (length pre) p)) None
-
--- newOrder: exactly `{"identifiers":[{"type":"dns","value":NAME}]}`.
 abbrev pub order_name : List ℕ → Option (List ℕ)
-order_name p = framed ORDER_PRE ORDER_SUF p
+order_name p = elim (parse p) [ None ↦ None | Some evs ↦ order_evs evs ]
 
--- ---- base64url without padding, canonical (RFC 4648 §5; the trailing bits are zero)
-
-abbrev pub b64v : ℕ → Option ℕ
-b64v c =
-  cond (leb 65 c && leb c 90) (Some (c - 65))
-    (cond (leb 97 c && leb c 122) (Some (c - 71))
-      (cond (leb 48 c && leb c 57) (Some (c + 4))
-        (cond (eqb c 45) (Some 62) (cond (eqb c 95) (Some 63) None))))
-
--- Four characters: three bytes.
-abbrev pub quad : List ℕ → Option (List ℕ)
-quad g = elim (b64v (get_or g 0 0)) [
-    None ↦ None
-  | Some a ↦ elim (b64v (get_or g 1 0)) [
-      None ↦ None
-    | Some b ↦ elim (b64v (get_or g 2 0)) [
-        None ↦ None
-      | Some c ↦ elim (b64v (get_or g 3 0)) [
-          None ↦ None
-        | Some d ↦ Some [ (a * 262144 + b * 4096 + c * 64 + d) / 65536,
-                          (a * 262144 + b * 4096 + c * 64 + d) / 256 % 256,
-                          (a * 262144 + b * 4096 + c * 64 + d) % 256 ] ] ] ] ]
-
--- The last group: none, two characters (one byte) or three (two bytes); one is refused.
-abbrev pub last_group : List ℕ → Option (List ℕ)
-last_group g =
-  cond (eqb (length g) 0) (Some [])
-    (cond (eqb (length g) 2)
-      (elim (b64v (get_or g 0 0)) [
-          None ↦ None
-        | Some a ↦ elim (b64v (get_or g 1 0)) [
-            None ↦ None
-          | Some b ↦ cond (eqb ((a * 64 + b) % 16) 0) (Some [ (a * 64 + b) / 16 ]) None ] ])
-      (cond (eqb (length g) 3)
-        (elim (b64v (get_or g 0 0)) [
-            None ↦ None
-          | Some a ↦ elim (b64v (get_or g 1 0)) [
-              None ↦ None
-            | Some b ↦ elim (b64v (get_or g 2 0)) [
-                None ↦ None
-              | Some c ↦ cond (eqb ((a * 4096 + b * 64 + c) % 4) 0)
-                  (Some [ (a * 4096 + b * 64 + c) / 4 / 256, (a * 4096 + b * 64 + c) / 4 % 256 ]) None ] ] ])
-        None))
-
--- With fuel n (at least the number of groups).
-abbrev pub b64_go : ℕ → List ℕ → Option (List ℕ)
-b64_go zero t = last_group t
-b64_go (suc n) t =
-  cond (ltb (length t) 4) (last_group t)
-    (elim (quad (take 4 t)) [
-        None ↦ None
-      | Some q ↦ elim (b64_go n (drop 4 t)) [ None ↦ None | Some r ↦ Some (q ++ r) ] ])
-
-abbrev pub b64url_decode : List ℕ → Option (List ℕ)
-b64url_decode t = b64_go (length t) t
-
--- finalize: exactly `{"csr":B64URL(DER)}`; the DER.
 abbrev pub csr_of : List ℕ → Option (List ℕ)
-csr_of p = elim (framed CSR_PRE CSR_SUF p) [ None ↦ None | Some t ↦ b64url_decode t ]
+csr_of p = elim (parse p) [ None ↦ None | Some evs ↦ csr_evs evs ]

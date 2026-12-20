@@ -150,18 +150,19 @@ details of PLAN.md §R:
   `memrun.py --fixture` run. C-CR4's integration cases are memrun's `c_cr4`: a duplicate `payload`
   is `400 malformed` with the nonce **not** consumed; an extra `header` member is `400 malformed`
   and a bad `alg` `400 badSignatureAlgorithm`, both with the nonce consumed.
-- **Payloads** (ACME.md row 12; PLAN.md §R). POST-as-GET: the empty payload. newAccount: `{}` or
-  `{"termsOfServiceAgreed":true|false}`. newOrder: exactly
-  `{"identifiers":[{"type":"dns","value":NAME}]}`. Challenge response: any JSON object (`{}`).
-  finalize: exactly `{"csr":B64URL(DER)}`, canonical base64url without padding. A string is
-  printable ASCII without `"` or `\` (no escapes). These are decoded by `cat_wire::payloads::
-  JsonPayloads`, the `cat_auth::Payloads` instance, proved equal to specs/Payloads.antt (exact
-  byte shapes; a challenge response is `{` … `}`, its members ignored). F's client encodes them
-  with `cat_wire::encode::JsonEncoder` (its `PayloadEncoder`; newAccount sends
-  `{"termsOfServiceAgreed":true}`). Both stay F-local at F-M5: C's bounded JSON gives a generic
-  document (events and members), and an instance over it would need the same exact-shape spec
-  again; F's reader is proved, accepts only what F's client sends, and C's verifier has already
-  parsed the JWS around the payload.
+- **Payloads** (ACME.md row 12; PLAN.md §R; CR-9 #4). Every non-empty payload is parsed by C's
+  bounded JSON parser (`jose_json::parse`, proved equal to RFC 8259's subset: whitespace, member
+  order and escapes as JSON allows; no numbers; duplicate names refused), and row 12 is read over
+  the parsed events by `cat_wire::payloads::JsonPayloads`, the `cat_auth::Payloads` instance,
+  proved equal to specs/Payloads.antt. POST-as-GET: the empty payload. newAccount for a new key:
+  an object whose only member, if any, is `termsOfServiceAgreed` with a boolean (`contact`,
+  `onlyReturnExisting` and unknown members are `malformed`). newAccount for a known key, and a
+  challenge response: any JSON object, its members ignored (RFC 8555 §7.3.1, §7.5.1), but it must
+  parse: no account path skips the payload parse. newOrder: exactly
+  `{"identifiers":[{"type":"dns","value":NAME}]}`, the inner members in either order, anything
+  else refused. finalize: exactly `{"csr":TEXT}`, TEXT canonical base64url without padding (C's
+  `decode_url`). F's client encodes them with `cat_wire::encode::JsonEncoder` (its
+  `PayloadEncoder`; newAccount sends `{"termsOfServiceAgreed":true}`).
 - **Challenge token.** 32 bytes (two nonce-source draws), base64url, 43 characters. The **key
   authorization** (`token "." b64url(SHA-256(JWK thumbprint input))`, 87 characters) is C's
   `jose_thumb::key_authorization` of the account key, computed by the dispatcher for each
@@ -199,7 +200,4 @@ tests/memrun.py checks each, with the transition count.
 
 ## Deviations and open items
 
-- **JSON payloads.** The F-local reader accepts only the canonical byte shapes above (no
-  whitespace, member order fixed, no escapes); a challenge response is checked only for its
-  braces. Kept at F-M5 (see "Payloads").
 - **Status codes and reasons** are RFC 9110's; `413` is "Content Too Large".

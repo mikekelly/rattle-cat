@@ -338,7 +338,10 @@ fn typed<D: Payloads>(dec: &D, t: Target, known: bool, p: &[u8]) -> Option<Paylo
 {
     match t {
         Target::NewAccount => {
-            if known || dec.new_account(p) { Some(Payload::NewAccount) } else { None }
+            // A known key's fields are ignored (row 14), but its payload must still parse as a
+            // JSON object: no account path bypasses the payload decode.
+            let ok = if known { dec.object(p) } else { dec.new_account(p) };
+            if ok { Some(Payload::NewAccount) } else { None }
         }
         Target::NewOrder => match dec.new_order(p) {
             None => None,

@@ -155,7 +155,17 @@ SCENARIOS = {
         ("post /acme/order/0/finalize {\"csr\":\"AAAA\"}", "403 orderNotReady nonce=yes detail=the order is not ready"),
         ("post /acme/order/0 {}", "400 malformed nonce=yes detail=malformed request"),
         ("post /acme/order/0 _", "200 nonce=yes status=pending"),
-        ("post /acme/chall/0 {\"anything\":1}", "200 nonce=yes status=valid"),
+        # C's JSON parse first (CR-9 #4): JSON with whitespace, reordered members and escapes is
+        # read as JSON; numbers are outside the subset; a challenge ack must be a well-formed
+        # object; a known key's newAccount ignores its members but must still parse.
+        ("post /acme/new-order {\t\"identifiers\":[{\"value\":\"example.test\",\t\"type\":\"dns\"}]}\t", "201 nonce=yes status=pending"),
+        ("post /acme/order/0/finalize {\"csr\":\"\\u0041AAA\"}", "403 orderNotReady nonce=yes detail=the order is not ready"),
+        ("post /acme/chall/0 {\"anything\":1}", "400 malformed nonce=yes detail=malformed request"),
+        ("post /acme/chall/0 {", "400 malformed nonce=yes detail=malformed request"),
+        ("post /acme/chall/0 {}}", "400 malformed nonce=yes detail=malformed request"),
+        ("post /acme/chall/0 []", "400 malformed nonce=yes detail=malformed request"),
+        ("post /acme/chall/0 {\"anything\":[true,null]}", "200 nonce=yes status=valid"),
+        ("post /acme/new-account x", "400 malformed nonce=yes detail=malformed request"),
         ("post /acme/new-account {\"contact\":[]}", "200 nonce=yes status=valid"),  # a known key ignores every member
         ("as 1", "as 1"),
         ("post /acme/new-account {\"contact\":[]}", "400 malformed nonce=yes detail=malformed request"),

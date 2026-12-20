@@ -105,11 +105,12 @@ get_only p = cond (is_empty p) (Some PEmpty) None
 -- Row 12, over the decoder's members: `account_ok` (a newAccount object for a new key),
 -- `order_name` (a newOrder object, unknown members refused), `is_object` (any JSON object) and
 -- `csr_of` (a finalize object, unknown members refused). `known` is whether the `jwk` is
--- already an account's key.
+-- already an account's key: its fields are ignored, but the payload must still be a JSON object
+-- (no account path bypasses the payload's parse).
 abbrev pub typed : (List ℕ → Bool) → (List ℕ → Option (List ℕ)) → (List ℕ → Bool) → (List ℕ → Option (List ℕ))
   → Target → Bool → List ℕ → Option Payload
 typed account_ok order_name is_object csr_of t known p = elim t [
-    TNewAccount ↦ cond known (Some PNewAccount) (cond (account_ok p) (Some PNewAccount) None)
+    TNewAccount ↦ cond known (cond (is_object p) (Some PNewAccount) None) (cond (account_ok p) (Some PNewAccount) None)
   | TNewOrder ↦ elim (order_name p) [ None ↦ None | Some n ↦ Some (PNewOrder n) ]
   | TAccount a ↦ get_only p
   | TOrders a ↦ get_only p

@@ -1,195 +1,126 @@
-//! The F-local JSON reader of the exact payload shapes (rattle-cat docs/PLAN.md §R "Payloads";
-//! ACME.md row 12; docs/WIRE.md "Requests"): `JsonPayloads`, an instance of
-//! `cat_auth::Payloads` whose decoders are proved equal to specs/Payloads.antt. It reads exactly
-//! the canonical shapes that F's client sends, and nothing that the shapes do not name. To be
-//! replaced by C's bounded JSON at F-M5.
+//! The typed payload decoders of ACME.md row 12 (`JsonPayloads`, the `cat_auth::Payloads`
+//! instance): each payload goes through C's bounded JSON parser (`jose_json::parse`, proved to
+//! compute RFC 8259's subset), and the parsed events are read as specs/Payloads.antt says. Every
+//! decoder is proved equal to its spec.
 
 use cat_acme::op::{bytes_eq, copy};
 use cat_auth::Payloads;
+use jose_json::Event;
 
-ghost { from native.List use get_or };
+const TOS: [u8; 20] = [116, 101, 114, 109, 115, 79, 102, 83, 101, 114, 118, 105, 99, 101, 65, 103, 114, 101, 101, 100];
+const IDENTIFIERS: [u8; 11] = [105, 100, 101, 110, 116, 105, 102, 105, 101, 114, 115];
+const TYPE: [u8; 4] = [116, 121, 112, 101];
+const VALUE: [u8; 5] = [118, 97, 108, 117, 101];
+const DNS: [u8; 3] = [100, 110, 115];
+const CSR: [u8; 3] = [99, 115, 114];
 
-const EMPTY_OBJECT: [u8; 2] = [123, 125];
-const TOS_TRUE: [u8; 29] = [123, 34, 116, 101, 114, 109, 115, 79, 102, 83, 101, 114, 118, 105, 99, 101, 65, 103, 114, 101, 101, 100, 34, 58, 116, 114, 117, 101, 125];
-const TOS_FALSE: [u8; 30] = [123, 34, 116, 101, 114, 109, 115, 79, 102, 83, 101, 114, 118, 105, 99, 101, 65, 103, 114, 101, 101, 100, 34, 58, 102, 97, 108, 115, 101, 125];
-const ORDER_PRE: [u8; 39] = [123, 34, 105, 100, 101, 110, 116, 105, 102, 105, 101, 114, 115, 34, 58, 91, 123, 34, 116, 121, 112, 101, 34, 58, 34, 100, 110, 115, 34, 44, 34, 118, 97, 108, 117, 101, 34, 58, 34];
-const ORDER_SUF: [u8; 4] = [34, 125, 93, 125];
-const CSR_PRE: [u8; 8] = [123, 34, 99, 115, 114, 34, 58, 34];
-const CSR_SUF: [u8; 2] = [34, 125];
-
-/// The byte at `i`, or 0.
 #[total]
-fn byte_at(l: &[u8], i: usize) -> u8
-    ensures { result ≡ get_or l.now i 0 }
+fn ek(e: &Event) -> u8
+    ensures { result ≡ specs.ek e.now }
 {
-    if i < l.len() { l[i] } else { 0 }
-}
-
-/// The bytes before the first `"`.
-#[total]
-fn quote_len(r: &[u8]) -> usize
-    ensures { result ≡ specs.quote_len r.now }
-    ensures within { result ≤ length r.now }
-{
-    let mut i: usize = 0;
-    while i < r.len() {
-        if r[i] == 34 {
-            return i;
-        }
-        i += 1;
+    match e {
+        Event::BeginObj => 1,
+        Event::BeginArr => 2,
+        Event::Close => 3,
+        Event::Name(_) => 4,
+        Event::Text(_) => 5,
+        Event::True => 6,
+        Event::False => 7,
+        Event::Null => 8,
     }
-    i
 }
 
-/// Printable ASCII but `"` and `\`.
 #[total]
-fn clean(t: &[u8]) -> bool
-    ensures { result ≡ specs.clean t.now }
+fn et(e: &Event) -> Vec<u8>
+    ensures { result ≡ specs.et e.now }
 {
-    let mut i: usize = 0;
-    while i < t.len() {
-        if !plain(t[i]) {
-            return false;
-        }
-        i += 1;
+    match e {
+        Event::Name(n) => copy(n.as_slice()),
+        Event::Text(t) => copy(t.as_slice()),
+        _ => Vec::new(),
     }
-    true
 }
 
-/// Printable ASCII but `"` and `\`.
 #[total]
-fn plain(c: u8) -> bool
-    ensures { result ≡ specs.plain c }
+fn kind_at(evs: &[Event], i: usize) -> u8
+    ensures { result ≡ specs.kind_at evs.now i }
 {
-    c >= 32 && c <= 126 && c != 34 && c != 92
+    if i < evs.len() { ek(&evs[i]) } else { 0 }
 }
 
-/// A non-empty clean string, then exactly `suf`.
 #[total]
-fn string_then(suf: &[u8], r: &[u8]) -> Option<Vec<u8>>
-    ensures { result ≡ specs.string_then suf.now r.now }
+fn text_at(evs: &[Event], i: usize) -> Vec<u8>
+    ensures { result ≡ specs.text_at evs.now i }
 {
-    let k = quote_len(r);
-    let (s, tail) = r.split_at(k);
-    if k > 0 && clean(s) && bytes_eq(tail, suf) { Some(copy(s)) } else { None }
+    if i < evs.len() { et(&evs[i]) } else { Vec::new() }
 }
 
-/// `pre`, a string, `suf`, and nothing else.
 #[total]
-fn framed(pre: &[u8], suf: &[u8], p: &[u8]) -> Option<Vec<u8>>
-    ensures { result ≡ specs.framed pre.now suf.now p.now }
+fn name_is(evs: &[Event], i: usize, s: &[u8]) -> bool
+    ensures { result ≡ specs.name_is evs.now i s.now }
 {
-    if p.len() < pre.len() {
+    kind_at(evs, i) == 4 && bytes_eq(text_at(evs, i).as_slice(), s)
+}
+
+#[total]
+fn text_is(evs: &[Event], i: usize, s: &[u8]) -> bool
+    ensures { result ≡ specs.text_is evs.now i s.now }
+{
+    kind_at(evs, i) == 5 && bytes_eq(text_at(evs, i).as_slice(), s)
+}
+
+#[total]
+fn acct_evs(evs: &[Event]) -> bool
+    ensures { result ≡ specs.acct_evs evs.now }
+{
+    (evs.len() == 2 && kind_at(evs, 0) == 1 && kind_at(evs, 1) == 3)
+        || (evs.len() == 4 && kind_at(evs, 0) == 1 && name_is(evs, 1, &TOS)
+            && (kind_at(evs, 2) == 6 || kind_at(evs, 2) == 7) && kind_at(evs, 3) == 3)
+}
+
+#[total]
+fn obj_evs(evs: &[Event]) -> bool
+    ensures { result ≡ specs.obj_evs evs.now }
+{
+    kind_at(evs, 0) == 1
+}
+
+#[total]
+fn order_frame(evs: &[Event]) -> bool
+    ensures { result ≡ specs.order_frame evs.now }
+{
+    evs.len() == 11 && kind_at(evs, 0) == 1 && name_is(evs, 1, &IDENTIFIERS) && kind_at(evs, 2) == 2
+        && kind_at(evs, 3) == 1 && kind_at(evs, 8) == 3 && kind_at(evs, 9) == 3 && kind_at(evs, 10) == 3
+}
+
+#[total]
+fn order_evs(evs: &[Event]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.order_evs evs.now }
+{
+    if !order_frame(evs) {
         return None;
     }
-    let (head, rest) = p.split_at(pre.len());
-    if !bytes_eq(head, pre) {
-        return None;
-    }
-    string_then(suf, rest)
-}
-
-/// One base64url character's value.
-#[total]
-fn b64v(c: u8) -> Option<u32>
-    ensures { result ≡ specs.b64v c }
-    ensures small { (v : ℕ) → result ≡ Some v → v < 64 }
-{
-    if c >= 65 && c <= 90 {
-        Some((c - 65) as u32)
-    } else if c >= 97 && c <= 122 {
-        Some((c - 71) as u32)
-    } else if c >= 48 && c <= 57 {
-        Some((c + 4) as u32)
-    } else if c == 45 {
-        Some(62)
-    } else if c == 95 {
-        Some(63)
+    if name_is(evs, 4, &TYPE) && text_is(evs, 5, &DNS) && name_is(evs, 6, &VALUE) && kind_at(evs, 7) == 5 {
+        Some(text_at(evs, 7))
+    } else if name_is(evs, 4, &VALUE) && kind_at(evs, 5) == 5 && name_is(evs, 6, &TYPE) && text_is(evs, 7, &DNS) {
+        Some(text_at(evs, 5))
     } else {
         None
     }
 }
 
-/// Four characters: three bytes.
 #[total]
-fn quad(g: &[u8]) -> Option<Vec<u8>>
-    ensures { result ≡ specs.quad g.now }
+fn csr_evs(evs: &[Event]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.csr_evs evs.now }
 {
-    let a = match b64v(byte_at(g, 0)) { None => return None, Some(v) => v };
-    let b = match b64v(byte_at(g, 1)) { None => return None, Some(v) => v };
-    let c = match b64v(byte_at(g, 2)) { None => return None, Some(v) => v };
-    let d = match b64v(byte_at(g, 3)) { None => return None, Some(v) => v };
-    let n: u32 = a * 262144 + b * 4096 + c * 64 + d;
-    let mut out = Vec::new();
-    out.push((n / 65536) as u8);
-    out.push((n / 256 % 256) as u8);
-    out.push((n % 256) as u8);
-    Some(out)
-}
-
-/// The last group: none, two characters or three.
-#[total]
-fn last_group(g: &[u8]) -> Option<Vec<u8>>
-    ensures { result ≡ specs.last_group g.now }
-{
-    if g.len() == 0 {
-        return Some(Vec::new());
-    }
-    if g.len() == 2 {
-        let a = match b64v(byte_at(g, 0)) { None => return None, Some(v) => v };
-        let b = match b64v(byte_at(g, 1)) { None => return None, Some(v) => v };
-        let n: u32 = a * 64 + b;
-        if n % 16 != 0 {
-            return None;
-        }
-        let mut out = Vec::new();
-        out.push((n / 16) as u8);
-        return Some(out);
-    }
-    if g.len() == 3 {
-        let a = match b64v(byte_at(g, 0)) { None => return None, Some(v) => v };
-        let b = match b64v(byte_at(g, 1)) { None => return None, Some(v) => v };
-        let c = match b64v(byte_at(g, 2)) { None => return None, Some(v) => v };
-        let n: u32 = a * 4096 + b * 64 + c;
-        if n % 4 != 0 {
-            return None;
-        }
-        let mut out = Vec::new();
-        out.push((n / 4 / 256) as u8);
-        out.push((n / 4 % 256) as u8);
-        return Some(out);
-    }
-    None
-}
-
-/// `q` followed by `r`.
-#[total]
-fn concat(q: Vec<u8>, r: &[u8]) -> Vec<u8>
-    ensures { result ≡ q ++ r.now }
-{
-    let mut out = q;
-    for &x in r {
-        out.push(x);
-    }
-    out
-}
-
-/// base64url, group by group, with fuel `n`.
-fn b64_go(n: usize, t: &[u8]) -> Option<Vec<u8>>
-    ensures { result ≡ specs.b64_go n t.now }
-{
-    if n == 0 || t.len() < 4 {
-        return last_group(t);
-    }
-    let (g, rest) = t.split_at(4);
-    let q = match quad(g) { None => return None, Some(q) => q };
-    match b64_go(n - 1, rest) {
-        None => None,
-        Some(r) => Some(concat(q, r.as_slice())),
+    if evs.len() == 4 && kind_at(evs, 0) == 1 && name_is(evs, 1, &CSR) && kind_at(evs, 2) == 5 && kind_at(evs, 3) == 3 {
+        jose_b64::decode_url(text_at(evs, 2).as_slice())
+    } else {
+        None
     }
 }
 
-/// The JSON reader's payload decoders.
+/// The JSON payload decoders.
 #[derive(Drop, Clone, Copy)]
 pub struct JsonPayloads {
     _private: (),
@@ -209,21 +140,30 @@ impl Payloads for JsonPayloads {
     ghost csr_of = { specs.csr_of };
 
     fn new_account(&self, p: &[u8]) -> bool {
-        bytes_eq(p, &EMPTY_OBJECT) || bytes_eq(p, &TOS_TRUE) || bytes_eq(p, &TOS_FALSE)
+        match jose_json::parse(p) {
+            None => false,
+            Some(evs) => acct_evs(evs.as_slice()),
+        }
     }
 
     fn new_order(&self, p: &[u8]) -> Option<Vec<u8>> {
-        framed(&ORDER_PRE, &ORDER_SUF, p)
+        match jose_json::parse(p) {
+            None => None,
+            Some(evs) => order_evs(evs.as_slice()),
+        }
     }
 
     fn object(&self, p: &[u8]) -> bool {
-        p.len() >= 2 && byte_at(p, 0) == 123 && byte_at(p, p.len() - 1) == 125
+        match jose_json::parse(p) {
+            None => false,
+            Some(evs) => obj_evs(evs.as_slice()),
+        }
     }
 
     fn finalize(&self, p: &[u8]) -> Option<Vec<u8>> {
-        match framed(&CSR_PRE, &CSR_SUF, p) {
+        match jose_json::parse(p) {
             None => None,
-            Some(t) => b64_go(t.len(), t.as_slice()),
+            Some(evs) => csr_evs(evs.as_slice()),
         }
     }
 }
