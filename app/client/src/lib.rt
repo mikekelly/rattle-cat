@@ -455,6 +455,29 @@ impl Client {
         })
     }
 
+    /// `Recovered(D)` (THEOREM.md "P's states"): `Downloaded(D, K, O)` reached after a lost
+    /// finalize reply, so through the recovery sequence (`specs/Trace.antt`, `t5-lost`).
+    #[total]
+    pub fn recovered(&self) -> bool
+        ensures { (result ≡ true) ↔ ((self.now.lost ≡ true) × (self.now.phase ≡ types.Downloaded)) }
+    {
+        match self.phase {
+            Phase::Downloaded => self.lost,
+            _ => false,
+        }
+    }
+
+    /// In `Downloaded(D, K, O)`: copies of D and the intermediate's DER (for the evidence's
+    /// fingerprint at the download).
+    pub fn downloaded_chain(&self) -> Option<(Vec<u8>, Vec<u8>)>
+        ensures { result ≡ specs.chain_of_dl self.now.downloaded }
+    {
+        match &self.downloaded {
+            Some(d) => Some((copy(d.peer.leaf_der()), copy(d.peer.intermediate_der()))),
+            None => None,
+        }
+    }
+
     /// The pin check for one CA connection (THEOREM.md "The run"; I-8): the connection's validated
     /// peer is exactly the bootstrap leaf (B's `check_enrolled` with its DER and key), validated
     /// for `cat.test`, under the run's anchor. The driver sends a request only on `true`.
@@ -1056,7 +1079,10 @@ impl Client {
         match pki_validate::validate_server(log, &self.anchor, &certs, EXAMPLE_TEST, now) {
             Err(_) => None,
             Ok(p) => {
-                if same(&p.leaf_public().to_bytes(), &self.key_public.to_bytes()) {
+                // THEOREM.md "P's states": `check_enrolled_download`, B's `check_enrolled` with
+                // the downloaded leaf D and K.
+                let d = copy(p.leaf_der());
+                if pki_validate::check_enrolled(&p, &d, &self.key_public) {
                     Some(p)
                 } else {
                     None

@@ -49,7 +49,7 @@ impl-Client-accept_chain-returns-clause-accepted generics known p hp =
   elim known.match-validate_server.branch [
     inl way ↦ absurd (cc (hp, way.value-is))
   | inr way ↦
-      elim way.if-same.branch [
+      elim way.if-check_enrolled.branch [
         inl w ↦
           let peq : way.in-Ok.field-0 ≡ p = cc (hp, way.value-is, w.value-is) in
           let none = none-of _ (λ k sk. absurd (cc ((vs.ensures.structural k two2 sk).0, way.in-Ok.is))) in
@@ -58,8 +58,7 @@ impl-Client-accept_chain-returns-clause-accepted generics known p hp =
           let an : known.fields_of-self.anchor ≡ known.args.self.now.anchor = ap (λ s. s.anchor) (sym known.fields_of-self.is) in
           let kp : known.fields_of-self.key_public ≡ known.args.self.now.key_public = ap (λ s. s.key_public) (sym known.fields_of-self.is) in
           let pk : p.2 ≡ known.args.self.now.key_public =
-            ap (λ q. q.2) (sym peq) ∙ sym way.leaf_public.ensures.value ∙ sym way.to_bytes.ensures.value
-              ∙ way.same.ensures.value.0 w.if-same.is ∙ way.to_bytes-in-Ok.ensures.value ∙ kp in
+            ap (λ q. q.2) (sym peq) ∙ (way.check_enrolled.ensures.value.0 w.if-check_enrolled.is).1 ∙ kp in
           (certs,
            sym known.decode_chain.ensures.value ∙ known.in-Some.is,
            two,

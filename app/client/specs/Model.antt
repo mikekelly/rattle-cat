@@ -329,3 +329,8 @@ ChainOk dec obj kp a o d now old new =
   × (d.peer.3 ≡ EXAMPLE_TEST) × (d.order ≡ o)
   × (check a certs EXAMPLE_TEST now ≡ None)
   × (new ≡ old ++ [ e0 a certs true, e1 certs true ])
+
+-- `downloaded_chain`'s result: D and the intermediate of the downloaded record, if any.
+abbrev pub chain_of_dl : Option Dl → Option (List ℕ × List ℕ)
+chain_of_dl None = None
+chain_of_dl (Some d) = Some (d.peer.0, d.peer.1)
