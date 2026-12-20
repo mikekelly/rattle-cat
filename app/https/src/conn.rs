@@ -112,6 +112,8 @@ pub struct Conn {
     app_closed: bool,
     broken: Option<Broken>,
     ignored: usize,
+    read_stream: Vec<u8>,
+    alert_sent: bool,
 }
 
 /// The server's TLS configuration source (F-CR7).
@@ -162,6 +164,8 @@ fn new_conn(tls: Tls, side: Side, auth: &[u8]) -> Conn {
         app_closed: false,
         broken: None,
         ignored: 0,
+        read_stream: Vec::new(),
+        alert_sent: false,
     }
 }
 
@@ -233,16 +237,26 @@ impl Conn {
     pub fn tls_closed(&self) -> bool {
         self.tls_closed
     }
+    /// Whether TLS queued our own alert with its `Fail` (D2: "sent iff a NetWrite follows in
+    /// the same step").
+    pub fn alert_sent(&self) -> bool {
+        self.alert_sent
+    }
+    /// Whether our close_notify was queued and TLS then reported the closure output complete.
+    pub fn close_notify_sent(&self) -> bool {
+        self.app_closed && self.tls_closed && self.alert.is_none()
+    }
     /// The bytes TLS accepted from E, in order (the core's witness).
     pub fn sent(&self) -> &[u8] {
         self.sent.as_slice()
     }
-    /// The application data admitted to E, in order (while E is still reading).
+    /// The application data admitted to E, in order: while E reads, the core's stream; after,
+    /// a copy of it taken when E's read phase ended.
     pub fn admitted(&self) -> &[u8] {
         match &self.side {
             Side::SReading(r) => r.admitted(),
             Side::CReading(c) => c.admitted(),
-            _ => &[],
+            _ => self.read_stream.as_slice(),
         }
     }
     /// Application data that E never consumed (after its read phase, or a pipelined rest).
@@ -341,10 +355,16 @@ impl Conn {
     /// TLS's actions, in order; true if one was `HandshakeComplete`.
     fn apply(&mut self, actions: Vec<TlsAction>, now: u64) -> bool {
         let mut completed = false;
+        let mut failed_here = false;
         for a in actions {
             match a {
                 TlsAction::NeedInput => {}
-                TlsAction::NetWrite(n) => self.exposed = n,
+                TlsAction::NetWrite(n) => {
+                    self.exposed = n;
+                    if failed_here {
+                        self.alert_sent = true;
+                    }
+                }
                 TlsAction::HandshakeComplete(f) => {
                     self.facts = Some(f);
                     completed = true;
@@ -356,7 +376,10 @@ impl Conn {
                     self.on_app_eof(now);
                 }
                 TlsAction::Close => self.tls_closed = true,
-                TlsAction::Fail(alert) => self.alert = Some(alert),
+                TlsAction::Fail(alert) => {
+                    self.alert = Some(alert);
+                    failed_here = true;
+                }
             }
         }
         completed
@@ -414,12 +437,14 @@ impl Conn {
         let side = core::mem::replace(&mut self.side, Side::Gone);
         match side {
             Side::SReading(r) => {
+                self.read_stream = r.admitted().to_vec();
                 let mut http = r.into_server();
                 let st = http.eof();
                 self.side = Side::SWriting(http);
                 self.on_http(st, now);
             }
             Side::CReading(c) => {
+                self.read_stream = c.admitted().to_vec();
                 let mut http: HClient = c.into_client();
                 let st = http.eof();
                 self.on_http(st, now);
@@ -467,9 +492,11 @@ impl Conn {
         match side {
             Side::SReading(r) => {
                 self.ignored += r.pending().len();
+                self.read_stream = r.admitted().to_vec();
                 self.side = Side::SWriting(r.into_server());
             }
             Side::CReading(c) => {
+                self.read_stream = c.admitted().to_vec();
                 let _ = c.into_client();
                 self.side = Side::Gone;
             }
@@ -525,4 +552,50 @@ impl Conn {
             }
         }
     }
+}
+
+/// The IMF-fixdate (RFC 9110 §5.6.7) of `secs` seconds after the epoch, for E's `Date`.
+pub fn imf_date(secs: u64) -> Vec<u8> {
+    let days = secs / 86400;
+    let rem = secs % 86400;
+    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    let wday = ((days + 4) % 7) as usize; // 1970-01-01 was a Thursday
+    // Civil date from days (Howard Hinnant's algorithm).
+    let z = days as i64 + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    let names = [b"Sun", b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat"];
+    let months = [b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov", b"Dec"];
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(names[wday]);
+    out.extend_from_slice(b", ");
+    push2(&mut out, d as u64);
+    out.push(b' ');
+    out.extend_from_slice(months[(m - 1) as usize]);
+    out.push(b' ');
+    let yy = y as u64;
+    out.push(b'0' + ((yy / 1000) % 10) as u8);
+    out.push(b'0' + ((yy / 100) % 10) as u8);
+    out.push(b'0' + ((yy / 10) % 10) as u8);
+    out.push(b'0' + (yy % 10) as u8);
+    out.push(b' ');
+    push2(&mut out, h);
+    out.push(b':');
+    push2(&mut out, mi);
+    out.push(b':');
+    push2(&mut out, s);
+    out.extend_from_slice(b" GMT");
+    out
+}
+
+fn push2(out: &mut Vec<u8>, n: u64) {
+    out.push(b'0' + ((n / 10) % 10) as u8);
+    out.push(b'0' + (n % 10) as u8);
 }

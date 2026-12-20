@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# F-M6's socket loop for the HTTPS adapter (A-TRANS: unconfined, outside every verdict's
+# functional claims): loopback-only non-blocking sockets, the clock, live entropy (getrandom,
+# A-ENT), the driver protocol's arguments and files, and the observation records' JSON.
+rattle_library(
+    name = "cat_https_net",
+    deps = [
+        "//app/https:cat_https",
+        "@rattle//library/std",
+        "@rattle_http_shared//rattle_http_shared",
+        "@rattle_tls//tls/engine:tls_engine",
+    ],
+    visibility = ["//visibility:public"],
+)

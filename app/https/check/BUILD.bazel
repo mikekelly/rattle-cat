@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# F-M6's in-memory checks of the HTTPS adapter: a D2 client and server joined to E through
+# `cat_https::conn`, bytes passed in memory, fixture entropy only. One check per run, named by
+# argv[1]: exchange-wholes, exchange-bytes-7, exchange-bytes-1, truncated, two-connections
+# (fails until F-CR7: the second connection gets no ServerConfig). `tests/https_check.py` runs them.
+rattle_binary(
+    name = "https_check",
+    deps = [
+        "//app/https:cat_https",
+        "//app/signer:cat_signer",
+        "@rattle//library/std",
+        "@rattle_http1//types:http1_types",
+        "@rattle_http_shared//rattle_http_shared",
+        "@rattle_pki//validate:pki_validate",
+        "@rattle_pki//x509:pki_x509",
+        "@rattle_tls//tls/engine:tls_engine",
+    ],
+    o3 = True,
+)
