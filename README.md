@@ -37,7 +37,7 @@ entropy is involved.
 |---|---|---|
 | The twin is the transition table of `docs/PLAN.md` §A.4, from RFC 8555 and ACME.md | **Reviewed** (worker T, `docs/SPEC-REVIEW.md` §A; Astra A-R1/A-R2 on revisions 1–2) | `acme/twin/specs/*.antt` |
 | Known-answer traces of the twin (success, deny, lost reply, overlapping finalize, uncertain, expiry, every injection point applicable to A, refusals, overflow) | **Proved** (kernel evaluation) | `acme/twin/specs/Kats.antt`, `OpKats.antt`, `acme/laws/specs/Traces.antt` |
-| H1: per op and per order, `commits ≤ signatures ≤ sign_successes ≤ sign_actions ≤ sign_effects_emitted ≤ 1`, `acks ≤ sign_actions`; two ops never share an order | **Proved**, with `sign_actions` counted from the signer's `Invoked` records (A-CR1). **H1 under frozen I4's literal reading: Open** until A-CR1 is approved | `Laws.antt` `H1`, `H1-order`, `op-unique` |
+| H1: per op and per order, `commits ≤ signatures ≤ sign_successes ≤ sign_actions ≤ sign_effects_emitted ≤ 1`, `acks ≤ sign_actions`; two ops never share an order | **Proved**, with `sign_actions` counted from the signer's `Invoked` records, as INTERFACES I4 now defines it (A-CR1, approved in CR-1, rattle-http `6b82fbb`); `acks` are I4's `executed_acks` | `Laws.antt` `H1`, `H1-order`, `op-unique` |
 | H2: unique `(issuer, serial)` across bootstrap and ACME; `Sign` only with a fresh serial and the reservation it creates; tokens once | **Proved** | `H2-unique`, `H2-sign-fresh`, `H2-reservation`, `H2-tokens` |
 | H3: stale, duplicate and reordered inputs are no-ops, both directions | **Proved** | `Steps.antt` |
 | H4: `Uncertain` never re-signs; exactly one matching ok record; resolved only by that `FoundSignature`; `NotSigned` never accepted after execution | **Proved** | `H4-*`, `resolve-step` |
@@ -63,8 +63,8 @@ H-WRAP-SIGN, H-MLDSA-*) is claimed where F binds them (Waves 3–4), never here.
 
 **What is not claimed.** Nothing about bytes on the wire, JWS, nonces, CSR or certificate encoding,
 or signing; no process-level theorem (F's drivers do not exist yet); no uniqueness across restarts;
-no progress; A-CR1, A-CR2 and A-CR3 are proposals, and B-CR1, B-CR4, B-CR5 and B-CR6, which the
-twin follows, await sign-off.
+no progress. A-CR1 and B-CR1–B-CR8, which the twin follows, were approved in CR-1; A-CR2 (valid
+authorizations do not expire) and A-CR3 (the orders list) are still proposals.
 
 ## Commands
 

@@ -4,6 +4,7 @@
 
 | Change | Acknowledged | What it means here |
 |---|---|---|
+| **CR-1** (rattle-http `6b82fbb`) | 20 Dec, A/F lead | A-CR1 approved: `sign_actions` counts `Invoked(op)`, accepted `SignExecuted` are `executed_acks` (the twin's `acks`); the laws already state exactly this, so A-R2 B1 is resolved. F-CR1 (H-TAKEONCE), F-CR2, F-CR3 recorded; F-CR4 fixed in `slice-lock` (the `9>&-` habit stays harmless). B's I2 changes consumed by A's twin and F's plan: fallible `prepare_*` (B-CR1, the twin's `tbs_window` domain), `CsrError::LogFull` as `500` (B-CR4, twin rev 3), B-CR8's meanings, infallible `assemble` and `issue_by_*` with `IssueRefusal{Binding, Signing}` (B-CR5/B-CR6: F's signer uses `issue_by_intermediate`). E's `error_response e head date`: F passes an IMF-fixdate to `Server::open`. Schema v2: 25 deviation identifiers (`maxItems` 32 fits). A-CR2 and A-CR3 still await a ruling. |
 | **W0-D2-1** (rattle-http `bf56157`) | 20 Dec, A/F lead | Folded into schema v2, an F obligation (PLAN.md §F): deviation identifiers D-T1–D-T9, D-A1–D-A5, D-X1–D-X2, D-H1–D-H3, D-P1 (20; `maxItems` 32); a connection-alert enumeration covering every alert of rattle-tls `docs/PLAN-D2.md` §4 plus "failure with no alert sent"; failed connections record the deciding endpoint and the refusal category; separate observations for failures and for closure (`HandshakeFacts` covers successes only); no transcript hash, secret or signature randomness in I5. `LOG_LIMIT` = 256 per operation is what `rattle_http_shared` already implements. I3 TLS client (3)'s "admitted application_data plaintexts" is D2's and F's adapter's wording from now on. Schema v1 is unchanged until v2 goes through the change procedure. |
 
 ## A-R1: Astra 6.3 (high), plan review of `docs/PLAN.md` revision 1
@@ -60,7 +61,7 @@ overstated several items as "fixed": the table below supersedes it where they di
 
 | A-R2 | Finding | Disposition |
 |---|---|---|
-| B1 | A-CR1 still unapproved | **Open** (orchestrator). The claims table keeps "H1 under frozen I4" Open. |
+| B1 | A-CR1 still unapproved | **Resolved by CR-1** (rattle-http `6b82fbb`): I4 now counts `Invoked(op)`. |
 | B2 | Resource contracts inconsistent with PROFILE (`/directory`), incomplete (examples, payloads, cursor, problems, `WWW-Authenticate`), A-CR2/A-CR3 not filed | **Fixed in PLAN.md §R** (revision 3) and **filed** (`rattle-http@ba8d1a0`); the byte-exact rendering is F's Wave 3 plan. |
 | B3 | No theorem tying an emitted `Sign` to the approval, request, reservation, counter and token; effect-level `DenyAll`; H7 from an actual `Sign`; global sums | **Assigned** to worker T (laws revision 3); status in the final report and `docs/PROOFS.md`. |
 | B4 | Preparation completeness assumed; assembly failure vs `H4-resolution`; issuer binding; verified-input log relation | **Fixed in the twin and plan**: B-CR1's domain in `tbs_window` (`f748bec`), B-CR5's infallible assembly (no failure row; H4 unchanged), B-CR6's issuer binding, the log relation (PLAN.md §A.10). Provider proofs Open. |
