@@ -14,48 +14,48 @@ list `es` of `(input, now)` events, the signer's inputs among them. H1's `sign_a
 
 | Law | Theorems |
 |---|---|
-| H1 | `H1` (per operation), `H1-counters` (every OperationId), `H1-order` (per order: every op of order j is its op; the order's counters satisfy the chain), `op-unique` |
-| H2 | `H2-unique`, `H2-sign-fresh`, `H2-reservation` (the emitting step creates the reservation: Intermediate, the token's serial and TBS, the stored request's CSR), `H2-tokens` |
-| H3 | `Steps.H3-stale-no-op`, `Steps.H3-only-outstanding`, `Steps.H3-challenge`, `Steps.H3-stage` (positive: a non-stale op input names its op at its row's stage) |
-| H4 | `H4-uncertain`, `H4-uncertain-record` (exactly one ok record with the reservation's TBS, signatures 0, commits 0, order processing), `H4-resolution` (only FoundSignature with that record resolves, and commits), `H4-no-sign`, `H4-once`, `H4-no-not-signed`, `H4-P10-stale` |
-| H5 | `H5`, `H5-exact` (the record is unique), `H5-reply` |
-| H6 | `H6` (two-state: places kept, op facts kept, valid stays valid with its cert), `H6-monotone`, `chain-stable`, `ider-fixed` |
-| H7 | `H7` (state form), `H7-history` (the accepted finalize at position k with its pre-state facts, the accepted Approve at k' > k that emitted the Sign), `Accept.accepted-finalize` |
-| H8 | `H8-no-sign` (DenyAll, no premise on inputs), `H8-denial`, `H8-denial-history` and `H8-deny-history` (both directions over es) |
-| H9 | `Steps.H9-owner-only`, `Steps.H9-before-status`, `Accept.H9-errors`, `Accept.H9-new-account`, `Accept.H9-deferred`, `H9-deferred-owner` |
+| H1 | `H1` (per operation), `H1-counters` (every OperationId), `H1-order` (per order: every op of order j is its op; the order's counters satisfy the chain), `op-unique`, `H1-global` (the sums over all operations satisfy the chain; emitted sum ≤ number of operations) |
+| H2 | `H2-emission` (rev 3: a step emitting `Sign t` is the accepted configured `PolicyResult(t.op, Approve)`; the stored request names t.op; the reservation is exactly `reservation_of` the request at the allocated serial and `tbs_window cfg now`; emitted 0 → 1; tokens = old ++ [t]; every other operation unchanged), `H2-unique`, `H2-sign-fresh`, `H2-reservation`, `H2-tokens` |
+| H3 | `Steps.H3-stale-no-op`, `Steps.H3-only-outstanding`, `Steps.H3-challenge`, `Steps.H3-stage` (positive), `Rev3.disabled-run`, `Rev3.disabled-drop` (a signer input without its exact token), `Rev3.unbound-completion`, `Rev3.unbound-reconcile` (a record failing the binding at the right stage) |
+| H4 | `H4-uncertain`, `H4-uncertain-record` (exactly one ok record with the reservation's TBS, signatures 0, commits 0, order processing), `H4-resolution` (only FoundSignature with that record resolves, and commits), `H4-no-sign`, `H4-suffix` (once an op has left PolicyPending, no later step after any further inputs emits a Sign for its order), `H4-once`, `H4-no-not-signed`, `H4-P10-stale` |
+| H5 | `H5`, `H5-exact` (uniqueness of the ok record), `H5-reply`, `Rev3.supplied-completion`, `Rev3.supplied-reconcile` (the entry supplied to an accepted P6/P9 is the committed certificate's witness) |
+| H6 | `H6`, `H6-monotone`, `Rev3.history-prefix` (the signer history only grows, NotInvoked included), `Rev3.fields-step` (finalize time and payload DER immutable), `chain-stable`, `ider-fixed` |
+| H7 | `H7-from-sign` (from an actual Sign effect: the approval input and the accepted finalize at position k with all pre-state facts), `H7-history`, `H7`, `Accept.accepted-finalize` |
+| H8 | `H8-no-sign-effect` and `Rev3.denyall-no-sign` (DenyAll: no step emits any Sign effect), `H8-no-sign` (counter), `H8-denial`, `H8-denial-history`, `H8-deny-history` |
+| H9 | `H9-deferred-all` (every deferred reply, 200/403/500: the op, its order owned by the requester, the accepted finalize that created it), `Steps.H9-owner-only`, `Steps.H9-before-status`, `Accept.H9-errors`, `Accept.H9-new-account`, `Accept.H9-deferred`, `H9-deferred-owner` |
 | H10 | `Steps.H10-not-ready`, `Steps.H10-bad-csr` (ownership-qualified, no effects) |
 | H11 | `H11`, `H11-append-only` |
-| Overflow rows | `Accept.overflow-new-order`, `Accept.overflow-respond`; twin `overflow_*` known answers |
-| H12 | `H12`, `Accept.H12-refused` |
+| Overflow rows | `Rev3.overflow-new-order-500`, `Rev3.overflow-respond-500` (exact 500 when the preceding guards pass), `Accept.overflow-new-order`, `Accept.overflow-respond`; twin `overflow_*` |
+| H12 | `H12`, `H12-production` (the closed phase-1 configuration: `example.test` allowed, `cat.test` reserved), `Accept.H12-refused` |
 | RETRY | `Retry.RETRY` (A inputs), `Retry.expire-twice`, `Retry.expire-idem`, `Retry.signer-untimed` |
 
 Known answers: `acme/twin/specs/Kats.antt`, `OpKats.antt`, `acme/laws/specs/Traces.antt`.
 
-### A.2 Planted bugs (`tests/mutations.py`, run in a disposable worktree)
+### A.2 Planted bugs of the twin (`tests/mutations.py` ids 1–12, disposable worktree)
 
-See the table below; "caught by" lists the declarations the build refused (known answers of the
-twin first, then the laws with the twin's known-answer modules removed).
+Campaign of 20 December 2026, 17:46–17:48 UTC, worktree `/home/ubuntu/code/rattle-cat-mut3` at
+`20bbd3a` (baseline build exit 0; the worktree was then removed and its output base expunged; an
+earlier campaign of ids 1–9 ran at 17:18 in `rattle-cat-mut` at `0d07d08`). Each plant was built
+twice: the twin with its known answers, then the twin without them (`Kats.antt` and `OpKats.antt`
+removed) with the laws. "First refused" lists the declarations the checker refused (only those;
+theorems resting on them fail with them and are not listed). "Intended property" is the
+high-level law the plant is meant to violate; where the two differ, the row says so. Not every
+plant is refused by both layers: plant 9 passes the twin's known answers.
 
-Campaign of 20 December 2026, 17:18–17:19 UTC, worktree `/home/ubuntu/code/rattle-cat-mut` at
-`0d07d08` (removed, output base expunged). Every plant was caught: by the twin's known answers
-(first column) and, with those removed, by the laws (second column; the declarations listed are
-the ones the checker refused first, so the theorems built on them fail with them).
-
-| # | Bug | Where | Known answers refusing it | Laws refusing it |
-|---|---|---|---|---|
-| 1 | A second Sign for an order (finalize accepted in any status, a second op on the same order) | `Acme.finalize` | `overlap_processing`, `overlap_processing_state`, `overlap_valid` | `Link.invl-finalize` (the order↔op link under which `op-unique`, `H1-order`, `H5` are proved), `Steps.H10-not-ready`, `Steps.H10-bad-csr`, `Accept.accepted-finalize`, `Denial.invd2-request`, `Stable.vkeep-request` |
-| 2 | Completion with another op's record, binding bypassed | `Op.commit_if` | `uncertain_wrong_sig`, `p6_wrong_sig` | `Inv1.op-self-completed`, `Inv1.op-self-reconcile` (H1: signatures ≤ successes), `Link.os-valid` (H5), `resolve-step` (H4-resolution), traces `other_op_record`, `other_signature` |
-| 3 | Finalize reply before the commit | `Op.sign_completed` | `success_valid`, `success_counters`, `lost_reply_*`, `success_chain`, … | `Link.reply-valid` (H5-reply), `Link.os-valid`, `Uncertain.q9-self`, traces `corrected_*`, `capacity_released` |
-| 4 | Deny still emits a Sign | `Op.deny` | `deny_counters` | `Deny.op-self8` (H8-no-sign), `Request.q7-self` (H7), `History.approved-by` (H7-history) |
-| 5 | Bootstrap/ACME serial collision | `Acme.bootstrap_state` | `p1a_*`, `p1_sign`, `success_chain` | `Serials.invs-bootstrap` (H2-unique, H2-sign-fresh) |
-| 6 | NotSigned accepted after execution | `Op.reconcile` | `uncertain_not_signed_stale` | `H4-P10-stale`, `resolve-step` (H4-resolution) |
-| 7 | CSR DER ≠ payload accepted | `Acme.finalize_csr` | `refuse_der_mismatch`, `bad_csr_stays_ready` | `Accept.accepted-finalize`, `Request.q7-new` (H7) |
-| 8 | orderNotReady to a non-owner (status before ownership) | `Acme.finalize` | `refuse_other_finalize` | `Steps.H9-before-status`, traces `finalize_*_other` |
-| 9 | A reserved name accepted by newOrder | `Acme.new_order` | **none** (the twin's known answers use a reserved name that is not the allowed one, so the allowed-name check still refuses it) | `Accept.H12-refused`, `Names.rq-new-order`, `Names.rq-new-authz` (H12) |
-
-Finding: plant 9 shows that the twin's known answers alone miss a reserved name when the
-configuration's allowed and reserved names coincide; the laws, quantified over every
-configuration, catch it.
+| # | Bug (patch) | Where | Known answers refusing it | Laws: first refused declarations | Intended property, and attribution |
+|---|---|---|---|---|---|
+| 1 | Finalize accepted in any status (a second op on the same order) | `Acme.finalize` | `overlap_processing`, `overlap_processing_state`, `overlap_valid`, `same_order_no_second_sign` (the approval of the second op emits no Sign) | `Link.invl-finalize`, `Steps.H10-not-ready`, `Steps.H10-bad-csr`, `Accept.accepted-finalize`, `Denial.rq-ord-op`, `Denial.invd2-request`, `Stable.vkeep-request` | op uniqueness and per-order H1 (`op-unique`, `H1-order` rest on `invl-finalize`'s order↔op link); H10 |
+| 2 | Any ok record accepted at P6/P9 (operation, TBS and signature binding bypassed) | `Op.commit_if` | `uncertain_wrong_sig`, `p6_wrong_sig` | `Inv1.op-self-completed`, `Inv1.op-self-reconcile`, `Link.os-valid`, `Rev3.unbound-completion`, `Rev3.unbound-reconcile`, `Rev3.supplied-completion`, `Rev3.supplied-reconcile`, `resolve-step`; traces `other_op_record`, `other_signature` | the supplied-entry theorems and H5's clause (`os-valid`); H1 (signatures ≤ successes). `H5-exact` is a uniqueness clause and is not the theorem that refuses it |
+| 3 | P6 replies 200 and records the signature without committing (no commit at all) | `Op.sign_completed` | `success_valid`, `success_counters`, `lost_reply_*`, `success_chain`, … | `Link.os-valid`, `Link.reply-valid`, `Rev3.supplied-completion`, `Uncertain.q9-self`; traces `corrected_*`, `capacity_released` | H5-reply (`reply-valid`) |
+| 4 | P2 sets emitted = 1 (accounting only; no effect) | `Op.deny` | `deny_counters` | `Deny.op-self8`, `Request.q7-self`, `History.approved-by` | H8 counter form; this plant does not emit a Sign (A-R2 B5): see 10 and 11 |
+| 5 | Next intermediate serial starts at the bootstrap's 1 | `Acme.bootstrap_state` | 32 answers (`p1_sign`, `success_*`, `uncertain_*`, …) | `Serials.invs-bootstrap`; traces with exact serials | H2 (`H2-unique`, `H2-sign-fresh`) |
+| 6 | P10 without its NotInvoked guard | `Op.reconcile` | `uncertain_not_signed_stale` | `H4-P10-stale`, `resolve-step` | H4 (P10 never enabled; resolution only by the matching FoundSignature) |
+| 7 | R10 without the CSR-DER check | `Acme.finalize_csr` | `refuse_der_mismatch`, `bad_csr_stays_ready` | `Accept.accepted-finalize`, `Request.q7-new` | the acceptance-step lemma; H7 |
+| 8 | R10 checks status before ownership | `Acme.finalize` | `refuse_other_finalize` | `Steps.H9-before-status`; traces `finalize_{pending,processing,valid,invalid}_other` | H9 (the ready non-owner case still gets 403; the distinguishing cases are the non-ready ones) |
+| 9 | R2 without the reserved-name check | `Acme.new_order` | **none** (under the normal configuration the allowed-name check still refuses `cat.test`) | `Accept.H12-refused`, `Names.rq-new-order`, `Names.rq-new-authz` | H12 for configurations where allowed = reserved (generalized-configuration plant) |
+| 10 | P2 returns a `Sign` effect and sets emitted = 1 | `Op.deny` | `deny_counters`, `deny_no_effects` | `Rev3.denyall-no-sign`, `Rev3.emits`, `Serials.sign-step`, `Grow.sign-shape`, `Deny.op-self8`, `Request.q7-self`, `History.approved-by` | H8 at the effect level (`denyall-no-sign`, `H8-no-sign-effect`) and the emission theorem |
+| 11 | P2 returns a `Sign` effect, emitted stays 0 (effect only) | `Op.deny` | `deny_no_effects` | `Rev3.denyall-no-sign`, `Rev3.emits`, `Serials.sign-step`, `Grow.sign-shape` | H8 at the effect level; the counter-only laws (H8-no-sign) do not see it |
+| 12 | R2 accepts the allowed or the reserved name (the actual `cat.test` under the normal configuration) | `Acme.new_order` | `refuse_reserved` | `Accept.H12-refused`, `Names.rq-new-order`, `Names.rq-new-authz` | H12 (and `H12-production`) |
 
 ### A.3 Planted bugs in the implementation (`tests/mutations.py` m1–m9, run in a disposable worktree)
 

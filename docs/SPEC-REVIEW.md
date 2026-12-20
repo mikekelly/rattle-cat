@@ -34,7 +34,7 @@ I2/I4 and RFC 8555, never from `cat_acme`. Files: `specs/State.antt` (vocabulary
 | P9 | `Op.reconcile … FoundSignature` → `commit_if` | I4 "Reconcile(op, FoundSignature(e))" |
 | P10 | `Op.reconcile … NotSigned` (guard `not_invoked`) | I4 "Reconcile(op, NotSigned)" |
 | P0 | `Op.with_op` (unknown → `Stale NoSuchId`, wrong stage → `Stale WrongStage`), every other failed guard → `Stale Mismatch` | PLAN §A.4 P0; I4 H3 |
-| S | `Op.signer_step` (`SignerRun`, `SignerDrop`, `token_for`, `without`, `run_record`) | PLAN §A.3 "The signer as environment"; I4 "The signer", "Dropping a token" |
+| S | `Op.signer_step` (rev 3: `SignerRun t r`, `SignerDrop t` carry the whole token; enabled only when exactly that token, op and TBS, is outstanding: `token_is`, `has_token`; it alone is removed: `drop_token`; `run_record`) | PLAN §A.3 "The signer as environment"; I4 "The signer", "Dropping a token" |
 | Counters | `Op.actions`, `Op.successes` (from history and records); `Op` fields `emitted`, `acks`, `signatures`, `commits`; `Acme.counters` | PLAN §A.3; I4 "Counters"; A-CR1 |
 | Bootstrap | `Acme.bootstrap cfg root inter leaf ider`, `bootstrap_state`; `ider` is the intermediate's DER, kept as `State.intermediate_der` (rev 2) | PLAN §A.3; I4 H11, H2; Astra B2 |
 | Cert chain | `Acme.chain s k = [Leaf store[k].cert, IssuerDer intermediate_der]` (rev 2) | ACME.md "Resources"; Astra B2 |
@@ -101,6 +101,21 @@ B1 (P8 guard), S1 (P1b `PrepFailed`, P1a first), B2 (effect contents, challenge 
 S2.1 (untimed signer inputs), S2.2 (challenge expiry). Traces: `b1_*`, `p1a_stage`, `p1b_stage`,
 `deadline_*`, `signer_untimed`, `success_chain` (twin `Kats.antt`); S5 traces in
 `acme/laws/specs/Traces.antt`.
+
+### A.4b Revision 3 (after Astra's re-review A-R2, `f748bec` "Op.antt rev 3")
+
+- **S3, token association.** `SignerRun`/`SignerDrop` carry the `Token {op, tbs}` they consume; a
+  held authorization for another TBS (or another state) is a no-op (`signer_other_tbs_*`,
+  `Rev3.disabled-run`, `Rev3.disabled-drop`).
+- **B4 / B-CR1, preparation domain.** `Op.prep_ok`: `prepare_leaf` refuses when `now < 60`, when
+  `now ≥ 2524608000` (2050-01-01T00:00:00Z) or when the window is empty; then P1b (`PrepFailed`).
+  P1a (serial exhausted) keeps its priority. Known answers `prep_too_early*`, `prep_too_late`,
+  `prep_last_second`.
+- **B-CR4.** `CsrError` gains `CsrLogFull`; R10 with `Err CsrLogFull` gives `500 serverInternal`,
+  the order stays `ready`, no badCSR (`Acme.log_full`; `log_full_*`).
+- **Overflow rows** (`0d07d08`): R2 `now + lifetime ≥ 2^64` and R8 `attempt + 1 ≥ 2^64` give
+  `500 serverInternal`, nothing changed but expiry, placed after the ownership, name and capacity
+  guards (`Rev3.overflow-new-order-500`, `Rev3.overflow-respond-500`).
 
 ### A.5 Injection point × operation (ACME.md "Failure injection points"; Astra S5)
 
