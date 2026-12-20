@@ -11,8 +11,10 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at
 from Rattle.cat_acme_twin.specs.State use
     AccountId, AccountR, AuthzR, CertR, ChallengeId, ChallengeR, Config, Created201, Applied, NoReply, Csr, CsrError, CsrFault, Fail,
     HttpReply, Ok200, OpId, OrderId, OrderListR, OrderR, Outcome, Reply, Resource, Stale, StaleReason,
-    State, badCSR, orderNotReady, order_at, op_at, Order, unauthorized
-from Rattle.cat_acme_twin.specs.Op use Effect, OpInput, op_step
+    State, badCSR, orderNotReady, order_at, op_at, Order, unauthorized, Stage, PolicyPending, Signing,
+    Executed, Uncertain, stage_is
+from Rattle.cat_acme_twin.specs.Op use
+    Effect, OpInput, op_step, PolicyResult, PolicyLost, SignExecuted, SignNotExecuted, SignCompleted, Reconcile
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ByAccount, ChallengeResult, Finalize, Input, NewAccountKey, OpIn, Request, Operation,
     NewAccount, NewOrder, GetAccount, GetOrders, GetOrder, GetAuthz, GetChallenge, RespondChallenge,
@@ -141,3 +143,24 @@ pub H3-challenge : (cfg : Config) (s : State) (c : ChallengeId) (n : ℕ) (v : V
   → ((step cfg s (ChallengeResult c n v) now).0 ≡ expire now s) × ((step cfg s (ChallengeResult c n v) now).1 ≡ [])
     × (is_stale (step cfg s (ChallengeResult c n v) now).2 ≡ true)
 H3-challenge cfg s c n v now h = (grind_qf only (h), grind_qf only (h), grind_qf only (h))
+
+-- The stage at which each operation input's row applies.
+abbrev pub row_stage : OpInput → Stage
+row_stage (PolicyResult o d) = PolicyPending
+row_stage (PolicyLost o) = PolicyPending
+row_stage (SignExecuted o) = Signing
+row_stage (SignNotExecuted o) = Signing
+row_stage (SignCompleted o c) = Executed
+row_stage (Reconcile o f) = Uncertain
+
+-- H3 (positive): an operation input that is not stale names an existing operation at exactly its
+-- row's stage (policy pending, signing, executed or uncertain).
+pub H3-stage : (cfg : Config) (s : State) (i : OpInput) (now : ℕ)
+  → is_stale (step cfg s (OpIn i) now).2 ≡ false
+  → elim (op_at (expire now s) (input_op i)) [ None ↦ false | Some p ↦ stage_is p.stage (row_stage i) ] ≡ true
+H3-stage cfg s (PolicyResult o d) now h = grind_qf only (h)
+H3-stage cfg s (PolicyLost o) now h = grind_qf only (h)
+H3-stage cfg s (SignExecuted o) now h = grind_qf only (h)
+H3-stage cfg s (SignNotExecuted o) now h = grind_qf only (h)
+H3-stage cfg s (SignCompleted o c) now h = grind_qf only (h)
+H3-stage cfg s (Reconcile o f) now h = grind_qf only (h)
