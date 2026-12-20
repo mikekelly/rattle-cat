@@ -1,0 +1,101 @@
+# Evidence schema v2: change request (F-CR6)
+
+Proposed text for rattle-http `docs/WORKSTREAMS.md`, "Changes affecting running workstreams"
+(newest first). The A/F lead files it; rattle-cat carries the implementation
+(`evidence/schema-v2.json`, `evidence/validate.py`, `acceptance/`). Nothing here changes a
+frozen contract of A, B, C, D2 or E; it changes I5 and the drivers' observation protocol (F).
+
+---
+
+**Proposed change from F (A/F lead): F-CR6, I5 evidence schema v2 (INTERFACES.md I5; THEOREM.md
+"Boundaries and scenario coverage"; affects F only, and D2/E for information).** Schema v1
+cannot express what W0-3 (B5, B6, S4, S5), W0-D2-1 item 3 and CR-1/CR-2 (26 deviation
+identifiers) require, so integration evidence moves to v2. v1 stays readable (the validator
+dispatches on `schema_version`); the v1 path refuses v2 and the v2 path refuses v1, and only v2
+evidence can satisfy an acceptance case.
+
+1. **Profile and deviations (S4, CR-1, CR-2).** `run.profile` is `{id: "rattle-cat-phase1",
+   revision: 5, deviations}`, and `deviations` (`maxItems` 32, unique) takes exactly
+   PROFILE.md revision 5's 26 identifiers: D-T1–D-T9, D-A1–D-A6, D-X1–D-X5, D-H1–D-H5, D-P1.
+   Every run declares all 26.
+2. **Connections (W0-D2-1 item 3).** Three record kinds replace v1's `connections`. Each names
+   `conn_id`, `server_role` (`ca` | `origin`), `observer` (`client` | `server`) and `source`.
+   - `handshakes`: the `HandshakeFacts` of a **completed** handshake only (version, suite, group,
+     CertificateVerify scheme, certificate signature scheme, ALPN, SNI; the client's validated
+     peer: leaf DER and anchor SPKI fingerprints).
+   - `failures`: a failed connection, with the **deciding endpoint** (`decided_by`: `client` |
+     `server`), the **refusal category** (below), `after_handshake`, and the deciding `alert`
+     from the enumeration of rattle-tls PLAN-D2 §4 — `bad_certificate`, `bad_record_mac`,
+     `certificate_expired`, `decode_error`, `decrypt_error`, `handshake_failure`,
+     `illegal_parameter`, `internal_error`, `missing_extension`, `no_application_protocol`,
+     `protocol_version`, `record_overflow`, `unexpected_message`, `unknown_ca`,
+     `unrecognized_name`, `unsupported_certificate`, `unsupported_extension` — or
+     `no_alert_sent` (D-T9, a received alert, EOF, `Exhausted`). A non-deciding observer
+     records what it received: that alert, `no_alert_sent` (nothing arrived), or
+     `unlisted_alert` (a foreign peer's description outside the enumeration). A certificate
+     refusal carries `validation_error` (B's `ValidationError` kind, or `log_full`), and its
+     alert must be PLAN-D2 §4.5's mapping of that kind.
+     Refusal categories (one per dispatch stage of PLAN-D2 §4.0 and the provider and
+     post-handshake rows): `record`, `handshake_message`, `framing`, `version`, `extensions`,
+     `negotiation`, `key_exchange`, `certificate`, `certificate_verify`, `finished`,
+     `post_handshake`, `local` (decided by the observer itself: `internal_error`, a full log,
+     `Exhausted`, D-T9), and, when the peer decided, `peer_alert` or `transport_eof`.
+   - `closures`: an orderly end (`close_notify_sent`, `close_notify_received`,
+     `after_handshake`).
+   Each (connection, observer) has exactly one terminal record (a closure or a failure), and a
+   handshake record exactly when that terminal record is `after_handshake`.
+   No transcript hash, secret, traffic key, shared secret or signature randomness has a field.
+3. **HTTP (B5, B6).** v1's `http` splits into two record kinds, correlated by connection,
+   operation and resource:
+   - `http_responses` (server-produced; the CA for `server_role: ca`, `enroll`'s origin for
+     `origin`): the server's own `seq`, `conn_id`, `operation`, method, route, `post_as_get`,
+     `resource`, status, problem, and `disposition` (`sent` | `dropped`) with the `injection`
+     point when a fault was injected. This is where a lost reply's status is recorded.
+   - `http_deliveries` (client-observed, `enroll` only): the client's `seq`, the same request
+     fields, and `outcome` (`received` with the status and problem it read, or `no_response`).
+   `operation` is one of `directory`, `new_nonce`, `new_account`, `get_account`,
+   `list_orders`, `new_order`, `get_order`, `get_authz`, `challenge_ack`, `get_challenge`,
+   `finalize`, `get_cert`, `health`, and fixes the route, method and POST-as-GET.
+   **Resource references (B6).** Every HTTP record carries `resource: {kind, id}` naming the
+   ACME resource it touched: `account` (`a…`), `order` (`o…`), `authz` (`z…`), `challenge`
+   (`h…`), `cert` (`k…`), or `{kind: "none"}` for the directory, newNonce, `/health`, and a
+   request refused before it touched an existing resource. Lifecycle transitions use the same
+   ids (`r…` for reservations), and each `acme.orders` record names its `account_id`,
+   `authz_id`, `challenge_id`, and its `reservation_id` and `cert_id` once committed.
+4. **Hypothesis registry and claims (S4).** `claims[].id` is one of T5, T5-deny, T5-lost,
+   I-1–I-9, I-R, I-D, I-L, H1–H12 and RETRY. `claims[].hypotheses` (`maxItems` 32) names
+   entries of THEOREM.md's ledger: H-WRAP-VERIFY, H-WRAP-SIGN, H-WRAP-KEYGEN, H-TAKEONCE,
+   H-MLDSA-VERIFY, H-MLDSA-SIGN, H-MLDSA-KEYGEN, H-MLKEM, H-SHA256, H-AESGCM, H-HKDF; A-ENT,
+   A-CLK, A-TRANS, A-TRANS-PROGRESS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH; the paper steps
+   I-R, I-8, I-9; and the computational assumptions as C-EUF-CMA-MLDSA65,
+   C-EUF-CMA-MLDSA87, C-IND-CCA-MLKEM768, C-AEAD-AESGCM, C-PRF-HMAC-SHA384, C-CR-SHA2 and
+   C-TLS13-HANDSHAKE (names proposed here; the ledger has no identifiers for them).
+   **Scenario-specific requirements:** `success` needs T5 with I-1–I-9 and I-R; `deny` needs
+   T5-deny with I-D, I-5 and I-8; `lost_reply` needs T5-lost with I-L, I-4, I-5, I-6 and I-8.
+   The theorem's claim is `proved_given`, `reviewed` or `tested_only` (never `proved`: it has
+   premises) and lists at least its premises (A-ENT, A-CLK, A-RES, A-KEY, A-BOOT, A-RUN,
+   H-WRAP-*, H-TAKEONCE, H-MLDSA-*, H-MLKEM). Status `open` is allowed **only** in fixture
+   evidence; a command run with an `open` required claim fails its case.
+5. **External checks (S5).** Each record is written by the launcher only and carries what
+   OpenSSL actually reported: checks `version` (the tool and library are 3.5.5), `mixed_chain`
+   (the checked-in recipe `acceptance/mixed_chain.py`), `s_client` and `verify_chain`, with
+   `observed`: version, suite, group, CertificateVerify scheme and ALPN as negotiated, the
+   chain's DER fingerprints and algorithms, the anchor's DER fingerprint (`-CAfile` holds
+   only the run's root; no default store), and the verified name. The cases compare the
+   chain and anchor fingerprints with the credentials and fingerprint observations.
+6. **Fragment ownership (B5).** Before merging, the launcher checks each record's owner: `ca`
+   reports the CA's server-side connection records and responses, the credentials, `acme`
+   and `ca_commit`; `enroll` reports every client-side record, **both sides of the origin
+   connection** (its server-side records and the `/health` response), every delivery,
+   `enrollment`, `health`, `outcome` and the other observation points; a claim comes from one
+   driver only. A misattributed record is not merged and the run cannot integrate.
+7. **Exclusions** as v1, plus: no transcript hash, secret or signature randomness (also
+   refused by key name: `random`, `psk`, `master`, `shared_key`).
+8. **Launcher (B4 decision).** Under `--provider command` a missing build manifest refuses
+   the run before launch. `--trial` runs unattested drivers for development and can never
+   integrate (it is refused together with `--require-integration`).
+
+Lost-reply recovery (B6) is now checked as "the polled order and the downloaded certificate
+are the finalized order's", by resource id, replacing v1's "exactly one order in the run";
+orphan orders (A-R4 S6) are therefore allowed in `lost_reply` too, and a poll or download of
+an orphan is refused.
