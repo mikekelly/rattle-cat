@@ -132,3 +132,25 @@ pub fn has_token(s: &State, o: OpId) -> bool
         Some(_) => true,
     }
 }
+
+/// Authorization z, as the twin has it.
+#[total]
+pub fn authz(s: &State, z: crate::AuthzId) -> Option<&crate::Authz>
+    ensures { elim result [ None ↦ get_elem? s.now.authzs z.ix ≡ None | Some x ↦ get_elem? s.now.authzs z.ix ≡ Some x.now ] }
+{
+    if z.ix >= s.authzs.len() {
+        return None;
+    }
+    Some(&s.authzs[z.ix])
+}
+
+/// Challenge c, as the twin has it.
+#[total]
+pub fn challenge(s: &State, c: crate::ChallengeId) -> Option<&crate::Challenge>
+    ensures { elim result [ None ↦ get_elem? s.now.challenges c.ix ≡ None | Some x ↦ get_elem? s.now.challenges c.ix ≡ Some x.now ] }
+{
+    if c.ix >= s.challenges.len() {
+        return None;
+    }
+    Some(&s.challenges[c.ix])
+}

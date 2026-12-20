@@ -1,15 +1,8 @@
-//! The driver's configuration and starting state (specs/Fixture.antt): phase 1's configuration
-//! with `example.test` allowed and `cat.test` reserved, and the twin's state after the §A.7
-//! prefix `to_policy` (which specs/Fixture.antt proves is `run cfg s0 to_policy` from the
-//! bootstrap state, under either policy). The request rows are not refined yet, so the driver
-//! starts here instead of replaying them through unproved code.
+//! The driver's configuration (specs/Fixture.antt: phase 1's, with `example.test` allowed and
+//! `cat.test` reserved) and the bootstrap state, exactly the twin's `bootstrap`.
 
-use crate::op::copy;
-use crate::{
-    Account, AccountId, Authz, AuthzId, AuthzStatus, Challenge, ChallengeId, ChallengeStatus, Config,
-    Csr, Issued, IssuerId, IssuerKeys, NextSerial, Op, OpId, Order, OrderId, OrderStatus, Origin,
-    Policy, PolicyRequest, Profile, Serial, Stage, State,
-};
+use crate::op::{bytes_eq, copy};
+use crate::{Config, Issued, IssuerId, IssuerKeys, NextSerial, Origin, Policy, Serial, State};
 
 #[total]
 fn example_test() -> Vec<u8>
@@ -45,93 +38,34 @@ pub fn config(policy: Policy) -> Config
     }
 }
 
+/// The twin's `bootstrap cfg root inter leaf ider`: none unless the three keys are pairwise
+/// distinct; else the bootstrap state, with its three serials and the intermediate's DER.
 #[total]
-fn good_csr() -> Csr
-    ensures { result ≡ specs.fixture.good_csr }
+pub fn bootstrap(root: Vec<u8>, inter: Vec<u8>, leaf: Vec<u8>, ider: Vec<u8>) -> Option<State>
+    ensures { (cfg : specs.st.Config) → result ≡ specs.acme.bootstrap cfg root inter leaf ider }
 {
-    Csr { der: copy(&[7]), public: copy(&[9]), names: one_name(example_test()) }
-}
-
-/// The twin's state after `to_policy`: op 0 at `PolicyPending` for order 0.
-#[total]
-pub fn state() -> State
-    ensures { result ≡ specs.fixture.state }
-{
-    let mut accounts = Vec::new();
-    accounts.push(Account { key: copy(&[5]) });
-    let mut authz_ids = Vec::new();
-    authz_ids.push(AuthzId { ix: 0 });
-    let mut orders = Vec::new();
-    orders.push(Order {
-        account: AccountId { ix: 0 },
-        names: one_name(example_test()),
-        status: OrderStatus::Processing,
-        created: 1000,
-        expires: 4600,
-        authzs: authz_ids,
-        op: Some(OpId { ix: 0 }),
-        cert: None,
-        error: None,
-    });
-    let mut authzs = Vec::new();
-    authzs.push(Authz {
-        order: OrderId { ix: 0 },
-        account: AccountId { ix: 0 },
-        name: example_test(),
-        status: AuthzStatus::Valid,
-        created: 1000,
-        expires: 4600,
-        challenge: ChallengeId { ix: 0 },
-    });
-    let mut challenges = Vec::new();
-    challenges.push(Challenge {
-        authz: AuthzId { ix: 0 },
-        token: copy(&[77]),
-        status: ChallengeStatus::Valid,
-        attempt: 1,
-        validated: Some(1002),
-        error: None,
-    });
-    let mut ops = Vec::new();
-    ops.push(Op {
-        order: OrderId { ix: 0 },
-        account: AccountId { ix: 0 },
-        request: PolicyRequest {
-            op: OpId { ix: 0 },
-            account: AccountId { ix: 0 },
-            order: OrderId { ix: 0 },
-            csr: good_csr(),
-            profile: Profile::ApprovedLeafProfile,
-        },
-        payload_der: copy(&[7]),
-        finalized_at: 1003,
-        stage: Stage::PolicyPending,
-        decision: None,
-        reservation: None,
-        emitted: 0,
-        acks: 0,
-        signatures: 0,
-        commits: 0,
-    });
+    if bytes_eq(&root, &inter) || (bytes_eq(&root, &leaf) || bytes_eq(&inter, &leaf)) {
+        return None;
+    }
     let mut issued = Vec::new();
     issued.push(Issued { issuer: IssuerId::Root, serial: Serial { value: 1 }, origin: Origin::Bootstrap });
     issued.push(Issued { issuer: IssuerId::Root, serial: Serial { value: 2 }, origin: Origin::Bootstrap });
     issued.push(Issued { issuer: IssuerId::Intermediate, serial: Serial { value: 1 }, origin: Origin::Bootstrap });
-    State {
-        accounts,
-        orders,
-        authzs,
-        challenges,
-        ops,
+    Some(State {
+        accounts: Vec::new(),
+        orders: Vec::new(),
+        authzs: Vec::new(),
+        challenges: Vec::new(),
+        ops: Vec::new(),
         store: Vec::new(),
         issued,
         next_serial: NextSerial { root: Serial { value: 3 }, intermediate: Serial { value: 2 } },
-        issuer_keys: IssuerKeys { root: copy(&[1]), intermediate: copy(&[2]) },
-        leaf_keys: one_name(copy(&[3])),
-        csr_keys: one_name(copy(&[9])),
+        issuer_keys: IssuerKeys { root, intermediate: inter },
+        leaf_keys: one_name(leaf),
+        csr_keys: Vec::new(),
         tokens: Vec::new(),
         history: Vec::new(),
         records: Vec::new(),
-        intermediate_der: copy(&[4]),
-    }
+        intermediate_der: ider,
+    })
 }

@@ -1,6 +1,5 @@
--- The driver's starting point while the request rows are not refined: the twin's own state after
--- the §A.7 prefix `to_policy` (Kats.antt) from the bootstrap state, written out, with known-answer
--- theorems that it is exactly `run cfg s0 to_policy` under either policy.
+-- The driver's fixtures: phase 1's configuration with `example.test` allowed and `cat.test`
+-- reserved (Kats.antt's), under either policy.
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -22,49 +21,3 @@ cat_test = [ 99, 97, 116, 46, 116, 101, 115, 116 ]
 
 abbrev pub config : Policy → Config
 config p = phase1 p example_test cat_test 100000000
-
-abbrev pub good_csr : Csr
-good_csr = record { der = [ 7 ]; public = [ 9 ]; names = [ example_test ] }
-
--- Kats.antt's `to_policy`: account [5], order 0 for example.test (challenge token [77]),
--- challenge answered and validated, finalize with the good CSR at 1003.
-abbrev pub to_policy : List Event
-to_policy = [
-  record { input = Request (record { principal = NewAccountKey [ 5 ]; operation = NewAccount }) None; now = 1000 },
-  record { input = Request (record { principal = ByAccount (record { ix = 0 }); operation = NewOrder [ example_test ] [ 77 ] }) None; now = 1000 },
-  record { input = Request (record { principal = ByAccount (record { ix = 0 }); operation = RespondChallenge (record { ix = 0 }) }) None; now = 1001 },
-  record { input = ChallengeResult (record { ix = 0 }) 1 Valid; now = 1002 },
-  record { input = Request (record { principal = ByAccount (record { ix = 0 }); operation = Finalize (record { ix = 0 }) [ 7 ] }) (Some (Ok good_csr)); now = 1003 } ]
-
-abbrev pub state : State
-state = record {
-  accounts = [ record { key = [ 5 ] } ];
-  orders = [ record {
-    account = record { ix = 0 }; names = [ example_test ]; status = OrderProcessing; created = 1000;
-    expires = 4600; authzs = [ record { ix = 0 } ]; op = Some (record { ix = 0 }); cert = None;
-    error = None } ];
-  authzs = [ record {
-    order = record { ix = 0 }; account = record { ix = 0 }; name = example_test; status = AuthzValid;
-    created = 1000; expires = 4600; challenge = record { ix = 0 } } ];
-  challenges = [ record {
-    authz = record { ix = 0 }; token = [ 77 ]; status = ChallengeValid; attempt = 1;
-    validated = Some 1002; error = None } ];
-  ops = [ record {
-    order = record { ix = 0 }; account = record { ix = 0 };
-    request = record { op = record { ix = 0 }; account = record { ix = 0 }; order = record { ix = 0 };
-                       csr = good_csr; profile = ApprovedLeafProfile };
-    payload_der = [ 7 ]; finalized_at = 1003; stage = PolicyPending; decision = None;
-    reservation = None; emitted = 0; acks = 0; signatures = 0; commits = 0 } ];
-  store = [];
-  issued = [ record { issuer = Root; serial = record { value = 1 }; origin = Bootstrap },
-             record { issuer = Root; serial = record { value = 2 }; origin = Bootstrap },
-             record { issuer = Intermediate; serial = record { value = 1 }; origin = Bootstrap } ];
-  next_serial = record { root = record { value = 3 }; intermediate = record { value = 2 } };
-  issuer_keys = record { root = [ 1 ]; intermediate = [ 2 ] }; leaf_keys = [ [ 3 ] ];
-  csr_keys = [ [ 9 ] ]; tokens = []; history = []; records = []; intermediate_der = [ 4 ] }
-
-pub state_is_run_approve : state ≡ run (config ApproveAll) (bootstrap_state [ 1 ] [ 2 ] [ 3 ] [ 4 ]) to_policy
-state_is_run_approve = refl
-
-pub state_is_run_deny : state ≡ run (config DenyAll) (bootstrap_state [ 1 ] [ 2 ] [ 3 ] [ 4 ]) to_policy
-state_is_run_deny = refl

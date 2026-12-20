@@ -1,51 +1,60 @@
 //! A's driver (rattle-cat docs/PLAN.md §A.7), as a proved program: its verdict covers this file
 //! and what it calls in `cat_acme`. It is `#![never_panics]`. Every state change it prints is
-//! made by `cat_acme::op::op_transition` or the signer stand-in (`signer_run`, `signer_drop`),
-//! whose contracts are exactly the twin's `op_step` and `signer_step`; the counters it prints
-//! are `cat_acme::view::counters`, exactly the twin's `counters`. The rendering of what it
-//! prints, and the exit statuses, are not proved: tests/acme_traces.py checks them.
+//! made by `cat_acme::acme::transition` (exactly the twin's `step`: expiry at NOW, then the row,
+//! for every input a `u64` carries out) or by the signer stand-in (`op::signer_run`,
+//! `op::signer_drop`: exactly the twin's `signer_step`); the state starts as
+//! `cat_acme::fixture::bootstrap`, exactly the twin's `bootstrap`, and the counters it prints are
+//! `cat_acme::view::counters`, exactly the twin's `counters`. The rendering of what it prints
+//! and the exit statuses are not proved: tests/acme_traces.py checks them.
 //!
-//! The first line is `config approve` or `config deny`: phase 1's configuration under that
-//! policy, and the starting state, which is the twin's state after the §A.7 prefix `to_policy`
-//! (account 0, order 0 for example.test validated, finalized at 1003 with CSR key [9]: op 0 at
-//! `PolicyPending`). It answers `ok`. Then each line is `NOW INPUT`, NOW in decimal:
+//! The first line is `config POLICY [SERIAL_LIMIT ISSUER_NOT_AFTER]`, POLICY `approve` or
+//! `deny`: phase 1's configuration (Kats.antt's: example.test allowed, cat.test reserved, the
+//! intermediate's notAfter 100000000), and the bootstrap state with the fixture keys root [1],
+//! intermediate [2], cat.test leaf [3] and the intermediate's DER [4]. It answers `ok`. Then each
+//! line is `NOW INPUT`, NOW in decimal:
 //!
-//! - `policy OP approve|deny`: `PolicyResult(op, Approve ApprovedLeafProfile | Deny)` (P1, P2)
-//! - `policy-lost OP` (P3), `executed OP` (P4), `not-executed OP` (P5)
-//! - `signed OP SIG ENTRY`, `sign-failed OP CODE`, `uncertain OP` (P6, P7, P8)
-//! - `found OP SIG ENTRY`, `not-signed OP` (P9, P10)
+//! - requests: `by A OPERATION` (an account principal) or `key KEY OPERATION` (a jwk principal),
+//!   OPERATION one of `new-account`, `new-order NAMES TOKEN`, `get-account B`, `get-orders B`,
+//!   `get-order O`, `get-authz Z`, `get-challenge C`, `respond C`, `get-cert K`,
+//!   `finalize O DER CSR` with CSR `none`, `err KIND` (malformed, unsupported-profile,
+//!   name-mismatch, key-prohibited, bad-signature) or `ok DER PUBLIC NAMES`, and `other`;
+//! - `challenge-result C ATTEMPT valid|invalid` (row C);
+//! - `policy OP approve|deny` (P1, P2), `policy-lost OP` (P3), `executed OP` (P4),
+//!   `not-executed OP` (P5), `signed OP SIG ENTRY`, `sign-failed OP CODE`, `uncertain OP` (P6–P8),
+//!   `found OP SIG ENTRY`, `not-signed OP` (P9, P10);
 //! - `signer-run OP produced SIG`, `signer-run OP error`, `signer-drop OP` (row S): the signer
 //!   stand-in, which takes the `SignAuthorization` for OP that a `Sign` effect handed the driver,
 //!   by move. If the driver holds none, the state holds no token for OP either
 //!   (`view::has_token`), and the input is the twin's `Stale NoToken`, with no call.
 //!
-//! and answers `OUTCOME EFFECTS COUNTERS`: OUTCOME is `noreply`, `applied`, `stale-REASON`
-//! (`nosuchid`, `wrongstage`, `mismatch`, `notoken`) or `reply-CODE-...` (`reply-200-order-O`,
-//! `reply-403-unauthorized`, `reply-500-serverInternal`, ...); EFFECTS is `-` or the effects
-//! joined by `,` (`sign-OP-SERIAL`); COUNTERS is OP's `emitted/actions/successes/signatures/
-//! commits/acks`.
+//! Each answers `OUTCOME EFFECTS COUNTERS`: OUTCOME is `noreply`, `applied`, `stale-REASON`
+//! (`nosuchid`, `wrongstage`, `mismatch`, `notoken`) or `reply-CODE-...` (`reply-201-order-0`,
+//! `reply-403-unauthorized`, `reply-400-badCSR-derMismatch`, ...); EFFECTS is `-` or the effects
+//! joined by `,` (`sign-OP-SERIAL`, `evaluate-OP`, `validate-C-ATTEMPT-TOKEN-KEY`); COUNTERS is
+//! op 0's (an op input's: its op's) `emitted/actions/successes/signatures/commits/acks`.
 //!
-//! Reading the state: `NOW order O` answers `order STATUS CERT ERROR` (`-` for none); `NOW cert
-//! K` answers `cert SERIAL SIG` or `cert none`; `NOW issued` answers the number of issued
-//! serials, the store's length and the number of outstanding tokens.
+//! Reading the state: `NOW order O` answers `order STATUS CERT ERROR` (`-` for none); `NOW authz
+//! Z` answers `authz STATUS`; `NOW cert K` answers `cert SERIAL SIG` or `cert none`; `NOW
+//! issued` answers the number of issued serials, the store's length and the number of
+//! outstanding tokens.
 //!
-//! The request rows (R1–R11), `ChallengeResult` and expiry are not refined yet: any other word
-//! (`new-account`, `new-order`, `respond`, `challenge-result`, `get-order`, `get-cert`,
-//! `finalize`, ...) is answered `unsupported`, and nothing runs. SIG is hex (lower case
-//! printed, either case read; `-` for none); OP, ENTRY, CODE, O and K are decimal. Fields are
+//! KEY, TOKEN, DER, PUBLIC and SIG are hex (lower case printed, either case read; `-` for none);
+//! NAMES is hex names joined by `,` (`-` for none); the other arguments are decimal. Fields are
 //! split by single spaces; empty lines are skipped. The driver reads all its input first. A
-//! malformed line stops it (what came before is printed) with exit
-//! status 2; an input or output error gives status 1.
+//! malformed line stops it (what came before is printed) with exit status 2; an input or output
+//! error gives status 1.
 
 #![targets("x86_64-linux")]
 #![never_panics]
 
-use cat_acme::op::{op_transition, signer_drop, signer_run};
+use cat_acme::acme::{transition, AcmeRequest, Input, Operation, Principal, Validity};
+use cat_acme::op::{signer_drop, signer_run};
 use cat_acme::view::{self, Counters};
 use cat_acme::{
-    CertId, Completion, Config, Decision, Effect, EntryId, Finding, HttpReply, OpId, OpInput,
-    OrderId, OrderStatus, Outcome, Policy, Problem, Profile, Resource, SignAuthorization,
-    SignError, SignerResult, StaleReason, State,
+    AccountId, AuthzId, AuthzStatus, CertId, ChallengeId, Completion, Config, Csr, CsrError,
+    CsrFault, Decision, Effect, EntryId, Finding, HttpReply, OpId, OpInput, OrderId, OrderStatus,
+    Outcome, Policy, Problem, Profile, Resource, SignAuthorization, SignError, SignerResult,
+    StaleReason, State,
 };
 
 /// Reading and writing the protocol's text. None of it makes a system call.
@@ -201,7 +210,20 @@ fn problem_word(p: Problem) -> &'static [u8] {
         Problem::RejectedIdentifier => b"rejectedIdentifier",
         Problem::Unauthorized => b"unauthorized",
         Problem::OrderNotReady => b"orderNotReady",
-        Problem::BadCsr(_) => b"badCSR",
+        Problem::BadCsr(CsrFault::DerMismatch) => b"badCSR-derMismatch",
+        Problem::BadCsr(CsrFault::Kind(CsrError::Malformed)) => b"badCSR-malformed",
+        Problem::BadCsr(CsrFault::Kind(CsrError::UnsupportedProfile)) => b"badCSR-unsupportedProfile",
+        Problem::BadCsr(CsrFault::Kind(CsrError::NameMismatch)) => b"badCSR-nameMismatch",
+        Problem::BadCsr(CsrFault::Kind(CsrError::KeyProhibited)) => b"badCSR-keyProhibited",
+        Problem::BadCsr(CsrFault::Kind(CsrError::BadSignature)) => b"badCSR-badSignature",
+    }
+}
+
+fn authz_word(s: AuthzStatus) -> &'static [u8] {
+    match s {
+        AuthzStatus::Pending => b"pending",
+        AuthzStatus::Valid => b"valid",
+        AuthzStatus::Invalid => b"invalid",
     }
 }
 
@@ -284,10 +306,10 @@ fn take_held(held: &mut Vec<SignAuthorization>, o: OpId) -> Option<SignAuthoriza
     None
 }
 
-/// The answer to an input of the sub-machine: runs it through `op_transition`, keeps any
-/// authorization it hands out, and prints the outcome, the effects and op's counters.
-fn transition(d: &mut Driver, o: OpId, input: OpInput, now: u64) -> Vec<u8> {
-    let (mut effects, outcome) = op_transition(&mut d.state, &d.cfg, input, now);
+/// The answer to an input of A: runs it through `transition`, keeps any authorization it hands
+/// out, and prints the outcome, the effects and op o's counters.
+fn step(d: &mut Driver, o: OpId, input: Input, now: u64) -> Vec<u8> {
+    let (mut effects, outcome) = transition(&mut d.state, &d.cfg, input, now);
     let mut out = Vec::new();
     push_outcome(&mut out, outcome);
     out.push(b' ');
@@ -316,7 +338,7 @@ fn transition(d: &mut Driver, o: OpId, input: OpInput, now: u64) -> Vec<u8> {
                 out.extend_from_slice(b"evaluate-");
                 text::push_decimal(&mut out, r.op.ix as u64);
             }
-            Some(Effect::ValidateChallenge(c, n, _, _)) => {
+            Some(Effect::ValidateChallenge(c, n, token, key)) => {
                 if !first {
                     out.push(b',');
                 }
@@ -325,6 +347,10 @@ fn transition(d: &mut Driver, o: OpId, input: OpInput, now: u64) -> Vec<u8> {
                 text::push_decimal(&mut out, c.ix as u64);
                 out.push(b'-');
                 text::push_decimal(&mut out, n);
+                out.push(b'-');
+                text::push_hex(&mut out, token.as_slice());
+                out.push(b'-');
+                text::push_hex(&mut out, key.as_slice());
             }
             None => break,
         }
@@ -346,7 +372,7 @@ fn signer(d: &mut Driver, o: OpId, run: Option<SignerResult>) -> Option<Vec<u8>>
         },
         None => {
             if view::has_token(&d.state, o) {
-                // a token the driver lost: never, as only `op_transition` makes them
+                // a token the driver lost: never, as only `transition` (P1) makes them
                 return None;
             }
             Outcome::Stale(StaleReason::NoToken)
@@ -410,6 +436,118 @@ fn issued_line(d: &Driver) -> Vec<u8> {
     out
 }
 
+/// Hex names joined by `,`, or none from `-`.
+fn names(text: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut out = Vec::new();
+    if text::same(text, b"-") {
+        return Some(out);
+    }
+    let parts = text::split(text, b',');
+    for part in parts.iter() {
+        out.push(text::unhex(part.as_slice())?);
+    }
+    Some(out)
+}
+
+fn csr_error(word: &[u8]) -> Option<CsrError> {
+    if text::same(word, b"malformed") {
+        return Some(CsrError::Malformed);
+    }
+    if text::same(word, b"unsupported-profile") {
+        return Some(CsrError::UnsupportedProfile);
+    }
+    if text::same(word, b"name-mismatch") {
+        return Some(CsrError::NameMismatch);
+    }
+    if text::same(word, b"key-prohibited") {
+        return Some(CsrError::KeyProhibited);
+    }
+    if text::same(word, b"bad-signature") {
+        return Some(CsrError::BadSignature);
+    }
+    None
+}
+
+/// The operation of a request, from `fields[k..]`, with its CSR (only `finalize` has one).
+fn operation(fields: &Vec<Vec<u8>>, k: usize) -> Option<(Operation, Option<Result<Csr, CsrError>>)> {
+    if k >= fields.len() {
+        return None;
+    }
+    let n = fields.len() - k;
+    let word = fields[k].as_slice();
+    if n == 1 && text::same(word, b"new-account") {
+        return Some((Operation::NewAccount, None));
+    }
+    if n == 1 && text::same(word, b"other") {
+        return Some((Operation::OtherOperation, None));
+    }
+    if n == 3 && text::same(word, b"new-order") {
+        let ns = names(fields[k + 1].as_slice())?;
+        let tok = text::unhex_or_empty(fields[k + 2].as_slice())?;
+        return Some((Operation::NewOrder(ns, tok), None));
+    }
+    if n == 2 {
+        let ix = text::index(fields[k + 1].as_slice())?;
+        if text::same(word, b"get-account") {
+            return Some((Operation::GetAccount(AccountId { ix }), None));
+        }
+        if text::same(word, b"get-orders") {
+            return Some((Operation::GetOrders(AccountId { ix }), None));
+        }
+        if text::same(word, b"get-order") {
+            return Some((Operation::GetOrder(OrderId { ix }), None));
+        }
+        if text::same(word, b"get-authz") {
+            return Some((Operation::GetAuthz(AuthzId { ix }), None));
+        }
+        if text::same(word, b"get-challenge") {
+            return Some((Operation::GetChallenge(ChallengeId { ix }), None));
+        }
+        if text::same(word, b"respond") {
+            return Some((Operation::RespondChallenge(ChallengeId { ix }), None));
+        }
+        if text::same(word, b"get-cert") {
+            return Some((Operation::GetCert(CertId { ix }), None));
+        }
+        return None;
+    }
+    if n >= 4 && text::same(word, b"finalize") {
+        let o = OrderId { ix: text::index(fields[k + 1].as_slice())? };
+        let der = text::unhex_or_empty(fields[k + 2].as_slice())?;
+        let kind = fields[k + 3].as_slice();
+        if n == 4 && text::same(kind, b"none") {
+            return Some((Operation::Finalize(o, der), None));
+        }
+        if n == 5 && text::same(kind, b"err") {
+            let e = csr_error(fields[k + 4].as_slice())?;
+            return Some((Operation::Finalize(o, der), Some(Err(e))));
+        }
+        if n == 7 && text::same(kind, b"ok") {
+            let c = Csr {
+                der: text::unhex_or_empty(fields[k + 4].as_slice())?,
+                public: text::unhex_or_empty(fields[k + 5].as_slice())?,
+                names: names(fields[k + 6].as_slice())?,
+            };
+            return Some((Operation::Finalize(o, der), Some(Ok(c))));
+        }
+        return None;
+    }
+    None
+}
+
+fn authz_line(d: &Driver, z: AuthzId) -> Vec<u8> {
+    let mut out = Vec::new();
+    match view::authz(&d.state, z) {
+        None => out.extend_from_slice(b"authz none"),
+        Some(x) => {
+            out.extend_from_slice(b"authz ");
+            out.extend_from_slice(authz_word(x.status));
+        }
+    }
+    out.push(b'\n');
+    out
+}
+
 /// The answer to one line after the first, or None if it is malformed.
 fn answer(d: &mut Driver, fields: &Vec<Vec<u8>>) -> Option<Vec<u8>> {
     let n = fields.len();
@@ -418,6 +556,7 @@ fn answer(d: &mut Driver, fields: &Vec<Vec<u8>>) -> Option<Vec<u8>> {
     }
     let now = text::decimal(fields[0].as_slice())?;
     let word = fields[1].as_slice();
+    let op0 = OpId { ix: 0 };
     if n == 2 && text::same(word, b"issued") {
         return Some(issued_line(d));
     }
@@ -425,19 +564,37 @@ fn answer(d: &mut Driver, fields: &Vec<Vec<u8>>) -> Option<Vec<u8>> {
         let o = OrderId { ix: text::index(fields[2].as_slice())? };
         return Some(order_line(d, o));
     }
+    if n == 3 && text::same(word, b"authz") {
+        let z = AuthzId { ix: text::index(fields[2].as_slice())? };
+        return Some(authz_line(d, z));
+    }
     if n == 3 && text::same(word, b"cert") {
         let k = CertId { ix: text::index(fields[2].as_slice())? };
         return Some(cert_line(d, k));
     }
-    let known = text::same(word, b"policy") || text::same(word, b"policy-lost")
-        || text::same(word, b"executed") || text::same(word, b"not-executed")
-        || text::same(word, b"signed") || text::same(word, b"sign-failed")
-        || text::same(word, b"uncertain") || text::same(word, b"found")
-        || text::same(word, b"not-signed") || text::same(word, b"signer-run")
-        || text::same(word, b"signer-drop");
-    if !known {
-        // a request, a challenge result, or anything not refined: nothing runs
-        return Some(b"unsupported\n".to_vec());
+    if n >= 4 && text::same(word, b"by") {
+        let a = AccountId { ix: text::index(fields[2].as_slice())? };
+        let (op, csr) = operation(fields, 3)?;
+        let q = AcmeRequest { principal: Principal::ByAccount(a), operation: op };
+        return Some(step(d, op0, Input::Request(q, csr), now));
+    }
+    if n >= 4 && text::same(word, b"key") {
+        let k = text::unhex_or_empty(fields[2].as_slice())?;
+        let (op, csr) = operation(fields, 3)?;
+        let q = AcmeRequest { principal: Principal::NewAccountKey(k), operation: op };
+        return Some(step(d, op0, Input::Request(q, csr), now));
+    }
+    if n == 5 && text::same(word, b"challenge-result") {
+        let c = ChallengeId { ix: text::index(fields[2].as_slice())? };
+        let attempt = text::decimal(fields[3].as_slice())?;
+        let v = if text::same(fields[4].as_slice(), b"valid") {
+            Validity::Valid
+        } else if text::same(fields[4].as_slice(), b"invalid") {
+            Validity::Invalid
+        } else {
+            return None;
+        };
+        return Some(step(d, op0, Input::ChallengeResult(c, attempt, v), now));
     }
     if n < 3 {
         return None;
@@ -451,36 +608,36 @@ fn answer(d: &mut Driver, fields: &Vec<Vec<u8>>) -> Option<Vec<u8>> {
         } else {
             return None;
         };
-        return Some(transition(d, o, OpInput::PolicyResult(o, d_), now));
+        return Some(step(d, o, Input::OpIn(OpInput::PolicyResult(o, d_)), now));
     }
     if n == 3 && text::same(word, b"policy-lost") {
-        return Some(transition(d, o, OpInput::PolicyLost(o), now));
+        return Some(step(d, o, Input::OpIn(OpInput::PolicyLost(o)), now));
     }
     if n == 3 && text::same(word, b"executed") {
-        return Some(transition(d, o, OpInput::SignExecuted(o), now));
+        return Some(step(d, o, Input::OpIn(OpInput::SignExecuted(o)), now));
     }
     if n == 3 && text::same(word, b"not-executed") {
-        return Some(transition(d, o, OpInput::SignNotExecuted(o), now));
+        return Some(step(d, o, Input::OpIn(OpInput::SignNotExecuted(o)), now));
     }
     if n == 5 && text::same(word, b"signed") {
         let sig = text::unhex_or_empty(fields[3].as_slice())?;
         let e = EntryId { ix: text::index(fields[4].as_slice())? };
-        return Some(transition(d, o, OpInput::SignCompleted(o, Completion::Signed(sig, e)), now));
+        return Some(step(d, o, Input::OpIn(OpInput::SignCompleted(o, Completion::Signed(sig, e))), now));
     }
     if n == 4 && text::same(word, b"sign-failed") {
         let code = text::decimal(fields[3].as_slice())?;
-        return Some(transition(d, o, OpInput::SignCompleted(o, Completion::SignFailed(SignError { code })), now));
+        return Some(step(d, o, Input::OpIn(OpInput::SignCompleted(o, Completion::SignFailed(SignError { code }))), now));
     }
     if n == 3 && text::same(word, b"uncertain") {
-        return Some(transition(d, o, OpInput::SignCompleted(o, Completion::SignUncertain), now));
+        return Some(step(d, o, Input::OpIn(OpInput::SignCompleted(o, Completion::SignUncertain)), now));
     }
     if n == 5 && text::same(word, b"found") {
         let sig = text::unhex_or_empty(fields[3].as_slice())?;
         let e = EntryId { ix: text::index(fields[4].as_slice())? };
-        return Some(transition(d, o, OpInput::Reconcile(o, Finding::FoundSignature(sig, e)), now));
+        return Some(step(d, o, Input::OpIn(OpInput::Reconcile(o, Finding::FoundSignature(sig, e))), now));
     }
     if n == 3 && text::same(word, b"not-signed") {
-        return Some(transition(d, o, OpInput::Reconcile(o, Finding::NotSigned), now));
+        return Some(step(d, o, Input::OpIn(OpInput::Reconcile(o, Finding::NotSigned)), now));
     }
     if n == 5 && text::same(word, b"signer-run") && text::same(fields[3].as_slice(), b"produced") {
         let sig = text::unhex_or_empty(fields[4].as_slice())?;
@@ -495,18 +652,24 @@ fn answer(d: &mut Driver, fields: &Vec<Vec<u8>>) -> Option<Vec<u8>> {
     None
 }
 
-/// The policy of a `config` line.
-fn config_line(fields: &Vec<Vec<u8>>) -> Option<Policy> {
-    if fields.len() != 2 || !text::same(fields[0].as_slice(), b"config") {
+/// The configuration of a `config` line.
+fn config_line(fields: &Vec<Vec<u8>>) -> Option<Config> {
+    if (fields.len() != 2 && fields.len() != 4) || !text::same(fields[0].as_slice(), b"config") {
         return None;
     }
-    if text::same(fields[1].as_slice(), b"approve") {
-        return Some(Policy::ApproveAll);
+    let policy = if text::same(fields[1].as_slice(), b"approve") {
+        Policy::ApproveAll
+    } else if text::same(fields[1].as_slice(), b"deny") {
+        Policy::DenyAll
+    } else {
+        return None;
+    };
+    let mut cfg = cat_acme::fixture::config(policy);
+    if fields.len() == 4 {
+        cfg.serial_limit = text::decimal(fields[2].as_slice())?;
+        cfg.issuer_not_after = text::decimal(fields[3].as_slice())?;
     }
-    if text::same(fields[1].as_slice(), b"deny") {
-        return Some(Policy::DenyAll);
-    }
-    None
+    Some(cfg)
 }
 
 /// The fields of a line without its newline; none for an empty line.
@@ -535,35 +698,38 @@ fn finish(d: Driver) {
     held.destroy_empty();
 }
 
+fn vec_of(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(bytes);
+    out
+}
+
 /// Runs the lines: the `config` line, then each input. The output, and false if a line was
 /// malformed.
 fn run_lines(lines: &Vec<Vec<u8>>) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
     let mut i: usize = 0;
-    let mut policy = Policy::ApproveAll;
-    let mut found = false;
-    while i < lines.len() && !found {
+    let mut cfg: Option<Config> = None;
+    while i < lines.len() && cfg.is_none() {
         let f = fields_of(lines[i].as_slice());
         i += 1;
         if !f.is_empty() {
             match config_line(&f) {
-                Some(p) => {
-                    policy = p;
-                    found = true;
-                }
+                Some(c) => cfg = Some(c),
                 None => return (out, false),
             }
         }
     }
-    if !found {
-        return (out, true);
-    }
-    out.extend_from_slice(b"ok\n");
-    let mut d = Driver {
-        cfg: cat_acme::fixture::config(policy),
-        state: cat_acme::fixture::state(),
-        held: Vec::new(),
+    let cfg = match cfg {
+        Some(c) => c,
+        None => return (out, true),
     };
+    let state = match cat_acme::fixture::bootstrap(vec_of(&[1]), vec_of(&[2]), vec_of(&[3]), vec_of(&[4])) {
+        Some(s) => s,
+        None => return (out, false),
+    };
+    out.extend_from_slice(b"ok\n");
+    let mut d = Driver { cfg, state, held: Vec::new() };
     while i < lines.len() {
         let f = fields_of(lines[i].as_slice());
         i += 1;
