@@ -9,4 +9,5 @@ pub mod Retry
 pub mod Ops
 pub mod Serials
 pub mod Denial
+pub mod Stable
 pub mod Laws
