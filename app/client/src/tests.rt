@@ -3,7 +3,7 @@
 //! denial; and the negatives of PLAN-F revision 2, B2 — another bootstrap leaf under the same root
 //! fails the pin, and a valid downloaded chain with the wrong key is never `Downloaded`.
 
-use crate::{Action, Client, Directory, Halt, Kind, Object, PemChain, Problem, Reply, Status};
+use crate::{decode_reply, Action, Client, Directory, Halt, Kind, Object, PemChain, Problem, Reply, Status};
 use pki_validate::{anchor_from_root, validate_server, ValidatedPeer};
 use pki_x509::issue::{bootstrap_prepare, prepare_leaf_tbs, IssuerIds, IssuerInfo, SerialCounter};
 use rattle_http_shared::keys::{AccountKey, Entropy, FixtureEntropy, IntermediateKey, TlsLeafKey};
@@ -302,4 +302,141 @@ fn enrollment_recovery_denial_and_negatives()
     to_finalize(&mut c, &mut log, &pin);
     if c.on_reply(&other, reply(200, Problem::NoProblem, None, valid_order()), &pem, &mut log, T0) { panic!(); }
     match sends(&mut c) { Kind::NewNonce => {} _ => panic!() }
+
+    a_reply_without_a_nonce_fetches_one(&mut log, &mut e, &p, &pin);
+}
+
+/// Whether `v` holds exactly the bytes `want`.
+fn is_bytes(v: &[u8], want: &[u8]) -> bool {
+    v.len() == want.len() && v == want
+}
+
+const JSON_CT: &[u8] = b"application/json";
+
+#[test]
+fn decodes_replies_by_json_member()
+    panics_only_if { ⊤ }
+{
+    // WIRE.md's canonical finalize reply.
+    let order: &[u8] = b"{\"status\":\"valid\",\"expires\":\"2025-12-20T17:00:15Z\",\"identifiers\":[{\"type\":\"dns\",\"value\":\"example.test\"}],\"authorizations\":[\"https://cat.test:41000/acme/authz/0\"],\"finalize\":\"https://cat.test:41000/acme/order/0/finalize\",\"certificate\":\"https://cat.test:41000/acme/cert/0\"}";
+    match decode_reply(Kind::Finalize, 200, Some(JSON_CT), Some(b"AAAAAAAAAAAAAAAAAAAAAA"), None, order) {
+        Some(r) => {
+            match r.nonce { Some(n) => { if !is_bytes(&n, b"AAAAAAAAAAAAAAAAAAAAAA") { panic!(); } } None => panic!() }
+            match r.object {
+                Object::OrderObject(Status::Valid, a, f, Some(c)) => {
+                    if !is_bytes(&a, b"https://cat.test:41000/acme/authz/0") { panic!(); }
+                    if !is_bytes(&f, b"https://cat.test:41000/acme/order/0/finalize") { panic!(); }
+                    if !is_bytes(&c, b"https://cat.test:41000/acme/cert/0") { panic!(); }
+                }
+                _ => panic!(),
+            }
+        }
+        None => panic!(),
+    }
+    // The same members reordered, with whitespace, an escape and an unknown member: equal.
+    let order2: &[u8] = b"{ \"x-unknown\" : true, \"finalize\" : \"https:\\/\\/cat.test:41000/acme/order/0/finalize\",\n \"authorizations\" : [ \"https://cat.test:41000/acme/authz/0\" ] , \"status\" : \"processing\" }";
+    match decode_reply(Kind::GetOrder, 200, Some(JSON_CT), None, None, order2) {
+        Some(r) => match r.object {
+            Object::OrderObject(Status::Processing, _a, f, None) => {
+                if !is_bytes(&f, b"https://cat.test:41000/acme/order/0/finalize") { panic!(); }
+            }
+            _ => panic!(),
+        },
+        None => panic!(),
+    }
+    // Malformed JSON, a status of the wrong type, an unknown status, two authorizations, a
+    // duplicate member, the wrong media type: no reply.
+    let bad: [&[u8]; 6] = [
+        b"{\"status\":\"valid\",\"authorizations\":[\"a\"],\"finalize\":\"f\"",
+        b"{\"status\":true,\"authorizations\":[\"a\"],\"finalize\":\"f\"}",
+        b"{\"status\":\"done\",\"authorizations\":[\"a\"],\"finalize\":\"f\"}",
+        b"{\"status\":\"valid\",\"authorizations\":[\"a\",\"b\"],\"finalize\":\"f\"}",
+        b"{\"status\":\"valid\",\"status\":\"invalid\",\"authorizations\":[\"a\"],\"finalize\":\"f\"}",
+        b"\"status\":\"valid\"",
+    ];
+    for b in bad {
+        if decode_reply(Kind::GetOrder, 200, Some(JSON_CT), None, None, b).is_some() { panic!(); }
+    }
+    if decode_reply(Kind::GetOrder, 200, Some(b"text/plain"), None, None, order).is_some() { panic!(); }
+    // An authorization: the http-01 challenge's URL among others.
+    let authz: &[u8] = b"{\"identifier\":{\"type\":\"dns\",\"value\":\"example.test\"},\"status\":\"pending\",\"challenges\":[{\"type\":\"dns-01\",\"url\":\"u1\",\"status\":\"pending\",\"token\":\"t\"},{\"type\":\"http-01\",\"url\":\"https://cat.test:41000/acme/chall/0\",\"status\":\"pending\",\"token\":\"t\"}]}";
+    match decode_reply(Kind::GetAuthz, 200, Some(JSON_CT), None, None, authz) {
+        Some(r) => match r.object {
+            Object::AuthzObject(Status::Pending, Some(u)) => {
+                if !is_bytes(&u, b"https://cat.test:41000/acme/chall/0") { panic!(); }
+            }
+            _ => panic!(),
+        },
+        None => panic!(),
+    }
+    // A challenge; a bare `{}` is no challenge.
+    let chall: &[u8] = b"{\"type\":\"http-01\",\"url\":\"https://cat.test:41000/acme/chall/0\",\"status\":\"valid\",\"token\":\"t\",\"validated\":\"2025-12-20T16:00:17Z\"}";
+    match decode_reply(Kind::Respond, 200, Some(JSON_CT), None, None, chall) {
+        Some(r) => match r.object { Object::ChallengeObject(Status::Valid) => {} _ => panic!() },
+        None => panic!(),
+    }
+    if decode_reply(Kind::Respond, 200, Some(JSON_CT), None, None, b"{}").is_some() { panic!(); }
+    // Problems.
+    let bad_nonce: &[u8] = b"{\"type\":\"urn:ietf:params:acme:error:badNonce\",\"detail\":\"bad or missing nonce\"}";
+    match decode_reply(Kind::NewOrder, 400, Some(b"application/problem+json"), None, None, bad_nonce) {
+        Some(r) => match r.problem { Problem::BadNonce => {} _ => panic!() },
+        None => panic!(),
+    }
+    let denied: &[u8] = b"{\"detail\":\"issuance policy denied\",\"type\":\"urn:ietf:params:acme:error:unauthorized\"}";
+    match decode_reply(Kind::Finalize, 403, Some(b"application/problem+json"), None, None, denied) {
+        Some(r) => match r.problem { Problem::Unauthorized => {} _ => panic!() },
+        None => panic!(),
+    }
+    if decode_reply(Kind::Finalize, 403, Some(JSON_CT), None, None, denied).is_some() { panic!(); }
+    // HEAD newNonce: an empty body; a certificate: the PEM media type.
+    if decode_reply(Kind::NewNonce, 200, None, Some(b"AAAAAAAAAAAAAAAAAAAAAA"), None, b"").is_none() { panic!(); }
+    match decode_reply(Kind::GetCert, 200, Some(b"application/pem-certificate-chain"), None, None, b"-----BEGIN") {
+        Some(r) => match r.object { Object::ChainBody(_) => {} _ => panic!() },
+        None => panic!(),
+    }
+}
+
+/// CR-9 #15: a reply without `Replay-Nonce` makes the next request HEAD newNonce in the same
+/// phase (the older nonce is never reused); after a lost finalize reply it stops the client.
+fn a_reply_without_a_nonce_fetches_one(log: &mut CryptoLog, e: &mut FixtureEntropy, p: &Pki, pin: &ValidatedPeer) {
+    let pem = TwoCerts { _private: () };
+    let k1 = match sig::generate_tls_leaf_from(log, draw(e)) { Some(k) => k, None => panic!() };
+    let mut c = client(log, e, p, k1);
+    match sends(&mut c) { Kind::NewNonce => {} _ => panic!() }
+    if !c.on_reply(pin, reply(200, Problem::NoProblem, None, Object::Nothing), &pem, log, T0) { panic!(); }
+    match sends(&mut c) { Kind::NewAccount => {} _ => panic!() }
+    // newAccount's reply carries no Replay-Nonce: the old nonce is not reused.
+    let acct = Reply { status: 201, problem: Problem::NoProblem, nonce: None,
+                       location: Some(bytes(b"https://cat.test:14000/acme/acct/0")), object: Object::Nothing };
+    if !c.on_reply(pin, acct, &pem, log, T0) { panic!(); }
+    match c.next() {
+        Action::Send(r) => {
+            match r.kind() { Kind::NewNonce => {} _ => panic!() }
+            if !is_bytes(r.url(), b"https://cat.test:14000/acme/new-nonce") || r.nonce().len() != 0 { panic!(); }
+        }
+        _ => panic!(),
+    }
+    let fresh = Reply { status: 200, problem: Problem::NoProblem, nonce: Some(bytes(b"BBBBBBBBBBBBBBBBBBBBBB")),
+                        location: None, object: Object::Nothing };
+    if !c.on_reply(pin, fresh, &pem, log, T0) { panic!(); }
+    match c.next() {
+        Action::Send(r) => {
+            match r.kind() { Kind::NewOrder => {} _ => panic!() }
+            if !is_bytes(r.nonce(), b"BBBBBBBBBBBBBBBBBBBBBB") { panic!(); }
+        }
+        _ => panic!(),
+    }
+    // After a lost finalize reply, a reply without Replay-Nonce stops the client.
+    let k2 = match sig::generate_tls_leaf_from(log, draw(e)) { Some(k) => k, None => panic!() };
+    let mut c = client(log, e, p, k2);
+    to_finalize(&mut c, log, pin);
+    c.on_lost();
+    match sends(&mut c) { Kind::NewNonce => {} _ => panic!() }
+    if !c.on_reply(pin, reply(200, Problem::NoProblem, None, Object::Nothing), &pem, log, T0) { panic!(); }
+    match sends(&mut c) { Kind::GetOrder => {} _ => panic!() }
+    let processing = Object::OrderObject(Status::Processing, bytes(b"https://cat.test:14000/acme/authz/0"),
+                                         bytes(b"https://cat.test:14000/acme/order/0/finalize"), None);
+    let bare = Reply { status: 200, problem: Problem::NoProblem, nonce: None, location: None, object: processing };
+    if !c.on_reply(pin, bare, &pem, log, T0) { panic!(); }
+    match c.next() { Action::Stop(Halt::Failed) => {} _ => panic!() }
 }

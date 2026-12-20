@@ -52,6 +52,9 @@ use pki_validate::{TrustAnchor, ValidatedPeer};
 use rattle_http_shared::keys::{AccountKey, Public65, Rnd32, TlsLeafKey};
 use rattle_http_shared::sig::CryptoLog;
 
+mod reply;
+pub use reply::decode_reply;
+
 ghost { use Rattle.pki_validate.specs as v };
 ghost { use Rattle.fips180.specs.Sha2 as fips };
 ghost { use Rattle.pki_decode.specs as dec };
@@ -404,6 +407,7 @@ pub struct Client {
     ghost ok: { specs.DlOk downloaded key_public anchor order },
     ghost rest: { specs.Rest phase inflight },
     ghost held: { specs.Held phase downloaded key key_public },
+    ghost lostrec: { specs.LostRec lost phase },
 }
 
 impl Model for Client {
@@ -583,7 +587,7 @@ impl Client {
         ensures send {
             (q : specs.Req) → result ≡ specs.ASend q
             → (self.old.inflight ≡ false) × (self.new.inflight ≡ true)
-              × (specs.kind_of self.old.phase ≡ Some q.kind) × (q.url ≡ specs.url_of self.old)
+              × (specs.kind_at self.old ≡ Some q.kind) × (q.url ≡ specs.url_of self.old)
               × (q.nonce ≡ specs.nonce_of self.old) × (q.payload ≡ specs.payload_of self.old)
               × (self.new.phase ≡ self.old.phase)
         }
@@ -611,6 +615,7 @@ impl Client {
         ensures kept {
             (self.new.lost ≡ self.old.lost) × (self.new.order ≡ self.old.order)
             × (self.new.cert ≡ self.old.cert) × (self.new.retried ≡ self.old.retried)
+            × (self.new.nonce ≡ self.old.nonce)
         }
         // The phase changes only from `Downloaded` (to `Installed`, or `Stopped` without a
         // record), or from `Finalizing` once `fin` (to `Stopped`).
@@ -628,6 +633,10 @@ impl Client {
         match self.phase {
             Phase::Downloaded => return self.install(),
             _ => {}
+        }
+        if self.fetching() {
+            // The last reply carried no `Replay-Nonce`: fetch one, never reuse an older one.
+            return self.send(Kind::NewNonce, copy(&self.dir_nonce), Vec::new(), Payload::NoBody);
         }
         match self.phase {
             Phase::Start => self.send(Kind::NewNonce, copy(&self.dir_nonce), Vec::new(), Payload::NoBody),
@@ -697,6 +706,22 @@ impl Client {
         }
     }
 
+    /// Whether the client must first fetch a nonce (`specs.fetching`).
+    #[total]
+    fn fetching(&self) -> bool
+        ensures { result ≡ specs.fetching self.now }
+    {
+        let posts = match self.phase {
+            Phase::Start => false,
+            Phase::Recovering => false,
+            Phase::Downloaded => false,
+            Phase::Installed => false,
+            Phase::Stopped => false,
+            _ => true,
+        };
+        posts && self.nonce.len() == 0
+    }
+
     /// Marks the request in flight and returns it.
     #[total]
     fn send(&mut self, kind: Kind, url: Vec<u8>, nonce: Vec<u8>, payload: Payload) -> Action
@@ -722,16 +747,18 @@ impl Client {
             return;
         }
         self.inflight = false;
-        match self.phase {
-            Phase::Finalizing => {
-                self.phase = Phase::Recovering;
-                self.lost = true;
-                self.retried = false;
-            }
-            _ => {
-                self.phase = Phase::Stopped;
-                self.halt = Halt::Failed;
-            }
+        let recover = match self.phase {
+            Phase::Finalizing => self.fin,
+            _ => false,
+        };
+        if recover {
+            // The finalize itself was in flight (not a HEAD newNonce before it): T5-lost.
+            self.phase = Phase::Recovering;
+            self.lost = true;
+            self.retried = false;
+        } else {
+            self.phase = Phase::Stopped;
+            self.halt = Halt::Failed;
         }
     }
 
@@ -759,24 +786,32 @@ impl Client {
         ensures fin { self.new.fin ≡ self.old.fin }
         ensures lost { result ≡ true → self.new.lost ≡ self.old.lost }
         // The phase moves only along `moves`; the order is O's from newOrder on.
+        // The reply to a HEAD newNonce that fetched a missing nonce leaves the phase, or stops.
         ensures moved {
-            result ≡ true → (self.new.inflight ≡ false) × (specs.moves self.old.phase self.new.phase ≡ true)
+            result ≡ true → (self.new.inflight ≡ false)
+            × (((specs.fetching self.old ≡ false) × (specs.moves self.old.phase self.new.phase ≡ true))
+               ⊎ ((specs.fetching self.old ≡ true)
+                  × ((self.new.phase ≡ self.old.phase) ⊎ (self.new.phase ≡ types.Stopped))))
         }
+        // After a loss, a reply without `Replay-Nonce` stops the client: the recovery sequence
+        // never needs a nonce fetch.
+        ensures nonce { result ≡ true → self.old.lost ≡ true → specs.fetching self.new ≡ false }
         ensures order { (self.new.order ≡ self.old.order) ⊎ (self.old.phase ≡ types.Ordering) }
         // (2) POST-as-GET of the order is repeated only while it is `processing`; the
         // certificate URL comes from O's `valid` order.
         ensures polled {
-            result ≡ true → self.old.phase ≡ types.AwaitingOrder → self.new.phase ≡ types.AwaitingOrder
+            result ≡ true → specs.fetching self.old ≡ false
+            → self.old.phase ≡ types.AwaitingOrder → self.new.phase ≡ types.AwaitingOrder
             → (a : List ℕ) × (f : List ℕ) × (c : Option (List ℕ)) × (r.object ≡ specs.OOrder types.Processing a f c)
         }
         ensures certificate {
-            result ≡ true → self.new.phase ≡ types.Downloading
+            result ≡ true → specs.fetching self.old ≡ false → self.new.phase ≡ types.Downloading
             → (a : List ℕ) × (f : List ℕ) × (r.object ≡ specs.OOrder types.Valid a f (Some self.new.cert))
         }
         // (5) Denial: `403 unauthorized` on finalize stops the client, and so does an `invalid`
         // order.
         ensures denied {
-            result ≡ true → self.old.phase ≡ types.Finalizing → r.status ≡ 403 → r.problem ≡ types.Unauthorized
+            result ≡ true → specs.fetching self.old ≡ false → self.old.phase ≡ types.Finalizing → r.status ≡ 403 → r.problem ≡ types.Unauthorized
             → (self.new.phase ≡ types.Stopped) × (self.new.halt ≡ types.Denied)
         }
         ensures invalid {
@@ -807,13 +842,39 @@ impl Client {
         }
         let Reply { status, problem, nonce, location, object } = r;
         self.inflight = false;
+        let refresh = self.fetching();
+        // The latest `Replay-Nonce`, or none: a reply without one clears the nonce, so the next
+        // POST fetches a fresh one (WIRE.md "Requests"); an older nonce is never reused.
         let fresh = match nonce {
             Some(n) => {
-                self.nonce = n;
-                true
+                if n.len() > 0 {
+                    self.nonce = n;
+                    true
+                } else {
+                    self.nonce = Vec::new();
+                    false
+                }
             }
-            None => false,
+            None => {
+                self.nonce = Vec::new();
+                false
+            }
         };
+        if refresh {
+            // The reply to HEAD newNonce: the phase's request goes next, with this nonce.
+            let ok = match object {
+                Object::Nothing => status == 200 && fresh,
+                _ => false,
+            };
+            if !ok {
+                self.stop(Halt::Failed);
+            }
+            return true;
+        }
+        if self.lost && !fresh {
+            self.stop(Halt::Failed);
+            return true;
+        }
         match self.phase {
             Phase::Downloading => self.got_chain(status, object, pem, log, now),
             _ => self.react(status, problem, fresh, location, object),
@@ -830,6 +891,7 @@ impl Client {
         ensures kept {
             (self.new.inflight ≡ false) × (self.new.fin ≡ self.old.fin) × (self.new.lost ≡ self.old.lost)
             × (self.new.downloaded ≡ self.old.downloaded) × (self.new.dir_nonce ≡ self.old.dir_nonce)
+            × (self.new.nonce ≡ self.old.nonce)
         }
         ensures moved { specs.moves self.old.phase self.new.phase ≡ true }
         ensures order { (self.new.order ≡ self.old.order) ⊎ (self.old.phase ≡ types.Ordering) }

@@ -162,29 +162,56 @@ kind_of Downloaded = None
 kind_of Installed = None
 kind_of Stopped = None
 
+-- The phases that send a POST (with a nonce).
+abbrev pub posts : Phase → Bool
+posts p = elim p [
+    Start ↦ false | Register ↦ true | Ordering ↦ true | Authorizing ↦ true
+  | Answering ↦ true | AwaitingAuthz ↦ true | Finalizing ↦ true | AwaitingOrder ↦ true
+  | Downloading ↦ true | Recovering ↦ false | Downloaded ↦ false | Installed ↦ false
+  | Stopped ↦ false ]
+
+-- A POST phase without a nonce (the last reply carried no `Replay-Nonce`): the client first
+-- fetches one with HEAD newNonce (WIRE.md "Requests": "a missing one is fetched with HEAD
+-- /acme/new-nonce"), and never reuses an older nonce.
+abbrev pub fetching : C → Bool
+fetching c = posts c.phase && eqb (length c.nonce) 0
+
+-- The kind of the request the client sends now.
+abbrev pub kind_at : C → Option Kind
+kind_at c = cond (fetching c) (Some NewNonce) (kind_of c.phase)
+
 -- The URL of the request a phase sends.
-abbrev pub url_of : C → List ℕ
-url_of c = elim c.phase [
+abbrev pub url_ph : C → List ℕ
+url_ph c = elim c.phase [
     Start ↦ c.dir_nonce | Register ↦ c.dir_account | Ordering ↦ c.dir_order
   | Authorizing ↦ c.authz | Answering ↦ c.chall | AwaitingAuthz ↦ c.authz
   | Finalizing ↦ c.finalize | AwaitingOrder ↦ c.order | Downloading ↦ c.cert
   | Recovering ↦ c.dir_nonce | Downloaded ↦ [] | Installed ↦ [] | Stopped ↦ [] ]
 
+abbrev pub url_of : C → List ℕ
+url_of c = cond (fetching c) c.dir_nonce (url_ph c)
+
 -- Its payload.
-abbrev pub payload_of : C → Pay
-payload_of c = elim c.phase [
+abbrev pub payload_ph : C → Pay
+payload_ph c = elim c.phase [
     Start ↦ PNoBody | Register ↦ PAccount | Ordering ↦ POrder EXAMPLE_TEST
   | Authorizing ↦ PEmpty | Answering ↦ PAck | AwaitingAuthz ↦ PEmpty
   | Finalizing ↦ PCsr c.csr | AwaitingOrder ↦ PEmpty | Downloading ↦ PEmpty
   | Recovering ↦ PNoBody | Downloaded ↦ PNoBody | Installed ↦ PNoBody | Stopped ↦ PNoBody ]
 
+abbrev pub payload_of : C → Pay
+payload_of c = cond (fetching c) PNoBody (payload_ph c)
+
 -- Its nonce: the latest `Replay-Nonce` (ACME.md "Nonces"), none for HEAD newNonce.
-abbrev pub nonce_of : C → List ℕ
-nonce_of c = elim c.phase [
+abbrev pub nonce_ph : C → List ℕ
+nonce_ph c = elim c.phase [
     Start ↦ [] | Register ↦ c.nonce | Ordering ↦ c.nonce
   | Authorizing ↦ c.nonce | Answering ↦ c.nonce | AwaitingAuthz ↦ c.nonce
   | Finalizing ↦ c.nonce | AwaitingOrder ↦ c.nonce | Downloading ↦ c.nonce
   | Recovering ↦ [] | Downloaded ↦ [] | Installed ↦ [] | Stopped ↦ [] ]
+
+abbrev pub nonce_of : C → List ℕ
+nonce_of c = cond (fetching c) [] (nonce_ph c)
 
 -- Whether a request kind is finalize.
 abbrev pub is_finalize : Kind → Bool
@@ -206,12 +233,13 @@ is_finalizing p = elim p [
 
 -- ---- A lost reply (a transport error, or a reply on a connection that failed the pin)
 
--- The lost finalize reply starts the recovery sequence (T5-lost: HEAD newNonce, then
+-- The lost finalize reply (in `Finalizing` with `fin`: the finalize, not a HEAD newNonce, is in
+-- flight) starts the recovery sequence (T5-lost: HEAD newNonce, then
 -- POST-as-GET of the order while `processing`, then of its certificate); any other lost reply
 -- stops the client (fail closed: progress is not claimed). Nothing in flight: no change.
 abbrev pub lose : C → C
 lose c = cond c.inflight
-  (cond (is_finalizing c.phase)
+  (cond (is_finalizing c.phase && c.fin)
      (record c { phase = Recovering; inflight = false; lost = true; retried = false })
      (record c { phase = Stopped; inflight = false; halt = Failed }))
   c
@@ -334,3 +362,24 @@ ChainOk dec obj kp a o d now old new =
 abbrev pub chain_of_dl : Option Dl → Option (List ℕ × List ℕ)
 chain_of_dl None = None
 chain_of_dl (Some d) = Some (d.peer.0, d.peer.1)
+
+-- The phases of the recovery sequence.
+abbrev pub is_rec : Phase → Bool
+is_rec p = elim p [
+    Start ↦ false
+  | Register ↦ false
+  | Ordering ↦ false
+  | Authorizing ↦ false
+  | Answering ↦ false
+  | AwaitingAuthz ↦ false
+  | Finalizing ↦ false
+  | AwaitingOrder ↦ true
+  | Downloading ↦ true
+  | Recovering ↦ true
+  | Downloaded ↦ true
+  | Installed ↦ true
+  | Stopped ↦ true ]
+
+-- After a lost finalize reply, the client is in a phase of the recovery sequence.
+abbrev pub LostRec : Bool → Phase → Type 0
+LostRec l p = l ≡ true → is_rec p ≡ true

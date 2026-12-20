@@ -6,7 +6,7 @@
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, false, inl, inr, true, ℕ, ⊤, ◌||◌, ◌∷◌, ◌≡◌,
-    ◌≤◌, ◌⊎◌, ◌+◌, ◌++◌
+    ◌≤◌, ◌⊎◌, ◌+◌, ◌++◌, ◌&&◌
 from std.Path use ap, refl, subst, sym, ◌∙◌
 from Rattle.cat_client.types use
     Phase, Start, Register, Ordering, Authorizing, Answering, AwaitingAuthz, Finalizing,
@@ -14,7 +14,7 @@ from Rattle.cat_client.types use
     Kind, NewNonce, GetOrder, GetCert, Finalize, Processing
 from Rattle.cat_client.specs.Model use
     C, Act, ASend, AInstall, AWait, AStop, Req, Inst, Obj, OOrder, PNoBody, PEmpty, kind_of,
-    url_of, nonce_of, payload_of, sends_finalize, is_finalize, is_finalizing, moves, lose, Rest
+    url_of, nonce_of, payload_of, url_ph, payload_ph, fetching, kind_at, is_rec, sends_finalize, is_finalize, is_finalizing, moves, lose, Rest
 
 -- Whether an action sends a request.
 abbrev pub is_send : Act → Bool
@@ -25,7 +25,7 @@ abbrev pub NextStep : C → Act → C → Type 0
 NextStep s a s2 =
   (s.inflight ≡ true → (a ≡ AWait) × (s2 ≡ s))
   × ((q : Req) → a ≡ ASend q
-     → (s.inflight ≡ false) × (kind_of s.phase ≡ Some q.kind) × (q.url ≡ url_of s)
+     → (s.inflight ≡ false) × (kind_at s ≡ Some q.kind) × (q.url ≡ url_of s)
        × (q.nonce ≡ nonce_of s) × (q.payload ≡ payload_of s) × (s2.phase ≡ s.phase))
   × (s2.inflight ≡ (s.inflight || is_send a))
   × (sends_finalize a ≡ true → (s.fin ≡ false) × (s2.fin ≡ true))
@@ -36,6 +36,7 @@ NextStep s a s2 =
   × ((i : Inst) → a ≡ AInstall i → s.phase ≡ Downloaded)
   × Rest s2.phase s2.inflight
   × (s2.dir_nonce ≡ s.dir_nonce)
+  × (s2.nonce ≡ s.nonce)
 
 -- `on_reply`'s clauses, as one relation, for a reply whose body said `o` and that was acted on
 -- (`acted`) or not.
@@ -45,10 +46,12 @@ ReplyStep s o acted s2 =
   × (acted ≡ false → (s2 ≡ s) ⊎ (s2 ≡ lose s))
   × (acted ≡ true
      → (s.inflight ≡ true) × (s2.inflight ≡ false) × (s2.lost ≡ s.lost)
-       × (moves s.phase s2.phase ≡ true)
+       × (((fetching s ≡ false) × (moves s.phase s2.phase ≡ true))
+          ⊎ ((fetching s ≡ true) × ((s2.phase ≡ s.phase) ⊎ (s2.phase ≡ Stopped))))
        × ((s2.order ≡ s.order) ⊎ (s.phase ≡ Ordering))
-       × (s.phase ≡ AwaitingOrder → s2.phase ≡ AwaitingOrder
-          → (a : List ℕ) × (f : List ℕ) × (c : Option (List ℕ)) × (o ≡ OOrder Processing a f c)))
+       × (fetching s ≡ false → s.phase ≡ AwaitingOrder → s2.phase ≡ AwaitingOrder
+          → (a : List ℕ) × (f : List ℕ) × (c : Option (List ℕ)) × (o ≡ OOrder Processing a f c))
+       × (s.lost ≡ true → fetching s2 ≡ false))
   × Rest s2.phase s2.inflight
   × (s2.dir_nonce ≡ s.dir_nonce)
 
@@ -98,6 +101,9 @@ pub bcases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
 bcases true = inl refl
 bcases false = inr refl
 
+pub cond-false : {A : Type 0} (b : Bool) (x y : A) → b ≡ false → cond b x y ≡ y
+cond-false b x y e = rw e refl
+
 -- How many finalize requests.
 abbrev pub fins : List Req → ℕ
 fins [] = 0
@@ -113,7 +119,7 @@ fins-append (x ∷ xs) ys = elim (bcases (is_finalize x.kind)) [
 
 pub lose-fin : (s : C) → (lose s).fin ≡ s.fin
 lose-fin s = elim (bcases s.inflight) [
-    inl t ↦ elim (bcases (is_finalizing s.phase)) [
+    inl t ↦ elim (bcases (is_finalizing s.phase && s.fin)) [
         inl t2 ↦ rw (t, t2) refl
       | inr f2 ↦ rw (t, f2) refl ]
   | inr f ↦ rw f refl ]
@@ -122,9 +128,9 @@ lose-fin s = elim (bcases s.inflight) [
 pub lose-other : (s : C) → is_finalizing s.phase ≡ false
   → ((s.inflight ≡ false) × (lose s ≡ s))
     ⊎ ((s.inflight ≡ true) × ((lose s).phase ≡ Stopped) × ((lose s).inflight ≡ false) × ((lose s).order ≡ s.order)
-       × ((lose s).dir_nonce ≡ s.dir_nonce))
+       × ((lose s).dir_nonce ≡ s.dir_nonce) × ((lose s).lost ≡ s.lost))
 lose-other s nf = elim (bcases s.inflight) [
-    inl t ↦ inr (t, rw (t, nf) refl, rw (t, nf) refl, rw (t, nf) refl, rw (t, nf) refl)
+    inl t ↦ inr (t, rw (t, nf) refl, rw (t, nf) refl, rw (t, nf) refl, rw (t, nf) refl, rw (t, nf) refl)
   | inr f ↦ inl (f, rw f refl) ]
 
 -- ---- (1) At most one finalize request, ever
@@ -197,23 +203,6 @@ abbrev pub CertOnly : List Req → Type 0
 CertOnly [] = ⊤
 CertOnly (q ∷ qs) = IsCert q × (qs ≡ [])
 
--- The phases of the recovery sequence.
-abbrev pub is_rec : Phase → Bool
-is_rec p = elim p [
-    Start ↦ false
-  | Register ↦ false
-  | Ordering ↦ false
-  | Authorizing ↦ false
-  | Answering ↦ false
-  | AwaitingAuthz ↦ false
-  | Finalizing ↦ false
-  | AwaitingOrder ↦ true
-  | Downloading ↦ true
-  | Recovering ↦ true
-  | Downloaded ↦ true
-  | Installed ↦ true
-  | Stopped ↦ true ]
-
 -- What a client in phase p, with a request in flight or not, may still send.
 abbrev pub Lang : List ℕ → List ℕ → Phase → Bool → List Req → Type 0
 Lang o dn Recovering false qs = Recovery o dn qs
@@ -261,8 +250,8 @@ cert-more o (q ∷ qs) l = inr l
 
 -- A request sent from a phase of the recovery sequence is that phase's.
 pub send-lang : (o dn : List ℕ) (s : C) (q : Req) (qs : List Req) (p : Phase) → s.phase ≡ p
-  → is_rec p ≡ true → s.order ≡ o → s.dir_nonce ≡ dn → kind_of p ≡ Some q.kind → q.url ≡ url_of s
-  → q.payload ≡ payload_of s → Lang o dn p true qs → Lang o dn p false (q ∷ qs)
+  → is_rec p ≡ true → s.order ≡ o → s.dir_nonce ≡ dn → kind_of p ≡ Some q.kind → q.url ≡ url_ph s
+  → q.payload ≡ payload_ph s → Lang o dn p true qs → Lang o dn p false (q ∷ qs)
 send-lang o dn s q qs Recovering e r so sd k u y l = (((cc k), rw e at u ∙ sd, rw e at y), l)
 send-lang o dn s q qs AwaitingOrder e r so sd k u y l = (((cc k), rw e at u ∙ so, rw e at y), l)
 send-lang o dn s q qs Downloading e r so sd k u y l = (((cc k), rw e at y), l)
@@ -402,7 +391,8 @@ or-false false = refl
 
 -- The invariant of a run after the loss: a phase of the recovery sequence, and O's URL.
 abbrev pub RecInv : List ℕ → List ℕ → C → Type 0
-RecInv o dn s = (is_rec s.phase ≡ true) × (s.order ≡ o) × (s.dir_nonce ≡ dn)
+RecInv o dn s = (is_rec s.phase ≡ true) × (s.order ≡ o) × (s.dir_nonce ≡ dn) × (s.lost ≡ true)
+  × (fetching s ≡ false)
 
 -- The phases where nothing more is sent.
 abbrev pub Ended : Phase → Type 0
@@ -414,24 +404,27 @@ ended-nil o dn p b qs k = elim k [
     inl e ↦ (rw e refl, λ l. subst (λ x. Lang o dn x b qs) e l)
   | inr e ↦ (rw e refl, λ l. subst (λ x. Lang o dn x b qs) e l) ]
 
+pub ended-fetch : (c : C) → Ended c.phase → fetching c ≡ false
+ended-fetch c k = elim k [ inl e ↦ rw e refl | inr e ↦ rw e refl ]
+
 -- A step that leaves the client unchanged, or ends it.
 pub rec-same-or-stop : (o dn : List ℕ) (s m : C) → RecInv o dn s
-  → ((m ≡ s) ⊎ (Ended m.phase × (m.order ≡ s.order) × (m.dir_nonce ≡ s.dir_nonce)))
+  → ((m ≡ s) ⊎ (Ended m.phase × (m.order ≡ s.order) × (m.dir_nonce ≡ s.dir_nonce) × (m.lost ≡ s.lost)))
   → RecInv o dn m × ((qs : List Req) → Lang o dn m.phase m.inflight qs → Lang o dn s.phase s.inflight qs)
 rec-same-or-stop o dn s m inv k = elim k [
     inl e ↦ (subst (RecInv o dn) (sym e) inv, λ qs l. subst (λ (c : C). Lang o dn c.phase c.inflight qs) e l)
   | inr st ↦
-      (((ended-nil o dn m.phase m.inflight [] st.0).0, st.1 ∙ inv.1, st.2 ∙ inv.2),
+      (((ended-nil o dn m.phase m.inflight [] st.0).0, st.1 ∙ inv.1, st.2 ∙ inv.2, st.3 ∙ inv.3, ended-fetch m st.0),
        λ qs l.
          let nil : qs ≡ [] = (ended-nil o dn m.phase m.inflight qs st.0).1 l in
          subst (Lang o dn s.phase s.inflight) (sym nil) (lang-nil o dn s.phase s.inflight inv.0)) ]
 
 -- A lost reply in the recovery sequence: no change, or `Stopped`.
 pub rec-lose : (o dn : List ℕ) (s m : C) → RecInv o dn s → m ≡ lose s
-  → (m ≡ s) ⊎ (Ended m.phase × (m.order ≡ s.order) × (m.dir_nonce ≡ s.dir_nonce))
+  → (m ≡ s) ⊎ (Ended m.phase × (m.order ≡ s.order) × (m.dir_nonce ≡ s.dir_nonce) × (m.lost ≡ s.lost))
 rec-lose o dn s m inv e = elim (lose-other s (rec-not-fin s.phase inv.0)) [
     inl k ↦ inl (e ∙ k.1)
-  | inr k ↦ inr (inr (ap (λ (c : C). c.phase) e ∙ k.1), ap (λ (c : C). c.order) e ∙ k.3, ap (λ (c : C). c.dir_nonce) e ∙ k.4) ]
+  | inr k ↦ inr (inr (ap (λ (c : C). c.phase) e ∙ k.1), ap (λ (c : C). c.order) e ∙ k.3, ap (λ (c : C). c.dir_nonce) e ∙ k.4, ap (λ (c : C). c.lost) e ∙ k.5) ]
 
 -- `next` without a request.
 pub rec-next : (o dn : List ℕ) (s : C) (a : Act) (m : C) → NextStep s a m → RecInv o dn s → is_send a ≡ false
@@ -439,11 +432,11 @@ pub rec-next : (o dn : List ℕ) (s : C) (a : Act) (m : C) → NextStep s a m �
 rec-next o dn s a m st inv ns =
   let minf : m.inflight ≡ s.inflight = st.2 ∙ ap (λ b. s.inflight || b) ns ∙ or-false s.inflight in
   elim st.9 [
-    inl same ↦ ((rw same inv.0, st.7 ∙ inv.1, st.12 ∙ inv.2),
+    inl same ↦ ((rw same inv.0, st.7 ∙ inv.1, st.12 ∙ inv.2, st.6 ∙ inv.3, rw (same, st.13) inv.4),
                 λ qs l. subst (λ x. Lang o dn x s.inflight qs) same (subst (λ b. Lang o dn m.phase b qs) minf l))
   | inr k ↦ elim k [
-      inl di ↦ rec-same-or-stop o dn s m inv (inr (inl di.1, st.7, st.12))
-    | inr sp ↦ rec-same-or-stop o dn s m inv (inr (inr sp, st.7, st.12)) ] ]
+      inl di ↦ rec-same-or-stop o dn s m inv (inr (inl di.1, st.7, st.12, st.6))
+    | inr sp ↦ rec-same-or-stop o dn s m inv (inr (inr sp, st.7, st.12, st.6)) ] ]
 
 -- One step after the loss keeps the invariant, and what the client may still send shrinks by
 -- exactly what it sent.
@@ -452,10 +445,13 @@ pub rec-step : (o dn : List ℕ) (s : C) (e : Ev) (m : C) → Step s e m → Rec
 rec-step o dn s (ENext (ASend q)) m st inv =
   let f = st.1 q refl in
   let minf : m.inflight ≡ true = st.2 ∙ ap (λ b. b || true) f.0 in
-  ((rw f.5 inv.0, st.7 ∙ inv.1, st.12 ∙ inv.2),
+  let k : kind_of s.phase ≡ Some q.kind = sym (cond-false (fetching s) (Some NewNonce) (kind_of s.phase) inv.4) ∙ f.1 in
+  let u : q.url ≡ url_ph s = f.2 ∙ cond-false (fetching s) s.dir_nonce (url_ph s) inv.4 in
+  let y : q.payload ≡ payload_ph s = f.4 ∙ cond-false (fetching s) PNoBody (payload_ph s) inv.4 in
+  ((rw f.5 inv.0, st.7 ∙ inv.1, st.12 ∙ inv.2, st.6 ∙ inv.3, rw (f.5, st.13) inv.4),
    λ qs l.
      let l2 : Lang o dn s.phase true qs = subst (λ x. Lang o dn x true qs) f.5 (subst (λ b. Lang o dn m.phase b qs) minf l) in
-     subst (λ b. Lang o dn s.phase b (q ∷ qs)) (sym f.0) (send-lang o dn s q qs s.phase refl inv.0 inv.1 inv.2 f.1 f.2 f.4 l2))
+     subst (λ b. Lang o dn s.phase b (q ∷ qs)) (sym f.0) (send-lang o dn s q qs s.phase refl inv.0 inv.1 inv.2 k u y l2))
 rec-step o dn s (ENext (AInstall i)) m st inv = rec-next o dn s (AInstall i) m st inv refl
 rec-step o dn s (ENext AWait) m st inv = rec-next o dn s AWait m st inv refl
 rec-step o dn s (ENext (AStop h)) m st inv = rec-next o dn s (AStop h) m st inv refl
@@ -465,10 +461,11 @@ rec-step o dn s (EReply ob false) m st inv = elim (st.1 refl) [
 rec-step o dn s (EReply ob true) m st inv =
   let f = st.2 refl in
   let order : m.order ≡ s.order = elim f.4 [ inl e ↦ e | inr e ↦ absurd (cc (rw e at inv.0)) ] in
-  ((moves-rec s.phase m.phase f.3 inv.0, order ∙ inv.1, st.4 ∙ inv.2),
+  let mv : moves s.phase m.phase ≡ true = elim f.3 [ inl x ↦ x.1 | inr x ↦ absurd (cc (x.0, inv.4)) ] in
+  ((moves-rec s.phase m.phase mv inv.0, order ∙ inv.1, st.4 ∙ inv.2, f.2 ∙ inv.3, f.6 inv.3),
    λ qs l.
      let l2 : Lang o dn m.phase false qs = subst (λ b. Lang o dn m.phase b qs) f.1 l in
-     subst (λ b. Lang o dn s.phase b qs) (sym f.0) (reply-lang o dn s.phase m.phase qs f.3 inv.0 l2).1)
+     subst (λ b. Lang o dn s.phase b qs) (sym f.0) (reply-lang o dn s.phase m.phase qs mv inv.0 l2).1)
 rec-step o dn s ELost m st inv = rec-same-or-stop o dn s m inv (rec-lose o dn s m inv st.0)
 
 -- Every run after the loss sends what the invariant allows.
@@ -481,21 +478,21 @@ rec-run o dn (e ∷ es) s s2 st inv =
   k.1 (sent es) (rec-run o dn es m s2 st.2 k.0)
 
 -- The lost finalize reply: `lose` of a client in `Finalizing` with the finalize in flight.
-pub lose-finalizing : (s : C) → s.phase ≡ Finalizing → s.inflight ≡ true
+pub lose-finalizing : (s : C) → s.phase ≡ Finalizing → s.inflight ≡ true → s.fin ≡ true
   → ((lose s).phase ≡ Recovering) × ((lose s).inflight ≡ false) × ((lose s).order ≡ s.order) × ((lose s).lost ≡ true)
     × ((lose s).dir_nonce ≡ s.dir_nonce)
-lose-finalizing s p t = (rw (t, p) refl, rw (t, p) refl, rw (t, p) refl, rw (t, p) refl, rw (t, p) refl)
+lose-finalizing s p t fi = (rw (t, p, fi) refl, rw (t, p, fi) refl, rw (t, p, fi) refl, rw (t, p, fi) refl, rw (t, p, fi) refl)
 
 -- **(2) T5-lost, I-L (P's side).** A client whose finalize reply is lost (in `Finalizing`, the
 -- finalize in flight; `on_lost` and `on_reply` from an unpinned connection both make `lose s`)
 -- sends, in every later run, exactly the recovery sequence for its order, or a prefix of it:
 -- HEAD newNonce, then POST-as-GET of the order, repeated, then POST-as-GET of the
 -- certificate, and nothing more.
-pub t5-lost : (s : C) (es : List Ev) (s2 : C) → s.phase ≡ Finalizing → s.inflight ≡ true
+pub t5-lost : (s : C) (es : List Ev) (s2 : C) → s.phase ≡ Finalizing → s.inflight ≡ true → s.fin ≡ true
   → Steps (lose s) es s2 → Recovery s.order s.dir_nonce (sent es)
-t5-lost s es s2 p t st =
-  let k = lose-finalizing s p t in
-  let l = rec-run s.order s.dir_nonce es (lose s) s2 st (rw k.0 refl, k.2, k.4) in
+t5-lost s es s2 p t fi st =
+  let k = lose-finalizing s p t fi in
+  let l = rec-run s.order s.dir_nonce es (lose s) s2 st (rw k.0 refl, k.2, k.4, k.3, rw k.0 refl) in
   subst (λ b. Lang s.order s.dir_nonce Recovering b (sent es)) k.1 (subst (λ x. Lang s.order s.dir_nonce x (lose s).inflight (sent es)) k.0 l)
 
 -- The recovery sequence has no finalize: never another finalize after the loss.
@@ -536,3 +533,185 @@ stopped-final (e ∷ es) s s2 st sp sf =
   let st2 : Steps s es s2 = subst (λ (c : C). Steps c es s2) k.0 st.2 in
   let ih = stopped-final es s s2 st2 sp sf in
   (rw (k.1, ih.0) refl, rw (k.2, ih.1) refl, ih.2)
+
+-- ---- (2) continued: exact recovery once `Recovered`
+
+-- The complete recovery sequence (THEOREM.md `Recovered(D)`), pieces as above but ending
+-- exactly with the certificate request.
+abbrev pub MoreFull : List ℕ → List Req → Type 0
+MoreFull o [] = ⊥
+MoreFull o (q ∷ qs) = (IsOrder o q × MoreFull o qs) ⊎ (IsCert q × (qs ≡ []))
+
+abbrev pub OrdersFull : List ℕ → List Req → Type 0
+OrdersFull o [] = ⊥
+OrdersFull o (q ∷ qs) = IsOrder o q × MoreFull o qs
+
+abbrev pub RecoveryFull : List ℕ → List ℕ → List Req → Type 0
+RecoveryFull o dn [] = ⊥
+RecoveryFull o dn (q ∷ qs) = IsNonce dn q × OrdersFull o qs
+
+abbrev pub CertFull : List Req → Type 0
+CertFull [] = ⊥
+CertFull (q ∷ qs) = IsCert q × (qs ≡ [])
+
+-- What a client in phase p must still send to reach `Downloaded`.
+abbrev pub Full : List ℕ → List ℕ → Phase → Bool → List Req → Type 0
+Full o dn Recovering false qs = RecoveryFull o dn qs
+Full o dn Recovering true qs = OrdersFull o qs
+Full o dn AwaitingOrder false qs = OrdersFull o qs
+Full o dn AwaitingOrder true qs = MoreFull o qs
+Full o dn Downloading false qs = CertFull qs
+Full o dn Downloading true qs = qs ≡ []
+Full o dn Downloaded b qs = qs ≡ []
+Full o dn Start b qs = ⊥
+Full o dn Register b qs = ⊥
+Full o dn Ordering b qs = ⊥
+Full o dn Authorizing b qs = ⊥
+Full o dn Answering b qs = ⊥
+Full o dn AwaitingAuthz b qs = ⊥
+Full o dn Finalizing b qs = ⊥
+Full o dn Installed b qs = ⊥
+Full o dn Stopped b qs = ⊥
+
+pub ended-full : (o dn : List ℕ) (p : Phase) (b : Bool) (qs : List Req) → Ended p → Full o dn p b qs → ⊥
+ended-full o dn p b qs k l = elim k [
+    inl e ↦ subst (λ x. Full o dn x b qs) e l
+  | inr e ↦ subst (λ x. Full o dn x b qs) e l ]
+
+pub orders-more-full : (o : List ℕ) (qs : List Req) → OrdersFull o qs → MoreFull o qs
+orders-more-full o [] l = l
+orders-more-full o (q ∷ qs) l = inl l
+
+pub cert-more-full : (o : List ℕ) (qs : List Req) → CertFull qs → MoreFull o qs
+cert-more-full o [] l = l
+cert-more-full o (q ∷ qs) l = inr l
+
+pub send-full : (o dn : List ℕ) (s : C) (q : Req) (qs : List Req) (p : Phase) → s.phase ≡ p
+  → is_rec p ≡ true → s.order ≡ o → s.dir_nonce ≡ dn → kind_of p ≡ Some q.kind → q.url ≡ url_ph s
+  → q.payload ≡ payload_ph s → Full o dn p true qs → Full o dn p false (q ∷ qs)
+send-full o dn s q qs Recovering e r so sd k u y l = (((cc k), rw e at u ∙ sd, rw e at y), l)
+send-full o dn s q qs AwaitingOrder e r so sd k u y l = (((cc k), rw e at u ∙ so, rw e at y), l)
+send-full o dn s q qs Downloading e r so sd k u y l = (((cc k), rw e at y), l)
+send-full o dn s q qs Start e r so sd k u y l = absurd (cc r)
+send-full o dn s q qs Register e r so sd k u y l = absurd (cc r)
+send-full o dn s q qs Ordering e r so sd k u y l = absurd (cc r)
+send-full o dn s q qs Authorizing e r so sd k u y l = absurd (cc r)
+send-full o dn s q qs Answering e r so sd k u y l = absurd (cc r)
+send-full o dn s q qs AwaitingAuthz e r so sd k u y l = absurd (cc r)
+send-full o dn s q qs Finalizing e r so sd k u y l = absurd (cc r)
+send-full o dn s q qs Downloaded e r so sd k u y l = absurd (cc k)
+send-full o dn s q qs Installed e r so sd k u y l = absurd (cc k)
+send-full o dn s q qs Stopped e r so sd k u y l = absurd (cc k)
+
+pub reply-full : (o dn : List ℕ) (p p2 : Phase) (qs : List Req) → moves p p2 ≡ true → is_rec p ≡ true
+  → Full o dn p2 false qs → Full o dn p true qs
+reply-full o dn Start p2 qs mv r l = absurd (cc r)
+reply-full o dn Register p2 qs mv r l = absurd (cc r)
+reply-full o dn Ordering p2 qs mv r l = absurd (cc r)
+reply-full o dn Authorizing p2 qs mv r l = absurd (cc r)
+reply-full o dn Answering p2 qs mv r l = absurd (cc r)
+reply-full o dn AwaitingAuthz p2 qs mv r l = absurd (cc r)
+reply-full o dn Finalizing p2 qs mv r l = absurd (cc r)
+reply-full o dn AwaitingOrder Start qs mv r l = absurd (cc mv)
+reply-full o dn AwaitingOrder Register qs mv r l = absurd (cc mv)
+reply-full o dn AwaitingOrder Ordering qs mv r l = absurd (cc mv)
+reply-full o dn AwaitingOrder Authorizing qs mv r l = absurd (cc mv)
+reply-full o dn AwaitingOrder Answering qs mv r l = absurd (cc mv)
+reply-full o dn AwaitingOrder AwaitingAuthz qs mv r l = absurd (cc mv)
+reply-full o dn AwaitingOrder Finalizing qs mv r l = absurd (cc mv)
+reply-full o dn AwaitingOrder AwaitingOrder qs mv r l = orders-more-full o qs l
+reply-full o dn AwaitingOrder Downloading qs mv r l = cert-more-full o qs l
+reply-full o dn AwaitingOrder Recovering qs mv r l = absurd (cc mv)
+reply-full o dn AwaitingOrder Downloaded qs mv r l = absurd (cc mv)
+reply-full o dn AwaitingOrder Installed qs mv r l = absurd (cc mv)
+reply-full o dn AwaitingOrder Stopped qs mv r l = absurd l
+reply-full o dn Downloading Start qs mv r l = absurd (cc mv)
+reply-full o dn Downloading Register qs mv r l = absurd (cc mv)
+reply-full o dn Downloading Ordering qs mv r l = absurd (cc mv)
+reply-full o dn Downloading Authorizing qs mv r l = absurd (cc mv)
+reply-full o dn Downloading Answering qs mv r l = absurd (cc mv)
+reply-full o dn Downloading AwaitingAuthz qs mv r l = absurd (cc mv)
+reply-full o dn Downloading Finalizing qs mv r l = absurd (cc mv)
+reply-full o dn Downloading AwaitingOrder qs mv r l = absurd (cc mv)
+reply-full o dn Downloading Downloading qs mv r l = absurd (cc mv)
+reply-full o dn Downloading Recovering qs mv r l = absurd (cc mv)
+reply-full o dn Downloading Downloaded qs mv r l = l
+reply-full o dn Downloading Installed qs mv r l = absurd (cc mv)
+reply-full o dn Downloading Stopped qs mv r l = absurd l
+reply-full o dn Recovering Start qs mv r l = absurd (cc mv)
+reply-full o dn Recovering Register qs mv r l = absurd (cc mv)
+reply-full o dn Recovering Ordering qs mv r l = absurd (cc mv)
+reply-full o dn Recovering Authorizing qs mv r l = absurd (cc mv)
+reply-full o dn Recovering Answering qs mv r l = absurd (cc mv)
+reply-full o dn Recovering AwaitingAuthz qs mv r l = absurd (cc mv)
+reply-full o dn Recovering Finalizing qs mv r l = absurd (cc mv)
+reply-full o dn Recovering AwaitingOrder qs mv r l = l
+reply-full o dn Recovering Downloading qs mv r l = absurd (cc mv)
+reply-full o dn Recovering Recovering qs mv r l = absurd (cc mv)
+reply-full o dn Recovering Downloaded qs mv r l = absurd (cc mv)
+reply-full o dn Recovering Installed qs mv r l = absurd (cc mv)
+reply-full o dn Recovering Stopped qs mv r l = absurd l
+reply-full o dn Downloaded p2 qs mv r l = absurd (cc mv)
+reply-full o dn Installed p2 qs mv r l = absurd (cc mv)
+reply-full o dn Stopped p2 qs mv r l = absurd (cc mv)
+
+-- A step that leaves the client unchanged, or ends it, in `Full`.
+pub full-same-or-stop : (o dn : List ℕ) (s m : C)
+  → ((m ≡ s) ⊎ (Ended m.phase × (m.order ≡ s.order) × (m.dir_nonce ≡ s.dir_nonce) × (m.lost ≡ s.lost)))
+  → (qs : List Req) → Full o dn m.phase m.inflight qs → Full o dn s.phase s.inflight qs
+full-same-or-stop o dn s m k qs l = elim k [
+    inl e ↦ subst (λ (c : C). Full o dn c.phase c.inflight qs) e l
+  | inr st ↦ absurd (ended-full o dn m.phase m.inflight qs st.0 l) ]
+
+pub full-next : (o dn : List ℕ) (s : C) (a : Act) (m : C) → NextStep s a m → is_send a ≡ false
+  → (qs : List Req) → Full o dn m.phase m.inflight qs → Full o dn s.phase s.inflight qs
+full-next o dn s a m st ns qs l =
+  let minf : m.inflight ≡ s.inflight = st.2 ∙ ap (λ b. s.inflight || b) ns ∙ or-false s.inflight in
+  elim st.9 [
+    inl same ↦ subst (λ x. Full o dn x s.inflight qs) same (subst (λ b. Full o dn m.phase b qs) minf l)
+  | inr k ↦ elim k [
+      inl di ↦ absurd (ended-full o dn m.phase m.inflight qs (inl di.1) l)
+    | inr sp ↦ absurd (ended-full o dn m.phase m.inflight qs (inr sp) l) ] ]
+
+pub full-step : (o dn : List ℕ) (s : C) (e : Ev) (m : C) → Step s e m → RecInv o dn s
+  → (qs : List Req) → Full o dn m.phase m.inflight qs → Full o dn s.phase s.inflight (out e ++ qs)
+full-step o dn s (ENext (ASend q)) m st inv qs l =
+  let f = st.1 q refl in
+  let minf : m.inflight ≡ true = st.2 ∙ ap (λ b. b || true) f.0 in
+  let k : kind_of s.phase ≡ Some q.kind = sym (cond-false (fetching s) (Some NewNonce) (kind_of s.phase) inv.4) ∙ f.1 in
+  let u : q.url ≡ url_ph s = f.2 ∙ cond-false (fetching s) s.dir_nonce (url_ph s) inv.4 in
+  let y : q.payload ≡ payload_ph s = f.4 ∙ cond-false (fetching s) PNoBody (payload_ph s) inv.4 in
+  let l2 : Full o dn s.phase true qs = subst (λ x. Full o dn x true qs) f.5 (subst (λ b. Full o dn m.phase b qs) minf l) in
+  subst (λ b. Full o dn s.phase b (q ∷ qs)) (sym f.0) (send-full o dn s q qs s.phase refl inv.0 inv.1 inv.2 k u y l2)
+full-step o dn s (ENext (AInstall i)) m st inv qs l = full-next o dn s (AInstall i) m st refl qs l
+full-step o dn s (ENext AWait) m st inv qs l = full-next o dn s AWait m st refl qs l
+full-step o dn s (ENext (AStop h)) m st inv qs l = full-next o dn s (AStop h) m st refl qs l
+full-step o dn s (EReply ob false) m st inv qs l = elim (st.1 refl) [
+    inl e ↦ full-same-or-stop o dn s m (inl e) qs l
+  | inr e ↦ full-same-or-stop o dn s m (rec-lose o dn s m inv e) qs l ]
+full-step o dn s (EReply ob true) m st inv qs l =
+  let f = st.2 refl in
+  let mv : moves s.phase m.phase ≡ true = elim f.3 [ inl x ↦ x.1 | inr x ↦ absurd (cc (x.0, inv.4)) ] in
+  let l2 : Full o dn m.phase false qs = subst (λ b. Full o dn m.phase b qs) f.1 l in
+  subst (λ b. Full o dn s.phase b qs) (sym f.0) (reply-full o dn s.phase m.phase qs mv inv.0 l2)
+full-step o dn s ELost m st inv qs l = full-same-or-stop o dn s m (rec-lose o dn s m inv st.0) qs l
+
+-- Every run after the loss that ends in `Downloaded` sent exactly what `Full` says.
+pub full-run : (o dn : List ℕ) (es : List Ev) (s s2 : C) → Steps s es s2 → RecInv o dn s
+  → s2.phase ≡ Downloaded → Full o dn s.phase s.inflight (sent es)
+full-run o dn [] s s2 st inv d = subst (λ x. Full o dn x s.inflight []) (sym (ap (λ (c : C). c.phase) st ∙ d)) refl
+full-run o dn (e ∷ es) s s2 st inv d =
+  let m = st.0 in
+  let k = rec-step o dn s e m st.1 inv in
+  full-step o dn s e m st.1 inv (sent es) (full-run o dn es m s2 st.2 k.0 d)
+
+-- **(2), exact, conditional on `Recovered`.** If the run after the lost finalize reply ends in
+-- `Downloaded` (so `recovered()`: `lost` and `Downloaded`), it sent exactly the whole recovery
+-- sequence: HEAD newNonce, POST-as-GET of the order one or more times, then one POST-as-GET of
+-- the certificate, last.
+pub t5-recovered : (s : C) (es : List Ev) (s2 : C) → s.phase ≡ Finalizing → s.inflight ≡ true → s.fin ≡ true
+  → Steps (lose s) es s2 → s2.phase ≡ Downloaded → RecoveryFull s.order s.dir_nonce (sent es)
+t5-recovered s es s2 p t fi st d =
+  let k = lose-finalizing s p t fi in
+  let l = full-run s.order s.dir_nonce es (lose s) s2 st (rw k.0 refl, k.2, k.4, k.3, rw k.0 refl) d in
+  subst (λ b. Full s.order s.dir_nonce Recovering b (sent es)) k.1 (subst (λ x. Full s.order s.dir_nonce x (lose s).inflight (sent es)) k.0 l)

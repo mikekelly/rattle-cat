@@ -12,6 +12,7 @@ rattle_library(
         "//app/jose_api:cat_jose_api",
         "@rattle//library/std",
         "@rattle_http_shared//rattle_http_shared",
+        "@rattle_jose//json:jose_json",
         "@rattle_pki//decode:pki_decode",
         "@rattle_pki//pki:pki_api",
         "@rattle_pki//spec:pki_spec",
