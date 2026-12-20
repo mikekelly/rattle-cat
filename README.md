@@ -73,6 +73,24 @@ or signing; no process-level theorem (F's drivers do not exist yet); no uniquene
 no progress. A-CR1 and B-CR1–B-CR8, which the twin follows, were approved in CR-1, and A-CR2 (D-A6:
 valid authorizations and processing or valid orders do not expire) and A-CR3 (the orders list) in CR-2.
 
+## Workstream F: CAT integration (Waves 3–4, in progress)
+
+Status at 21:20 UTC, 20 December. Plan: `docs/PLAN-F.md` revision 2. Statuses exactly
+CONVENTIONS.md's; "given C's instance" until F-M5's adapter is linked by a proved driver.
+
+| Claim | Status | Where |
+|---|---|---|
+| `NonceStore`: a nonce is `Consumed` at most once unless re-issued; bounds; issue never re-issues a recorded value | **Proved** (freshness beyond the record: A-ENT) | `app/nonce` |
+| `authenticate`: ACME.md rows 1–5, the nonce invalidated on receipt, `Ok` carries an ok Jws entry appended during this call in this dispatch's log, AUTH-BEFORE/AUTH-AFTER | **Proved, given C's instance** (rows 6–11's order from C's contract at F-M5) | `app/auth`, `app/jose_api` |
+| Signer: a fresh one-call log per execution; `Produced sig` iff entry 0 is the ok production entry; the TBS relation; the root key only in bootstrap; serials agree at bootstrap | **Proved** (I-R confinement by encapsulation: Reviewed) | `app/signer` |
+| Dispatcher (a) a refusal reaches no transition; (b) exactly one `Replay-Nonce`; (c) CSR provenance; (e) the serial invariant incl. P1b; (f) certificate bytes only from the DER store (I-5); (h) the clock once per timed transition | **Proved** | `app/dispatch` |
+| Dispatcher (d) **the configured policy is the only source of policy results**, and H8 at the dispatcher (under `DenyAll` no dispatch emits a `Sign`) | **Open — blocks the exit gate.** Plant f14 (`resolve` building its own `PolicyResult`) still proves: the clause is local to `policy_input`. Fix in progress (a dispatch-level clause on every path, and H8 from A's H8 with it). | `app/dispatch`, `docs/PROOFS.md` §F.1 |
+| Dispatcher (g) `acks = sign_actions` at every dispatch boundary | **Tested only** (every memrun trace) | `tests/memrun.py` |
+| Client: at most one finalize; after a lost finalize exactly the recovery sequence; `Downloaded`/`Installed` guards; stop on denial; every CA connection pinned to the bootstrap leaf | **Proved** | `app/client` |
+| HTTPS adapter: E's input ≡ admitted AppData (E's `feed`/`feed_mixed`), TLS sends ≡ E's output prefix, nothing before `HandshakeComplete` (type-level) | **Proved**; the connection ordering (`conn.rs`) **Tested only** | `app/https` |
+| Stage 3 in memory (E + A + B + signer + dispatcher + client) | **Tested only** (21 scenarios, 477 checks, with the test JOSE instance) | `tests/memrun.py` |
+| I-1, I-2, I-4…I-9 at the process level; the exit gate | **Open** | PLAN-F §0 |
+
 ## Commands
 
 | Stage | Command (from this directory) | Expected result now | Remaining trust assumptions |
