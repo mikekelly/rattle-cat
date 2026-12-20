@@ -17,6 +17,8 @@
 //   proper prefix of what the client's TLS accepted.
 // - `garbage-to-server`: a whole record of a content type TLS 1.3 never uses: TLS fails with an
 //   alert, nothing reaches E, and the connection finishes once the alert is written.
+// - `exchange-large`: a 60,000-byte response over 4,096-byte writes: the server's offers meet
+//   back pressure (TLS takes nothing while its queue is full) and resume after `net_written`.
 // One check per process (LogIds and IssuerIds are taken once per process), named by argv[1].
 // - `two-connections` (F-CR7): one `ServerCredential` for two consecutive connections; the
 //   first completes; the second gets a configuration only once F-CR7 is ruled. Today it reports
@@ -40,6 +42,7 @@ struct World {
     cred: ServerCredential,
     fe: FixtureEntropy,
     count: u8,
+    body: Vec<u8>,
 }
 
 fn field(name: &[u8], value: &[u8]) -> Field {
@@ -117,7 +120,7 @@ fn setup_at(t0: u64) -> Option<World> {
     let (_state, key, root, inter, leaf, _log) = boot.into_parts();
     let cfg = ServerConfig::new(leaf.as_slice(), inter.as_slice(), key, b"cat.test")?;
     let leaf = leaf.clone();
-    Some(World { ids, root, leaf, cred: ServerCredential::new(cfg), fe: FixtureEntropy::new(b"cat-https check conn"), count: 0 })
+    Some(World { ids, root, leaf, cred: ServerCredential::new(cfg), fe: FixtureEntropy::new(b"cat-https check conn"), count: 0, body: b"hello over cat_https\n".to_vec() })
 }
 
 fn client_entropy(n: u8) -> ClientEntropy {
@@ -151,6 +154,7 @@ fn carry(a: &mut Conn, b: &mut Conn, max: usize) -> bool {
 }
 
 struct Outcome {
+    body: Vec<u8>,
     client: Conn,
     server: Conn,
     request: Option<Request>,
@@ -238,7 +242,7 @@ fn run_with(w: &mut World, max: usize, cut: Option<usize>, req_cut: Option<usize
             moved = true;
         }
         if let Some(r) = server.take_request() {
-            server.respond(&response(b"hello over cat_https\n"), NOW);
+            server.respond(&response(w.body.as_slice()), NOW);
             got_request = Some(r);
             if let Some(c) = cut {
                 left = Some(c);
@@ -253,7 +257,7 @@ fn run_with(w: &mut World, max: usize, cut: Option<usize>, req_cut: Option<usize
         }
         idle = if moved { 0 } else { idle + 1 };
     }
-    Ok(Outcome { client, server, request: got_request, response: got_response })
+    Ok(Outcome { client, server, request: got_request, response: got_response, body: w.body.clone() })
 }
 
 fn check_exchange(o: &Outcome) -> Result<(), String> {
@@ -265,7 +269,7 @@ fn check_exchange(o: &Outcome) -> Result<(), String> {
         return Err(String::from("request target changed"));
     }
     let resp = o.response.as_ref().ok_or("no response delivered")?;
-    if resp.status != 200 || resp.body.as_slice() != b"hello over cat_https\n" {
+    if resp.status != 200 || resp.body != o.body {
         return Err(String::from("response changed"));
     }
     if o.client.broken().is_some() || o.server.broken().is_some() {
@@ -322,10 +326,21 @@ fn main() -> u8 {
         }
     };
     let n = name.as_str();
-    if n == "exchange-wholes" || n == "exchange-bytes-7" || n == "exchange-bytes-1" {
-        let max = if n == "exchange-bytes-7" { 7 } else if n == "exchange-bytes-1" { 1 } else { usize::MAX };
+    if n == "exchange-wholes" || n == "exchange-bytes-7" || n == "exchange-bytes-1" || n == "exchange-large" {
+        let max = if n == "exchange-bytes-7" { 7 } else if n == "exchange-bytes-1" { 1 } else if n == "exchange-large" { 4096 } else { usize::MAX };
+        if n == "exchange-large" {
+            // 60,000 bytes: more than D2's 49,920-byte queue holds, so some AppSend offers are
+            // refused (zero consumption) until the transport drains; 4,096-byte writes.
+            w.body = (0..60000u32).map(|i| (i % 251) as u8).collect();
+        }
         match run(&mut w, max, None) {
-            Ok(o) => report(n, check_exchange(&o), &mut failures),
+            Ok(o) => {
+                let mut v = check_exchange(&o);
+                if v.is_ok() && n == "exchange-large" && o.server.blocked() == 0 {
+                    v = Err(String::from("no back pressure met"));
+                }
+                report(n, v, &mut failures)
+            }
             Err(e) => report(n, Err(e), &mut failures),
         }
     } else if n == "two-connections" {

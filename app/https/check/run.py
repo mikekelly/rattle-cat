@@ -11,7 +11,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-CHECKS = ["exchange-wholes", "exchange-bytes-7", "exchange-bytes-1", "truncated", "request-truncated",
+CHECKS = ["exchange-wholes", "exchange-bytes-7", "exchange-bytes-1", "exchange-large", "truncated", "request-truncated",
           "garbage-to-server", "two-connections",
           "loopback", "loopback-pin-refused", "loopback-two"]
 EXPECTED_FAIL = {

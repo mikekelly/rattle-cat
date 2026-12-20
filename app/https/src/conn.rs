@@ -115,6 +115,7 @@ pub struct Conn {
     ignored: usize,
     read_stream: Vec<u8>,
     alert_sent: bool,
+    blocked: u32,
 }
 
 /// The server's TLS configuration source (F-CR7).
@@ -167,6 +168,7 @@ fn new_conn(tls: Tls, side: Side, auth: &[u8]) -> Conn {
         ignored: 0,
         read_stream: Vec::new(),
         alert_sent: false,
+        blocked: 0,
     }
 }
 
@@ -271,6 +273,10 @@ impl Conn {
     }
     pub fn tls_closed(&self) -> bool {
         self.tls_closed
+    }
+    /// How many offers of E's output TLS refused for want of queue space (back pressure).
+    pub fn blocked(&self) -> u32 {
+        self.blocked
     }
     /// Whether TLS queued our own alert with its `Fail` (D2: "sent iff a NetWrite follows in
     /// the same step").
@@ -563,7 +569,10 @@ impl Conn {
             match sent {
                 Sent::Accepted(_, st) => self.on_http(st, now),
                 Sent::Idle => return,
-                Sent::Blocked => return,
+                Sent::Blocked => {
+                    self.blocked += 1;
+                    return;
+                }
                 Sent::Broken => {
                     self.broken = Some(Broken::SendCount);
                     return;
