@@ -610,10 +610,15 @@ fn run_record(o: OpId, t: Token, r: SignerResult) -> SignRecord
 }
 
 /// The signer runs the authorization it is handed, by move: exactly the twin's
-/// `signer_step s (SignerRun auth.op r)`. The authorization is used up here.
+/// `signer_step s (SignerRun auth.op r)`, which is the twin's `step` on that `SignerIn` input
+/// at any time (signer inputs are not timed). The authorization is used up here.
 #[total]
 pub fn signer_run(s: &mut State, auth: SignAuthorization, r: SignerResult) -> Outcome
     ensures { specs.op.signer_step s.old (specs.op.SignerRun auth.op r) ≡ (s.new, [], result) }
+    ensures step {
+        (cfg : specs.st.Config) (now : ℕ)
+        → specs.acme.step cfg s.old (specs.acme.SignerIn (specs.op.SignerRun auth.op r)) now ≡ (s.new, [], result)
+    }
 {
     let SignAuthorization { op: o, tbs: _ } = auth;
     match token_for(o, &s.tokens) {
@@ -633,6 +638,10 @@ pub fn signer_run(s: &mut State, auth: SignAuthorization, r: SignerResult) -> Ou
 #[total]
 pub fn signer_drop(s: &mut State, auth: SignAuthorization) -> Outcome
     ensures { specs.op.signer_step s.old (specs.op.SignerDrop auth.op) ≡ (s.new, [], result) }
+    ensures step {
+        (cfg : specs.st.Config) (now : ℕ)
+        → specs.acme.step cfg s.old (specs.acme.SignerIn (specs.op.SignerDrop auth.op)) now ≡ (s.new, [], result)
+    }
 {
     let SignAuthorization { op: o, tbs: _ } = auth;
     match token_for(o, &s.tokens) {
