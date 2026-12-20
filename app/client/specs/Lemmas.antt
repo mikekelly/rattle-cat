@@ -3,7 +3,7 @@
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    Bool, Err, List, None, Ok, Option, Result, Some, [], false, inl, inr, length, true, ℕ, ◌++◌,
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, false, inl, inr, length, ltb, take, true, ℕ, ◌++◌, ◌*◌, ◌+◌,
     ◌∷◌, ◌≡◌, ◌⊎◌
 from native.List use get_or
 from std.Path use ap, refl, subst, sym, ◌∙◌
@@ -40,3 +40,10 @@ two-elems [] h = absurd (omega h)
 two-elems (x ∷ []) h = absurd (omega h)
 two-elems (x ∷ (y ∷ [])) h = refl
 two-elems (x ∷ (y ∷ (z ∷ w))) h = absurd (omega h)
+
+-- The test decoder's format (src/tests.rt, Tested only): two octets of the first certificate's
+-- length n (big-endian), then the first certificate's n octets, then the second's.
+abbrev pub split2 : List ℕ → Option (List (List ℕ))
+split2 b = cond (ltb (length b) 2) None
+  (cond (ltb (length (drop 2 b)) (get_or b 0 0 * 256 + get_or b 1 0)) None
+     (Some [ take (get_or b 0 0 * 256 + get_or b 1 0) (drop 2 b), drop (get_or b 0 0 * 256 + get_or b 1 0) (drop 2 b) ]))

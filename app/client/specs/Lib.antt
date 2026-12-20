@@ -6,3 +6,4 @@ pub mod Trace
 
 pub from Rattle.cat_client.specs.Model use *
 pub from Rattle.cat_client.specs.Trace use *
+pub from Rattle.cat_client.specs.Lemmas use split2

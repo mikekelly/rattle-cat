@@ -1,0 +1,305 @@
+//! Stage-3 checks of the client with genuine ML-DSA certificates (FixtureEntropy) made by B's
+//! issuance API: a run that installs; the recovery sequence after a lost finalize reply; the
+//! denial; and the negatives of PLAN-F revision 2, B2 — another bootstrap leaf under the same root
+//! fails the pin, and a valid downloaded chain with the wrong key is never `Downloaded`.
+
+use crate::{Action, Client, Directory, Halt, Kind, Object, PemChain, Problem, Reply, Status};
+use pki_validate::{anchor_from_root, validate_server, ValidatedPeer};
+use pki_x509::issue::{bootstrap_prepare, prepare_leaf_tbs, IssuerIds, IssuerInfo, SerialCounter};
+use rattle_http_shared::keys::{AccountKey, Entropy, FixtureEntropy, IntermediateKey, TlsLeafKey};
+use rattle_http_shared::sig::{self, CryptoLog, LogIds};
+
+/// The test decoder (specs `split2`): a 2-octet length, the first certificate, the second.
+#[derive(Drop)]
+struct TwoCerts {
+    _private: (),
+}
+
+impl PemChain for TwoCerts {
+    ghost chain_of = { λ b. specs.split2 b };
+
+    fn decode_chain(&self, body: &[u8]) -> Option<Vec<Vec<u8>>> {
+        if body.len() < 2 {
+            return None;
+        }
+        let rest: &[u8] = &body[2..];
+        let n: usize = (body[0] as usize) * 256 + (body[1] as usize);
+        if rest.len() < n {
+            return None;
+        }
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        out.push(bytes(&rest[..n]));
+        out.push(bytes(&rest[n..]));
+        Some(out)
+    }
+}
+
+fn bytes(s: &[u8]) -> Vec<u8>
+    ensures { result ≡ s.now }
+{
+    let mut v = Vec::new();
+    v.extend_from_slice(s);
+    v
+}
+
+/// The test format of a two-certificate body.
+fn body(leaf: &[u8], int: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    let n = leaf.len();
+    if n >= 65536 {
+        panic!();
+    }
+    v.push((n / 256) as u8);
+    v.push((n % 256) as u8);
+    v.extend_from_slice(leaf);
+    v.extend_from_slice(int);
+    v
+}
+
+const T0: u64 = 1800000000;
+const RUN: [u8; 16] = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102];
+
+/// The run's PKI: the root and intermediate DER, the bootstrap leaf and a second `cat.test` leaf
+/// under the same intermediate, an `example.test` leaf for K and one for another key.
+#[derive(Drop)]
+struct Pki {
+    root: Vec<u8>,
+    int: Vec<u8>,
+    boot: Vec<u8>,
+    other_boot: Vec<u8>,
+    leaf_k: Vec<u8>,
+    leaf_wrong: Vec<u8>,
+}
+
+fn draw(e: &mut FixtureEntropy) -> rattle_http_shared::keys::Rnd32 {
+    match e.draw() {
+        Some(r) => r,
+        None => panic!(),
+    }
+}
+
+/// A leaf for `key` and `dns` under the intermediate.
+fn leaf(log: &mut CryptoLog, e: &mut FixtureEntropy, inter: &IntermediateKey, info: &IssuerInfo, counter: &mut SerialCounter,
+        key: &TlsLeafKey, dns: &[u8]) -> Vec<u8> {
+    let serial = match counter.take() {
+        Some(s) => s,
+        None => panic!(),
+    };
+    if dns.len() > 253 {
+        panic!();
+    }
+    let p = match prepare_leaf_tbs(info, serial, T0, &key.public_key().to_bytes(), dns) {
+        Ok(p) => p,
+        Err(_) => panic!(),
+    };
+    let id = info.id();
+    if p.issuer() != id {
+        panic!();
+    }
+    match pki_api::issue_by_intermediate(log, inter, p, id, draw(e)) {
+        Ok(c) => bytes(c.der()),
+        Err(_) => panic!(),
+    }
+}
+
+fn pki(log: &mut CryptoLog, e: &mut FixtureEntropy, k: &TlsLeafKey) -> Pki {
+    let mut issuers = match IssuerIds::take() {
+        Some(i) => i,
+        None => panic!(),
+    };
+    let root = match sig::generate_root_from(log, draw(e)) {
+        Some(x) => x,
+        None => panic!(),
+    };
+    let inter = match sig::generate_intermediate_from(log, draw(e)) {
+        Some(x) => x,
+        None => panic!(),
+    };
+    let boot_key = match sig::generate_tls_leaf_from(log, draw(e)) {
+        Some(x) => x,
+        None => panic!(),
+    };
+    let other_key = match sig::generate_tls_leaf_from(log, draw(e)) {
+        Some(x) => x,
+        None => panic!(),
+    };
+    let wrong_key = match sig::generate_tls_leaf_from(log, draw(e)) {
+        Some(x) => x,
+        None => panic!(),
+    };
+    let b = match bootstrap_prepare(&mut issuers, &RUN, T0, &root.public_key().to_bytes(), &inter.public_key().to_bytes(),
+                                    &boot_key.public_key().to_bytes()) {
+        Ok(b) => b,
+        Err(_) => panic!(),
+    };
+    let (p_root, p_int, p_boot, rinfo, iinfo, counter) = b.into_parts();
+    let mut counter = counter;
+    let rid = rinfo.id();
+    let iid = iinfo.id();
+    if p_root.issuer() != rid || p_int.issuer() != rid || p_boot.issuer() != iid {
+        panic!();
+    }
+    let root_der = match pki_api::issue_by_root(log, &root, p_root, rid, draw(e)) {
+        Ok(c) => bytes(c.der()),
+        Err(_) => panic!(),
+    };
+    let int_der = match pki_api::issue_by_root(log, &root, p_int, rid, draw(e)) {
+        Ok(c) => bytes(c.der()),
+        Err(_) => panic!(),
+    };
+    let boot_der = match pki_api::issue_by_intermediate(log, &inter, p_boot, iid, draw(e)) {
+        Ok(c) => bytes(c.der()),
+        Err(_) => panic!(),
+    };
+    let other_boot = leaf(log, e, &inter, &iinfo, &mut counter, &other_key, b"cat.test");
+    let leaf_k = leaf(log, e, &inter, &iinfo, &mut counter, k, b"example.test");
+    let leaf_wrong = leaf(log, e, &inter, &iinfo, &mut counter, &wrong_key, b"example.test");
+    Pki { root: root_der, int: int_der, boot: boot_der, other_boot, leaf_k, leaf_wrong }
+}
+
+/// The validated peer of a CA connection that presented `leaf`.
+fn peer(log: &mut CryptoLog, p: &Pki, leaf: &[u8]) -> ValidatedPeer {
+    let anchor = match anchor_from_root(&p.root) {
+        Some(a) => a,
+        None => panic!(),
+    };
+    let mut chain: Vec<Vec<u8>> = Vec::new();
+    chain.push(bytes(leaf));
+    chain.push(bytes(&p.int));
+    match validate_server(log, &anchor, &chain, b"cat.test", T0) {
+        Ok(v) => v,
+        Err(_) => panic!(),
+    }
+}
+
+fn client(log: &mut CryptoLog, e: &mut FixtureEntropy, p: &Pki, k: TlsLeafKey) -> Client {
+    let account: AccountKey = match sig::generate_account_from(log, draw(e)) {
+        Some(a) => a,
+        None => panic!(),
+    };
+    let dir = Directory {
+        new_nonce: bytes(b"https://cat.test:14000/acme/new-nonce"),
+        new_account: bytes(b"https://cat.test:14000/acme/new-account"),
+        new_order: bytes(b"https://cat.test:14000/acme/new-order"),
+    };
+    match Client::new(dir, &p.root, &p.boot, account, k, log, draw(e)) {
+        Ok(c) => c,
+        Err(_) => panic!(),
+    }
+}
+
+fn reply(status: u16, problem: Problem, location: Option<Vec<u8>>, object: Object) -> Reply {
+    Reply { status, problem, nonce: Some(bytes(b"AAAAAAAAAAAAAAAAAAAAAA")), location, object }
+}
+
+/// The kind of the request `next` sends now (panics on anything else).
+fn sends(c: &mut Client) -> Kind {
+    match c.next() {
+        Action::Send(r) => r.kind,
+        _ => panic!(),
+    }
+}
+
+/// From a fresh client to `Finalizing` with the finalize in flight.
+fn to_finalize(c: &mut Client, log: &mut CryptoLog, pin: &ValidatedPeer) {
+    let pem = TwoCerts { _private: () };
+    match sends(c) { Kind::NewNonce => {} _ => panic!() }
+    if !c.on_reply(pin, reply(200, Problem::NoProblem, None, Object::Nothing), &pem, log, T0) { panic!(); }
+    match sends(c) { Kind::NewAccount => {} _ => panic!() }
+    if !c.on_reply(pin, reply(201, Problem::NoProblem, Some(bytes(b"https://cat.test:14000/acme/acct/0")), Object::Nothing), &pem, log, T0) { panic!(); }
+    match sends(c) { Kind::NewOrder => {} _ => panic!() }
+    let order = Object::OrderObject(Status::Pending, bytes(b"https://cat.test:14000/acme/authz/0"),
+                                    bytes(b"https://cat.test:14000/acme/order/0/finalize"), None);
+    if !c.on_reply(pin, reply(201, Problem::NoProblem, Some(bytes(b"https://cat.test:14000/acme/order/0")), order), &pem, log, T0) { panic!(); }
+    match sends(c) { Kind::GetAuthz => {} _ => panic!() }
+    let authz = Object::AuthzObject(Status::Pending, Some(bytes(b"https://cat.test:14000/acme/chall/0")));
+    if !c.on_reply(pin, reply(200, Problem::NoProblem, None, authz), &pem, log, T0) { panic!(); }
+    match sends(c) { Kind::Respond => {} _ => panic!() }
+    if !c.on_reply(pin, reply(200, Problem::NoProblem, None, Object::ChallengeObject(Status::Processing)), &pem, log, T0) { panic!(); }
+    match sends(c) { Kind::GetAuthz => {} _ => panic!() }
+    if !c.on_reply(pin, reply(200, Problem::NoProblem, None, Object::AuthzObject(Status::Valid, None)), &pem, log, T0) { panic!(); }
+    match sends(c) { Kind::Finalize => {} _ => panic!() }
+}
+
+fn valid_order() -> Object {
+    Object::OrderObject(Status::Valid, bytes(b"https://cat.test:14000/acme/authz/0"),
+                        bytes(b"https://cat.test:14000/acme/order/0/finalize"), Some(bytes(b"https://cat.test:14000/acme/cert/0")))
+}
+
+#[test]
+fn enrollment_recovery_denial_and_negatives()
+    panics_only_if { ⊤ }
+{
+    let mut ids = match LogIds::take() { Some(i) => i, None => panic!() };
+    let mut log = sig::new_log(&mut ids);
+    let mut e = FixtureEntropy::new(b"cat_client test");
+    let pem = TwoCerts { _private: () };
+
+    // One PKI for five clients; its example.test leaves are for k1 and for a key no client holds.
+    let k1 = match sig::generate_tls_leaf_from(&mut log, draw(&mut e)) { Some(k) => k, None => panic!() };
+    let p = pki(&mut log, &mut e, &k1);
+    let pin = peer(&mut log, &p, &p.boot);
+    let other = peer(&mut log, &p, &p.other_boot);
+
+    // Success: the flow, then `Downloaded` from the K chain, then `Install` with exactly that DER.
+    let mut c = client(&mut log, &mut e, &p, k1);
+    if !c.pinned(&pin) { panic!(); }
+    // Negative (B2): another bootstrap leaf under the same root is valid for cat.test but not pinned.
+    if c.pinned(&other) { panic!(); }
+    to_finalize(&mut c, &mut log, &pin);
+    if !c.on_reply(&pin, reply(200, Problem::NoProblem, None, valid_order()), &pem, &mut log, T0) { panic!(); }
+    match sends(&mut c) { Kind::GetCert => {} _ => panic!() }
+    if !c.on_reply(&pin, reply(200, Problem::NoProblem, None, Object::ChainBody(body(&p.leaf_k, &p.int))), &pem, &mut log, T0) { panic!(); }
+    match c.next() {
+        Action::Install(i) => {
+            let (leaf, int, _key) = i.into_parts();
+            if leaf.as_slice() != p.leaf_k.as_slice() || int.as_slice() != p.int.as_slice() { panic!(); }
+        }
+        _ => panic!(),
+    }
+    match c.next() { Action::Stop(Halt::Done) => {} _ => panic!() }
+
+    // T5-lost: the finalize reply is lost; then HEAD newNonce, POST-as-GET of the order while
+    // processing, then of the certificate. The K chain is for k1, so this client (k2) refuses it:
+    // the valid chain with the wrong key (B2) is never `Downloaded`.
+    let k2 = match sig::generate_tls_leaf_from(&mut log, draw(&mut e)) { Some(k) => k, None => panic!() };
+    let mut c = client(&mut log, &mut e, &p, k2);
+    to_finalize(&mut c, &mut log, &pin);
+    c.on_lost();
+    match sends(&mut c) { Kind::NewNonce => {} _ => panic!() }
+    if !c.on_reply(&pin, reply(200, Problem::NoProblem, None, Object::Nothing), &pem, &mut log, T0) { panic!(); }
+    match sends(&mut c) { Kind::GetOrder => {} _ => panic!() }
+    let processing = Object::OrderObject(Status::Processing, bytes(b"https://cat.test:14000/acme/authz/0"),
+                                         bytes(b"https://cat.test:14000/acme/order/0/finalize"), None);
+    if !c.on_reply(&pin, reply(200, Problem::NoProblem, None, processing), &pem, &mut log, T0) { panic!(); }
+    match sends(&mut c) { Kind::GetOrder => {} _ => panic!() }
+    if !c.on_reply(&pin, reply(200, Problem::NoProblem, None, valid_order()), &pem, &mut log, T0) { panic!(); }
+    match sends(&mut c) { Kind::GetCert => {} _ => panic!() }
+    if !c.on_reply(&pin, reply(200, Problem::NoProblem, None, Object::ChainBody(body(&p.leaf_k, &p.int))), &pem, &mut log, T0) { panic!(); }
+    match c.next() { Action::Stop(Halt::Failed) => {} _ => panic!() }
+
+    // Negative (B2), again: a valid example.test chain for a key that no client holds.
+    let k3 = match sig::generate_tls_leaf_from(&mut log, draw(&mut e)) { Some(k) => k, None => panic!() };
+    let mut c = client(&mut log, &mut e, &p, k3);
+    to_finalize(&mut c, &mut log, &pin);
+    if !c.on_reply(&pin, reply(200, Problem::NoProblem, None, valid_order()), &pem, &mut log, T0) { panic!(); }
+    match sends(&mut c) { Kind::GetCert => {} _ => panic!() }
+    if !c.on_reply(&pin, reply(200, Problem::NoProblem, None, Object::ChainBody(body(&p.leaf_wrong, &p.int))), &pem, &mut log, T0) { panic!(); }
+    match c.next() { Action::Stop(Halt::Failed) => {} _ => panic!() }
+
+    // T5-deny: 403 unauthorized on finalize stops the client; it never installs.
+    let k4 = match sig::generate_tls_leaf_from(&mut log, draw(&mut e)) { Some(k) => k, None => panic!() };
+    let mut c = client(&mut log, &mut e, &p, k4);
+    to_finalize(&mut c, &mut log, &pin);
+    if !c.on_reply(&pin, reply(403, Problem::Unauthorized, None, Object::Nothing), &pem, &mut log, T0) { panic!(); }
+    match c.next() { Action::Stop(Halt::Denied) => {} _ => panic!() }
+    match c.next() { Action::Stop(Halt::Denied) => {} _ => panic!() }
+
+    // The pin on a reply: the finalize reply on a connection to the other cat.test leaf is not
+    // acted on; it is a lost reply, so the recovery sequence starts.
+    let k5 = match sig::generate_tls_leaf_from(&mut log, draw(&mut e)) { Some(k) => k, None => panic!() };
+    let mut c = client(&mut log, &mut e, &p, k5);
+    to_finalize(&mut c, &mut log, &pin);
+    if c.on_reply(&other, reply(200, Problem::NoProblem, None, valid_order()), &pem, &mut log, T0) { panic!(); }
+    match sends(&mut c) { Kind::NewNonce => {} _ => panic!() }
+}

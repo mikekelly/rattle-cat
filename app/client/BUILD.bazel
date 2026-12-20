@@ -1,4 +1,4 @@
-load("@rattle//bazel:rules.bzl", "rattle_library")
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
 # F's ACME client of `enroll` (rattle-cat docs/PLAN-F.md §2.6 and revision 2, rows B2 and S5):
 # a transport-independent (sans-IO) state machine, proved for request sequencing, the single
@@ -19,4 +19,13 @@ rattle_library(
         "@rattle_sha2//sha2",
     ],
     visibility = ["//visibility:public"],
+    test_deps = [
+        "@rattle_pki//x509:pki_x509",
+    ],
+)
+
+rattle_test(
+    name = "cat_client_test",
+    size = "medium",
+    crate = ":cat_client",
 )

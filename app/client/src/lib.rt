@@ -1102,3 +1102,6 @@ pub enum SignError {
     /// C's `sign_jws` refused.
     Jws(SignJwsError),
 }
+
+#[cfg(test)]
+mod tests;
