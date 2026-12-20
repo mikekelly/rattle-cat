@@ -9,6 +9,7 @@
 pub mod route;
 pub mod text;
 pub mod render;
+pub mod payloads;
 
 /// The representation's media type (`Empty`: no content and no `Content-Type`).
 #[derive(Drop, Clone, Copy)]

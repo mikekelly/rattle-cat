@@ -7,6 +7,7 @@ rattle_library(
     name = "cat_wire",
     deps = [
         "//acme/model:cat_acme",
+        "//acme/twin:cat_acme_twin",
         "//app/auth:cat_auth",
         "@rattle//library/std",
     ],

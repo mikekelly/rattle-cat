@@ -1,0 +1,229 @@
+//! The F-local JSON reader of the exact payload shapes (rattle-cat docs/PLAN.md §R "Payloads";
+//! ACME.md row 12; docs/WIRE.md "Requests"): `JsonPayloads`, an instance of
+//! `cat_auth::Payloads` whose decoders are proved equal to specs/Payloads.antt. It reads exactly
+//! the canonical shapes that F's client sends, and nothing that the shapes do not name. To be
+//! replaced by C's bounded JSON at F-M5.
+
+use cat_acme::op::{bytes_eq, copy};
+use cat_auth::Payloads;
+
+ghost { from native.List use get_or };
+
+const EMPTY_OBJECT: [u8; 2] = [123, 125];
+const TOS_TRUE: [u8; 29] = [123, 34, 116, 101, 114, 109, 115, 79, 102, 83, 101, 114, 118, 105, 99, 101, 65, 103, 114, 101, 101, 100, 34, 58, 116, 114, 117, 101, 125];
+const TOS_FALSE: [u8; 30] = [123, 34, 116, 101, 114, 109, 115, 79, 102, 83, 101, 114, 118, 105, 99, 101, 65, 103, 114, 101, 101, 100, 34, 58, 102, 97, 108, 115, 101, 125];
+const ORDER_PRE: [u8; 39] = [123, 34, 105, 100, 101, 110, 116, 105, 102, 105, 101, 114, 115, 34, 58, 91, 123, 34, 116, 121, 112, 101, 34, 58, 34, 100, 110, 115, 34, 44, 34, 118, 97, 108, 117, 101, 34, 58, 34];
+const ORDER_SUF: [u8; 4] = [34, 125, 93, 125];
+const CSR_PRE: [u8; 8] = [123, 34, 99, 115, 114, 34, 58, 34];
+const CSR_SUF: [u8; 2] = [34, 125];
+
+/// The byte at `i`, or 0.
+#[total]
+fn byte_at(l: &[u8], i: usize) -> u8
+    ensures { result ≡ get_or l.now i 0 }
+{
+    if i < l.len() { l[i] } else { 0 }
+}
+
+/// The bytes before the first `"`.
+#[total]
+fn quote_len(r: &[u8]) -> usize
+    ensures { result ≡ specs.quote_len r.now }
+    ensures within { result ≤ length r.now }
+{
+    let mut i: usize = 0;
+    while i < r.len() {
+        if r[i] == 34 {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Printable ASCII but `"` and `\`.
+#[total]
+fn clean(t: &[u8]) -> bool
+    ensures { result ≡ specs.clean t.now }
+{
+    let mut i: usize = 0;
+    while i < t.len() {
+        if !plain(t[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Printable ASCII but `"` and `\`.
+#[total]
+fn plain(c: u8) -> bool
+    ensures { result ≡ specs.plain c }
+{
+    c >= 32 && c <= 126 && c != 34 && c != 92
+}
+
+/// A non-empty clean string, then exactly `suf`.
+#[total]
+fn string_then(suf: &[u8], r: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.string_then suf.now r.now }
+{
+    let k = quote_len(r);
+    let (s, tail) = r.split_at(k);
+    if k > 0 && clean(s) && bytes_eq(tail, suf) { Some(copy(s)) } else { None }
+}
+
+/// `pre`, a string, `suf`, and nothing else.
+#[total]
+fn framed(pre: &[u8], suf: &[u8], p: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.framed pre.now suf.now p.now }
+{
+    if p.len() < pre.len() {
+        return None;
+    }
+    let (head, rest) = p.split_at(pre.len());
+    if !bytes_eq(head, pre) {
+        return None;
+    }
+    string_then(suf, rest)
+}
+
+/// One base64url character's value.
+#[total]
+fn b64v(c: u8) -> Option<u32>
+    ensures { result ≡ specs.b64v c }
+    ensures small { (v : ℕ) → result ≡ Some v → v < 64 }
+{
+    if c >= 65 && c <= 90 {
+        Some((c - 65) as u32)
+    } else if c >= 97 && c <= 122 {
+        Some((c - 71) as u32)
+    } else if c >= 48 && c <= 57 {
+        Some((c + 4) as u32)
+    } else if c == 45 {
+        Some(62)
+    } else if c == 95 {
+        Some(63)
+    } else {
+        None
+    }
+}
+
+/// Four characters: three bytes.
+#[total]
+fn quad(g: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.quad g.now }
+{
+    let a = match b64v(byte_at(g, 0)) { None => return None, Some(v) => v };
+    let b = match b64v(byte_at(g, 1)) { None => return None, Some(v) => v };
+    let c = match b64v(byte_at(g, 2)) { None => return None, Some(v) => v };
+    let d = match b64v(byte_at(g, 3)) { None => return None, Some(v) => v };
+    let n: u32 = a * 262144 + b * 4096 + c * 64 + d;
+    let mut out = Vec::new();
+    out.push((n / 65536) as u8);
+    out.push((n / 256 % 256) as u8);
+    out.push((n % 256) as u8);
+    Some(out)
+}
+
+/// The last group: none, two characters or three.
+#[total]
+fn last_group(g: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.last_group g.now }
+{
+    if g.len() == 0 {
+        return Some(Vec::new());
+    }
+    if g.len() == 2 {
+        let a = match b64v(byte_at(g, 0)) { None => return None, Some(v) => v };
+        let b = match b64v(byte_at(g, 1)) { None => return None, Some(v) => v };
+        let n: u32 = a * 64 + b;
+        if n % 16 != 0 {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.push((n / 16) as u8);
+        return Some(out);
+    }
+    if g.len() == 3 {
+        let a = match b64v(byte_at(g, 0)) { None => return None, Some(v) => v };
+        let b = match b64v(byte_at(g, 1)) { None => return None, Some(v) => v };
+        let c = match b64v(byte_at(g, 2)) { None => return None, Some(v) => v };
+        let n: u32 = a * 4096 + b * 64 + c;
+        if n % 4 != 0 {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.push((n / 4 / 256) as u8);
+        out.push((n / 4 % 256) as u8);
+        return Some(out);
+    }
+    None
+}
+
+/// `q` followed by `r`.
+#[total]
+fn concat(q: Vec<u8>, r: &[u8]) -> Vec<u8>
+    ensures { result ≡ q ++ r.now }
+{
+    let mut out = q;
+    for &x in r {
+        out.push(x);
+    }
+    out
+}
+
+/// base64url, group by group, with fuel `n`.
+fn b64_go(n: usize, t: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.b64_go n t.now }
+{
+    if n == 0 || t.len() < 4 {
+        return last_group(t);
+    }
+    let (g, rest) = t.split_at(4);
+    let q = match quad(g) { None => return None, Some(q) => q };
+    match b64_go(n - 1, rest) {
+        None => None,
+        Some(r) => Some(concat(q, r.as_slice())),
+    }
+}
+
+/// The JSON reader's payload decoders.
+#[derive(Drop, Clone, Copy)]
+pub struct JsonPayloads {
+    _private: (),
+}
+
+impl JsonPayloads {
+    #[total]
+    pub fn new() -> JsonPayloads {
+        JsonPayloads { _private: () }
+    }
+}
+
+impl Payloads for JsonPayloads {
+    ghost account_ok = { specs.account_ok };
+    ghost order_name = { specs.order_name };
+    ghost is_object = { specs.is_object };
+    ghost csr_of = { specs.csr_of };
+
+    fn new_account(&self, p: &[u8]) -> bool {
+        bytes_eq(p, &EMPTY_OBJECT) || bytes_eq(p, &TOS_TRUE) || bytes_eq(p, &TOS_FALSE)
+    }
+
+    fn new_order(&self, p: &[u8]) -> Option<Vec<u8>> {
+        framed(&ORDER_PRE, &ORDER_SUF, p)
+    }
+
+    fn object(&self, p: &[u8]) -> bool {
+        p.len() >= 2 && byte_at(p, 0) == 123 && byte_at(p, p.len() - 1) == 125
+    }
+
+    fn finalize(&self, p: &[u8]) -> Option<Vec<u8>> {
+        match framed(&CSR_PRE, &CSR_SUF, p) {
+            None => None,
+            Some(t) => b64_go(t.len(), t.as_slice()),
+        }
+    }
+}

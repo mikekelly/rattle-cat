@@ -2,7 +2,8 @@
 //! process, exchanging bytes through E's HTTP/1.1 `Client` and `Server` engines, one connection
 //! per request. The CA is `cat_dispatch::Ca` over F's bootstrap (fixture entropy, run-id
 //! `0123456789abcdef`); JWS are made and checked by the test-only `cat_jose_fixture` (until C
-//! lands, F-M5), payloads by the fixture's decoders. Tested by tests/memrun.py.
+//! lands, F-M5); payloads are JSON, decoded by `cat_wire`'s proved JSON reader (`JsonPayloads`).
+//! Tested by tests/memrun.py.
 //!
 //! The first line is `config POLICY VALIDATION INJECT T0`: POLICY `approve` or `deny`,
 //! VALIDATION `valid` or `invalid`, INJECT `none` or an ACME.md point (`before_authenticate`,
@@ -18,6 +19,7 @@
 //!   `STATUS [PROBLEM] SUMMARY` for a delivered response (`nonce=yes|no` among the summary), or
 //!   `faulted` (dropped by the injected fault), `lost` (the response was produced and not
 //!   delivered), `dropped` (no response nonce).
+//! - `post PATH TEXT`: a POST with that exact payload (`_` for the empty one).
 //! - `counters O`: `counters O E/A/S/G/C/K` (emitted/actions/successes/signatures/commits/acks of
 //!   operation O, the twin's `counters`), the number of `transition` calls, A's next
 //!   intermediate serial and the number of issued serials.
@@ -29,7 +31,8 @@
 
 use cat_dispatch::{Ca, Clock, Dispatched, Inject, Validation};
 use cat_jose_api::{Jose, SignKey};
-use cat_jose_fixture::{FixtureJose, FixturePayloads};
+use cat_jose_fixture::FixtureJose;
+use cat_wire::payloads::JsonPayloads;
 use cat_nonce::FixtureNonces;
 use http1_engine::{Action, Client, Server};
 use http1_types::{Field, Method, Request, Response};
@@ -62,7 +65,7 @@ struct World {
     ca: Ca,
     ids: LogIds,
     jose: FixtureJose,
-    dec: FixturePayloads,
+    dec: JsonPayloads,
     nonces: FixtureNonces,
     entropy: FixtureEntropy,
     clock: Tick,
@@ -555,9 +558,16 @@ impl World {
             (copy(b"/acme/new-account"), copy(b"{}"))
         } else if cmd == b"new-order" {
             let name = match arg(1) { Some(n) => n, None => return false };
-            let mut p = copy(b"o");
+            let mut p = copy(b"{\"identifiers\":[{\"type\":\"dns\",\"value\":\"");
             p.extend_from_slice(name);
+            p.extend_from_slice(b"\"}]}");
             (copy(b"/acme/new-order"), p)
+        } else if cmd == b"post" {
+            // A raw payload on a path, for the payload refusals: `post PATH TEXT` (TEXT verbatim,
+            // `_` for the empty payload).
+            let path = match arg(1) { Some(p) => p, None => return false };
+            let text = match arg(2) { Some(t) => t, None => return false };
+            (copy(path), if text == b"_" { Vec::new() } else { copy(text) })
         } else if cmd == b"finalize" || cmd == b"finalize-der" {
             let o = match arg(1).and_then(decimal) { Some(n) => n, None => return false };
             let der = if cmd == b"finalize" {
@@ -571,8 +581,9 @@ impl World {
             } else {
                 match arg(2).and_then(unhex) { Some(d) => d, None => return false }
             };
-            let mut p = copy(b"f");
-            p.extend_from_slice(der.as_slice());
+            let mut p = copy(b"{\"csr\":\"");
+            p.extend_from_slice(cat_wire::text::b64url(der.as_slice()).as_slice());
+            p.extend_from_slice(b"\"}");
             let mut path = copy(b"/acme/order/");
             cat_wire::text::push_decimal(&mut path, o);
             path.extend_from_slice(b"/finalize");
@@ -727,7 +738,7 @@ fn start(words: &[&[u8]], out: &mut Vec<u8>) -> Option<World> {
         ca,
         ids,
         jose: FixtureJose::new(),
-        dec: FixturePayloads::new(),
+        dec: JsonPayloads::new(),
         nonces: FixtureNonces::new(b"memrun nonces"),
         entropy: e,
         clock: Tick { t: t0 + 10 },

@@ -1,7 +1,7 @@
 """Stage 3 in memory (docs/PLAN-F.md F-M3): F's dispatcher and a scripted ACME client through E's
 HTTP/1.1 engines, with F's bootstrap and signer, A's transition and B's CSR, preparation and
 validation, all in one process (app/memrun). JWS through the test-only `cat_jose_fixture` until
-C lands (F-M5).
+C lands (F-M5); JSON payloads through `cat_wire`'s proved reader.
 
     python3 -I tests/memrun.py [bazel-bin/app/memrun/memrun]
 
@@ -137,6 +137,22 @@ SCENARIOS = {
         ("orders 0 0", "400 malformed nonce=yes detail=malformed request"),
         ("orders 0 1", "400 malformed nonce=yes detail=malformed request"),
         ("orders 0", "200 nonce=yes count=0 next=no"),
+        # ACME.md row 12 with the JSON reader: unknown members, notBefore, a second identifier,
+        # a padded or non-canonical CSR, and a POST-as-GET with `{}` are malformed.
+        ("post /acme/new-order {\"identifiers\":[{\"type\":\"dns\",\"value\":\"example.test\"}],\"notBefore\":\"x\"}", "400 malformed nonce=yes detail=malformed request"),
+        ("post /acme/new-order {\"identifiers\":[{\"type\":\"dns\",\"value\":\"a\"},{\"type\":\"dns\",\"value\":\"b\"}]}", "400 malformed nonce=yes detail=malformed request"),
+        ("post /acme/new-order {\"identifiers\":[{\"type\":\"dns\",\"value\":\"example.test\"}]}", "201 nonce=yes status=pending"),
+        ("post /acme/order/0/finalize {\"csr\":\"AAA=\"}", "400 malformed nonce=yes detail=malformed request"),
+        ("post /acme/order/0/finalize {\"csr\":\"AB\"}", "400 malformed nonce=yes detail=malformed request"),
+        ("post /acme/order/0/finalize {\"csr\":\"AAAA\"}", "403 orderNotReady nonce=yes detail=the order is not ready"),
+        ("post /acme/order/0 {}", "400 malformed nonce=yes detail=malformed request"),
+        ("post /acme/order/0 _", "200 nonce=yes status=pending"),
+        ("post /acme/chall/0 {\"anything\":1}", "200 nonce=yes status=valid"),
+        ("post /acme/new-account {\"contact\":[]}", "200 nonce=yes status=valid"),  # a known key ignores every member
+        ("as 1", "as 1"),
+        ("post /acme/new-account {\"contact\":[]}", "400 malformed nonce=yes detail=malformed request"),
+        ("post /acme/new-account {\"onlyReturnExisting\":true}", "400 malformed nonce=yes detail=malformed request"),
+        ("post /acme/new-account {\"termsOfServiceAgreed\":true}", "201 nonce=yes status=valid"),
     ]),
 }
 

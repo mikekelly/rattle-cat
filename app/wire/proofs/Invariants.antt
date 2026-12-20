@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cat_wire.crate.given use payloads-quote_len-given, payloads-clean-given, payloads-concat-given
+from Rattle.cat_wire.specs.Payloads use quote_len, clean
+from RattleGenerated.Prelude use drop, length, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌
+
+-- What is left decides: the bytes before i are no `"`.
+abbrev pub payloads-quote_len {𝓁} : payloads-quote_len-given {𝓁, _}
+payloads-quote_len = record {
+  loop-i = λ now. (now.i ≤ length now.r.now) × (quote_len now.r.now ≡ now.i + quote_len (drop now.i now.r.now));
+  loop-i-measure = λ now. length now.r - now.i;
+}
+
+-- What is left decides: the bytes before i are clean.
+abbrev pub payloads-clean {𝓁} : payloads-clean-given {𝓁, _}
+payloads-clean = record {
+  loop-i = λ now. (now.i ≤ length now.t.now) × (clean now.t.now ≡ clean (drop now.i now.t.now));
+  loop-i-measure = λ now. length now.t - now.i;
+}
+
+-- What is copied so far, then what is left, is the whole.
+abbrev pub payloads-concat {𝓁} : payloads-concat-given {𝓁, _}
+payloads-concat = record {
+  loop-x = λ now. now.out ++ now.x-iterator ≡ now.args.q ++ now.r.now;
+}

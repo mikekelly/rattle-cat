@@ -1,0 +1,38 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
+from std.List use append-nil, append_assoc
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.cat_wire.crate.needs use
+    payloads-quote_len-returns-then-r-eq34-goal, payloads-quote_len-loop-i-preserved-goal,
+    payloads-clean-returns-then-not-plain-goal, payloads-clean-loop-i-preserved-goal
+
+pub ruleset default_tactic = (auto, with_lists, with_elements, append-nil, append_assoc)
+
+
+pub payloads-quote_len-returns-then-r-eq34 {𝓁} : payloads-quote_len-returns-then-r-eq34-goal {𝓁}
+payloads-quote_len-returns-then-r-eq34 known =
+  let inv = known.loop-i.invariant in
+  let d = drop_next known.args.r.now known.loop-i.i known.element-r.is in
+  grind (inv.1, d, known.if-r-eq34.is)
+
+pub payloads-quote_len-loop-i-preserved {𝓁} : payloads-quote_len-loop-i-preserved-goal {𝓁}
+payloads-quote_len-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let d = drop_next known.args.r.now known.loop-i.i known.element-r.is in
+  (omega (known.i.is, known.loop-i-test.is, known.len.ensures.value),
+   grind (inv.1, d, known.if-r-eq34.is, known.i.is))
+
+pub payloads-clean-returns-then-not-plain {𝓁} : payloads-clean-returns-then-not-plain-goal {𝓁}
+payloads-clean-returns-then-not-plain known =
+  let inv = known.loop-i.invariant in
+  let d = drop_next known.args.t.now known.loop-i.i known.element-t.is in
+  grind (inv.1, d, known.if-not-plain.is, known.plain.ensures.value)
+
+pub payloads-clean-loop-i-preserved {𝓁} : payloads-clean-loop-i-preserved-goal {𝓁}
+payloads-clean-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let d = drop_next known.args.t.now known.loop-i.i known.element-t.is in
+  (omega (known.i.is, known.loop-i-test.is, known.len.ensures.value),
+   grind (inv.1, d, known.if-not-plain.is, known.plain.ensures.value, known.i.is))
