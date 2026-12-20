@@ -220,3 +220,13 @@ invariant pins the policy for the run). Re-run in the disposable worktree
 
 Everything else is refused at the function that contains it: by proof for f10, f11, f13, f14b, f15
 and f16, and by the compiler for f12 and f12b.
+
+#### F.1, third round: the evidence record of A's transitions (f17)
+
+The record is `cat_dispatch` `step`'s clause `trail` (specs/Trail.antt `transitions_of`); `Ca::acme_transitions`, `acme_orders` and `acme_issuers` are proved equal to `specs.transitions_of`-built records, `specs.orders_obs` and `specs.issuers_obs` of A's state. Run 22:01–22:03 UTC at `9f7f310` in the disposable worktree `/home/ubuntu/code/rattle-cat-trailcheck`, since expunged and removed.
+
+| Id | Bug | Where | First refused goal | Intended property |
+|---|---|---|---|---|
+| f17 | A transition omitted from the record: `step` appends a call's entries only when its input decides no cause, so a denial, a challenge failure or a reconcile leaves no entry | `step` | `returns-clause-trail` | Each `transition` call appends exactly `transitions_of` its own state before, input and state after (I5's emitter contract) |
+
+Runtime check in the same worktree (`memrun` with a temporary `trail` command, C's JOSE): `success` gives exactly `TRANSITION_SEQUENCES["success"]` plus the three setup steps (account `none→valid`, authz and challenge `none→pending` `new_order`); `deny` ends `order processing→invalid policy_deny` with no reservation; `after_signing` ends `reservation signing→uncertain sign_uncertain`; `after_reservation` gives `reservation signing→failed sign_failed`, `order processing→invalid sign_failed`; `AlwaysInvalid` gives challenge `processing→invalid challenge_invalid`, authz and order `pending→invalid authz_invalid`.

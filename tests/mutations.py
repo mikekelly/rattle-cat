@@ -284,6 +284,17 @@ F_BUGS_DISPATCH = {
 
 BUGS.update(F_BUGS_DISPATCH)
 
+# The evidence record of A's transitions (cat_dispatch `step`, clause `trail`; I5), at 9f7f310.
+F_BUGS_TRAIL = {
+    "f17": ("A transition omitted from the evidence record: `step` appends a call's entries only "
+            "when its input decides no cause (kind 0), so a denial, a challenge failure or a "
+            "reconcile leaves no entry",
+            [(F_DISP, "    append_bounded(&mut trail, trail_of(kind, &ph_before, &ph_after));\n",
+                      "    if kind == 0 {\n        append_bounded(&mut trail, trail_of(kind, &ph_before, &ph_after));\n    }\n")]),
+}
+
+BUGS.update(F_BUGS_TRAIL)
+
 
 def patched(n):
     _, patches = BUGS[n]
