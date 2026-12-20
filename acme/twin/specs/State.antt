@@ -72,6 +72,8 @@ pub data CsrError : Type 0 where
   CsrNameMismatch : CsrError
   CsrKeyProhibited : CsrError
   CsrBadSignature : CsrError
+  -- B-CR4: the CSR verification's log is full; not a bad CSR (500, the order stays ready)
+  CsrLogFull : CsrError
 
 -- `prepare_leaf(csr, issuer, serial, now, profile).tbs`.
 pub record Tbs : Type 0 where

@@ -9,7 +9,7 @@ from Rattle.cat_acme_twin.specs.State use
     ApproveAll, Approve, ApprovedLeafProfile, Applied, Committed, Config, Deny, Executed, Fail,
     Mismatch, NoReply, NoSuchId, NoToken, Ok200, Op, OpId, Order, OrderProcessing, OrderR,
     OrderValid, OrderInvalid, Outcome, PolicyPending, Reply, Signing, Stage, Stale, State, WrongStage,
-    phase1, Uncertain, Intermediate
+    phase1, Uncertain, Intermediate, Token
 from Rattle.cat_acme_twin.specs.Op use
     Effect, OpInput, PolicyResult, Produced, SignCompleted, SignExecuted, SignerRun, Signed,
     SignUncertain, Reconcile, FoundSignature, NotSigned, actions, successes, op_step, signer_step,
@@ -46,11 +46,15 @@ s0 = record {
   issuer_keys = record { root = [ 1 ]; intermediate = [ 2 ] }; leaf_keys = [ [ 3 ] ];
   csr_keys = [ [ 9 ] ]; tokens = []; history = []; records = []; intermediate_der = [ 4 ] }
 
+abbrev tk0 : Token
+tk0 = record { op = o0; tbs = record { issuer = Intermediate; serial = record { value = 2 }; public = [ 9 ];
+                                       names = [ [ 101 ] ]; not_before = 940; not_after = 87400 } }
+
 abbrev s1 : State
 s1 = (op_step cfg s0 (PolicyResult o0 (Approve ApprovedLeafProfile)) 1000).0
 
 abbrev s2 : State
-s2 = (signer_step s1 (SignerRun o0 (Produced [ 42 ]))).0
+s2 = (signer_step s1 (SignerRun tk0 (Produced [ 42 ]))).0
 
 abbrev s3 : State
 s3 = (op_step cfg s2 (SignExecuted o0) 1000).0
@@ -67,7 +71,7 @@ p2_stale_under_approve = refl
 pub p4_before_run_stale : (op_step cfg s1 (SignExecuted o0) 1000).2 ≡ Stale Mismatch
 p4_before_run_stale = refl
 
-pub signer_twice_stale : (signer_step s2 (SignerRun o0 (Produced [ 42 ]))).2 ≡ Stale NoToken
+pub signer_twice_stale : (signer_step s2 (SignerRun tk0 (Produced [ 42 ]))).2 ≡ Stale NoToken
 signer_twice_stale = refl
 
 pub p6_reply : (op_step cfg s3 (SignCompleted o0 (Signed [ 42 ] (record { ix = 0 }))) 1000).2

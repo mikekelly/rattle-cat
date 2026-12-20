@@ -11,9 +11,9 @@ from RattleGenerated.Prelude use
 from std.Path use refl
 from native.List use get_elem?
 from Rattle.cat_acme_twin.specs.State use
-    AccountId, AccountR, ApproveAll, Approve, Intermediate, ApprovedLeafProfile, Applied, AuthzInvalid, AuthzR,
+    Token, AccountId, AccountR, ApproveAll, Approve, Intermediate, ApprovedLeafProfile, Applied, AuthzInvalid, AuthzR,
     AuthzStatus, CertId, CertR, ChallengeId, ChallengeR, Config, Created201, Csr, CsrBadSignature,
-    CsrKeyProhibited, CsrNameMismatch, DenyAll, Deny, DerMismatch, EntryId, Fail, Kind, Mismatch,
+    CsrKeyProhibited, CsrNameMismatch, CsrLogFull, DenyAll, Deny, DerMismatch, EntryId, Fail, Kind, Mismatch,
     NoReply, NoSuchId, NoToken, Ok200, OpId, OrderId, OrderInvalid, OrderPending, OrderProcessing, OrderR, OrderReady,
     OrderStatus, OrderValid, Outcome, Problem, Reply, Stage, PrepFailed, NoSerial, ChallengeStatus,
     ChallengeProcessing, ChallengeInvalid, Stale, State, WrongStage, accountDoesNotExist,
@@ -80,6 +80,11 @@ by a op = record { principal = ByAccount a; operation = op }
 abbrev tok : List ℕ
 tok = [ 77 ]
 
+-- the token P1 creates for op0 at 1003: serial 2, window (943, 87403)
+abbrev tok0 : Token
+tok0 = record { op = op0; tbs = record { issuer = Intermediate; serial = record { value = 2 }; public = [ 9 ];
+                                         names = [ example_test ]; not_before = 943; not_after = 87403 } }
+
 abbrev good_csr : Csr
 good_csr = record { der = [ 7 ]; public = [ 9 ]; names = [ example_test ] }
 
@@ -102,7 +107,7 @@ to_signing = to_policy ++ [ at (OpIn (PolicyResult op0 (Approve ApprovedLeafProf
 
 abbrev to_executed : List Event
 to_executed = to_signing ++ [
-  at (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003, at (OpIn (SignExecuted op0)) 1003 ]
+  at (SignerIn (SignerRun tok0 (Produced [ 42 ]))) 1003, at (OpIn (SignExecuted op0)) 1003 ]
 
 abbrev to_valid : List Event
 to_valid = to_executed ++ [ at (OpIn (SignCompleted op0 (Signed [ 42 ] e0))) 1003 ]
@@ -331,7 +336,7 @@ before_reservation_invalid = refl
 
 -- after_reservation: the token dropped, the serial burned
 abbrev dropped : List Event
-dropped = to_signing ++ [ at (SignerIn (SignerDrop op0)) 1003 ]
+dropped = to_signing ++ [ at (SignerIn (SignerDrop tok0)) 1003 ]
 
 pub after_reservation_reply : outcome approve_cfg dropped (OpIn (SignNotExecuted op0)) 1003 ≡ Reply (Fail 500 serverInternal)
 after_reservation_reply = refl
@@ -486,7 +491,7 @@ pub stale_other_entry : outcome approve_cfg to_executed (OpIn (SignCompleted op0
   ≡ Stale Mismatch
 stale_other_entry = refl
 
-pub stale_second_signer_run : outcome approve_cfg to_executed (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003
+pub stale_second_signer_run : outcome approve_cfg to_executed (SignerIn (SignerRun tok0 (Produced [ 42 ]))) 1003
   ≡ Stale NoToken
 stale_second_signer_run = refl
 
@@ -547,11 +552,11 @@ p1_sign = refl
 
 abbrev sign_failed : List Event
 sign_failed = to_signing ++ [
-  at (SignerIn (SignerRun op0 SignerError)) 1003, at (OpIn (SignExecuted op0)) 1003,
+  at (SignerIn (SignerRun tok0 SignerError)) 1003, at (OpIn (SignExecuted op0)) 1003,
   at (OpIn (SignCompleted op0 (SignFailed (record { code = 1 })))) 1003 ]
 
 pub sign_failed_reply :
-  outcome approve_cfg (to_signing ++ [ at (SignerIn (SignerRun op0 SignerError)) 1003, at (OpIn (SignExecuted op0)) 1003 ])
+  outcome approve_cfg (to_signing ++ [ at (SignerIn (SignerRun tok0 SignerError)) 1003, at (OpIn (SignExecuted op0)) 1003 ])
     (OpIn (SignCompleted op0 (SignFailed (record { code = 1 })))) 1003 ≡ Reply (Fail 500 serverInternal)
 sign_failed_reply = refl
 
@@ -563,7 +568,7 @@ sign_failed_invalid = refl
 
 -- a Signed completion naming the failed record is stale
 pub sign_failed_no_signed :
-  outcome approve_cfg (to_signing ++ [ at (SignerIn (SignerRun op0 SignerError)) 1003, at (OpIn (SignExecuted op0)) 1003 ])
+  outcome approve_cfg (to_signing ++ [ at (SignerIn (SignerRun tok0 SignerError)) 1003, at (OpIn (SignExecuted op0)) 1003 ])
     (OpIn (SignCompleted op0 (Signed [] e0))) 1003 ≡ Stale Mismatch
 sign_failed_no_signed = refl
 
@@ -583,7 +588,7 @@ finalize_pending_stays = refl
 -- ---- B1: no false uncertainty after a definite signing failure
 
 abbrev failed_executed : List Event
-failed_executed = to_signing ++ [ at (SignerIn (SignerRun op0 SignerError)) 1003, at (OpIn (SignExecuted op0)) 1003 ]
+failed_executed = to_signing ++ [ at (SignerIn (SignerRun tok0 SignerError)) 1003, at (OpIn (SignExecuted op0)) 1003 ]
 
 pub b1_uncertain_stale : outcome approve_cfg failed_executed (OpIn (SignCompleted op0 SignUncertain)) 1003 ≡ Stale Mismatch
 b1_uncertain_stale = refl
@@ -639,7 +644,7 @@ deadline_order_invalid = refl
 -- ---- Signer inputs are not timed: a disabled SignerDrop at a pending order's deadline changes
 -- nothing (no expiry)
 
-pub signer_untimed : status approve_cfg (ordered ++ [ at (SignerIn (SignerDrop op0)) 4600 ]) ≡ Some OrderPending
+pub signer_untimed : status approve_cfg (ordered ++ [ at (SignerIn (SignerDrop tok0)) 4600 ]) ≡ Some OrderPending
 signer_untimed = refl
 
 -- ---- The chain of a `Cert k` reply: the leaf, then the intermediate's DER
@@ -666,3 +671,65 @@ overflow_no_order = refl
 pub overflow_boundary : outcome approve_cfg [ at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000 ]
   (req (by a0 (NewOrder [ example_test ] tok))) 18446744073709548015 ≡ Reply (Created201 (OrderR o0))
 overflow_boundary = refl
+
+-- ---- Rev 3: a held authorization for another TBS is a no-op (S3)
+
+abbrev tok0_other : Token
+tok0_other = record tok0 { tbs = record tok0.tbs { serial = record { value = 3 } } }
+
+pub signer_other_tbs_stale : outcome approve_cfg to_signing (SignerIn (SignerRun tok0_other (Produced [ 42 ]))) 1003 ≡ Stale NoToken
+signer_other_tbs_stale = refl
+
+pub signer_other_tbs_drop_stale : outcome approve_cfg to_signing (SignerIn (SignerDrop tok0_other)) 1003 ≡ Stale NoToken
+signer_other_tbs_drop_stale = refl
+
+-- ---- Rev 3: the preparation domain (B-CR1): before 60 s and from 2050 on, P1b
+
+abbrev early : List Event
+early = [
+  at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 10,
+  at (req (by a0 (NewOrder [ example_test ] tok))) 10,
+  at (req (by a0 (RespondChallenge c0))) 11,
+  at (ChallengeResult c0 1 Valid) 12,
+  at (finalize_with good_csr) 30 ]
+
+pub prep_too_early : outcome approve_cfg early (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 30 ≡ Reply (Fail 500 serverInternal)
+prep_too_early = refl
+
+pub prep_too_early_stage : stage_after approve_cfg (early ++ [ at (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 30 ]) ≡ Some PrepFailed
+prep_too_early_stage = refl
+
+abbrev late : List Event
+late = [
+  at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 2524607000,
+  at (req (by a0 (NewOrder [ example_test ] tok))) 2524607000,
+  at (req (by a0 (RespondChallenge c0))) 2524607001,
+  at (ChallengeResult c0 1 Valid) 2524607002,
+  at (finalize_with good_csr) 2524608000 ]
+
+abbrev late_cfg : Config
+late_cfg = phase1 ApproveAll example_test cat_test 9000000000
+
+pub prep_too_late : outcome late_cfg late (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 2524608000 ≡ Reply (Fail 500 serverInternal)
+prep_too_late = refl
+
+pub prep_last_second : outcome late_cfg late (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 2524607999 ≡ NoReply
+prep_last_second = refl
+
+-- ---- Rev 3: a full CSR-verification log is not a bad CSR (B-CR4)
+
+pub log_full_500 : outcome approve_cfg to_ready (Request (by a0 (Finalize o0 [ 7 ])) (Some (Err CsrLogFull))) 1003
+  ≡ Reply (Fail 500 serverInternal)
+log_full_500 = refl
+
+pub log_full_stays_ready :
+  status approve_cfg (to_ready ++ [ at (Request (by a0 (Finalize o0 [ 7 ])) (Some (Err CsrLogFull))) 1003 ]) ≡ Some OrderReady
+log_full_stays_ready = refl
+
+-- ---- Plant 1's witness: on the same order, a second finalize while processing creates no
+-- operation, so an approval for a second operation emits nothing
+
+pub same_order_no_second_sign :
+  effects approve_cfg (to_signing ++ [ at (finalize_with good_csr) 1003 ])
+    (OpIn (PolicyResult (record { ix = 1 }) (Approve ApprovedLeafProfile))) 1003 ≡ []
+same_order_no_second_sign = refl

@@ -16,7 +16,8 @@ from Rattle.cat_acme_twin.specs.State use
     Account, AccountId, AccountR, Cert, Applied, Authz, AuthzId, AuthzInvalid, AuthzPending, AuthzR,
     AuthzStatus, AuthzValid, Bootstrap, CertId, CertR, Challenge, ChallengeId, ChallengeInvalid,
     ChallengePending, ChallengeProcessing, ChallengeR, ChallengeStatus, ChallengeValid, Config,
-    Created201, Csr, CsrError, CsrKeyProhibited, CsrNameMismatch, DerMismatch, Executed, Fail,
+    Created201, Csr, CsrError, CsrKeyProhibited, CsrNameMismatch, CsrMalformed, CsrUnsupportedProfile,
+    CsrBadSignature, CsrLogFull, DerMismatch, Executed, Fail,
     HttpReply, Intermediate, Issued, Kind, Mismatch, NoReply, NoSuchId, Ok200, Op, OpId, Order,
     OrderId, OrderInvalid, OrderListR, OrderPending, OrderProcessing, OrderR, OrderReady,
     OrderStatus, OrderValid, Outcome, PolicyPending, PolicyRequest, ApprovedLeafProfile, Reply,
@@ -281,6 +282,15 @@ respond s c k = elim (get_elem? s.challenges c.ix) [
            [ ValidateChallenge c (x.attempt + 1) x.token k ], Reply (Ok200 (ChallengeR c))))
         (answer s (Ok200 (ChallengeR c))) ]
 
+-- B-CR4: a full log is not the CSR's fault.
+abbrev pub log_full : CsrError → Bool
+log_full CsrMalformed = false
+log_full CsrUnsupportedProfile = false
+log_full CsrNameMismatch = false
+log_full CsrKeyProhibited = false
+log_full CsrBadSignature = false
+log_full CsrLogFull = true
+
 -- ---- R10: finalize
 
 abbrev pub all_authzs_valid : ℕ → List Authz → List AuthzId → Bool
@@ -338,7 +348,7 @@ finalize cfg s a o der csr now = elim (order_at s o) [
       (elim csr [
           None ↦ refuse s 500 serverInternal
         | Some r ↦ elim r [
-              Err k ↦ refuse s 400 (badCSR (Kind k))
+              Err k ↦ cond (log_full k) (refuse s 500 serverInternal) (refuse s 400 (badCSR (Kind k)))
             | Ok c ↦ finalize_csr cfg s a o x der c now ] ])) ]
 
 -- ---- The request rows

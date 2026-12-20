@@ -63,9 +63,11 @@ pub data SignerResult : Type 0 where
   Produced : List ℕ → SignerResult
   SignerError : SignerResult
 
+-- Each carries the whole authorization it consumes (rev 3, Astra A-R2 S3): enabled only when
+-- exactly that token (operation and TBS) is outstanding.
 pub data SignerInput : Type 0 where
-  SignerRun : OpId → SignerResult → SignerInput
-  SignerDrop : OpId → SignerInput
+  SignerRun : Token → SignerResult → SignerInput
+  SignerDrop : Token → SignerInput
 
 -- ---- Counters read from the signer's history and records
 
@@ -148,10 +150,16 @@ pub record Window : Type 0 where
   pub nb : ℕ
   pub na : ℕ
 
--- `(now − 60, min (now + 86400) issuer.not_after)`, none unless notBefore < notAfter.
+-- The preparation domain (rev 3, B-CR1; Astra A-R2 B4): `prepare_leaf` refuses when now < 60,
+-- when now is 2524608000 (2050-01-01T00:00:00Z, the end of UTCTime) or later, or when the window
+-- is empty; otherwise the window is `(now − 60, min (now + 86400) issuer.not_after)`.
+abbrev pub prep_ok : Config → ℕ → Bool
+prep_ok cfg now =
+  leb 60 now && (ltb now 2524608000 && ltb (now - 60) (min (now + 86400) cfg.issuer_not_after))
+
 abbrev pub tbs_window : Config → ℕ → Option Window
 tbs_window cfg now =
-  cond (ltb (now - 60) (min (now + 86400) cfg.issuer_not_after))
+  cond (prep_ok cfg now)
     (Some (record { nb = now - 60; na = min (now + 86400) cfg.issuer_not_after }))
     None
 
@@ -304,13 +312,27 @@ abbrev pub run_record : OpId → Token → SignerResult → SignRecord
 run_record o t (Produced sig) = record { op = o; tbs = t.tbs; sig = sig; ok = true }
 run_record o t SignerError = record { op = o; tbs = t.tbs; sig = []; ok = false }
 
+-- Exactly this token: same operation and same TBS.
+abbrev pub token_is : Token → Token → Bool
+token_is t u = eqb u.op.ix t.op.ix && tbs_eqb u.tbs t.tbs
+
+abbrev pub has_token : Token → List Token → Bool
+has_token t [] = false
+has_token t (u ∷ us) = token_is t u || has_token t us
+
+-- The token removed (every copy of it: there is at most one, Laws `Inv1`).
+abbrev pub drop_token : Token → List Token → List Token
+drop_token t [] = []
+drop_token t (u ∷ us) = cond (token_is t u) (drop_token t us) (u ∷ drop_token t us)
+
 abbrev pub signer_step : State → SignerInput → State × List Effect × Outcome
-signer_step s (SignerRun o r) = elim (token_for o s.tokens) [
-  None ↦ stale s NoToken
-  | Some t ↦
+signer_step s (SignerRun t r) =
+  cond (has_token t s.tokens)
     (record s {
-       tokens = without o s.tokens; history = s.history ++ [ Invoked o ];
-       records = s.records ++ [ run_record o t r ] }, [], Applied) ]
-signer_step s (SignerDrop o) = elim (token_for o s.tokens) [
-  None ↦ stale s NoToken
-  | Some t ↦ (record s { tokens = without o s.tokens; history = s.history ++ [ NotInvoked o ] }, [], Applied) ]
+       tokens = drop_token t s.tokens; history = s.history ++ [ Invoked t.op ];
+       records = s.records ++ [ run_record t.op t r ] }, [], Applied)
+    (stale s NoToken)
+signer_step s (SignerDrop t) =
+  cond (has_token t s.tokens)
+    (record s { tokens = drop_token t s.tokens; history = s.history ++ [ NotInvoked t.op ] }, [], Applied)
+    (stale s NoToken)
