@@ -943,11 +943,17 @@
        },
        "operation": {
         "enum": [
+         "directory",
+         "new_nonce",
          "new_account",
+         "get_account",
+         "list_orders",
          "new_order",
-         "challenge_ack",
-         "finalize",
          "get_order",
+         "get_authz",
+         "challenge_ack",
+         "get_challenge",
+         "finalize",
          "get_cert"
         ]
        }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the three fixture traces (success, deny, lost_reply) as schema-v1 evidence.
+"""Generate the three fixture traces (success, deny, lost_reply) as schema-v2 evidence.
 
 Usage: python3 -I fixtures/make_fixtures.py   (rewrites fixtures/*.json)
 
@@ -30,10 +30,8 @@ PINS = [
     ("rattle_x25519mlkem768", "0d2f618c121f35fc06f8be172bfea60168e63bb7"),
     ("rattle_mldsa", "f36032f396461e2c6e6f765230f46ea36685694d"),
 ]
-DEVIATIONS = ["tls-no-hrr", "tls-no-keyupdate", "tls-single-suite-group-scheme",
-              "acme-no-post-as-get-directory-newnonce", "acme-no-es256",
-              "acme-no-revoke-keychange-contact", "acme-one-identifier",
-              "x509-byte-equal-names", "http-one-request-per-connection"]
+DEVIATIONS = ([f"D-T{i}" for i in range(1, 10)] + [f"D-A{i}" for i in range(1, 7)]
+              + [f"D-X{i}" for i in range(1, 6)] + [f"D-H{i}" for i in range(1, 6)] + ["D-P1"])
 PROFILE = {"version": "0x0304", "cipher_suite": "0x1302", "group": "0x11ec",
            "cv_scheme": "0x0905", "cert_sig_scheme": "0x0906", "alpn": "http/1.1"}
 ITEMS = [
@@ -59,27 +57,30 @@ def run_record(scenario, n):
         "pins": [{"module": m, "commit": c} for m, c in PINS],
         "rattle": {"commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
                    "compiler_sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"},
-        "profile": {"id": "rattle-cat-phase1-v1", "deviations": DEVIATIONS},
+        "profile": {"id": "rattle-cat-phase1", "revision": 5, "deviations": DEVIATIONS},
         "fixture": {"entropy": True, "clock": True},
         "executables": [],
     }
 
 
-def conns(n, role):
-    """Client and server records of the n-th connection (ids stand in for client source ports)."""
-    cid = f"c{40000 + n}"
-    return [conn(cid, role, "client"), conn(cid, role, "server")]
+def conn_id(n):
+    """Ids stand in for client source ports."""
+    return f"c{40000 + n}"
 
 
-def conn(cid, role, observer="client"):
+def connection(cid, role):
+    """Both observers' records of one completed connection closed in order: handshake facts and closure."""
     name = "cat.test" if role == "ca" else "example.test"
     leaf = fp("bootstrap leaf der") if role == "ca" else fp("enrolled leaf der")
-    c = {"conn_id": cid, "server_role": role, "observer": observer, "source": "fixture",
-         "outcome": "completed", "sni": name, **PROFILE, "close_notify_received": True}
-    if observer == "client":
-        c["identity"] = {"expected": name, "outcome": "validated", "leaf_sha256": leaf,
-                         "anchor_spki_sha256": fp("root spki")}
-    return c
+    hs, cl = [], []
+    for observer in ("client", "server"):
+        h = {"conn_id": cid, "server_role": role, "observer": observer, "source": "fixture", "sni": name, **PROFILE}
+        if observer == "client":
+            h["peer"] = {"expected": name, "leaf_sha256": leaf, "anchor_spki_sha256": fp("root spki")}
+        hs.append(h)
+        cl.append({"conn_id": cid, "server_role": role, "observer": observer, "source": "fixture",
+                   "close_notify_sent": True, "close_notify_received": True, "after_handshake": True})
+    return hs, cl
 
 
 def credentials(enrolled):
@@ -104,15 +105,23 @@ def observations(wheres):
             for w in wheres]
 
 
+NONE = {"kind": "none"}
+ACCOUNT, ORDER, AUTHZ, CHALL, CERT = ({"kind": "account", "id": "a1"}, {"kind": "order", "id": "o1"},
+                                      {"kind": "authz", "id": "z1"}, {"kind": "challenge", "id": "h1"},
+                                      {"kind": "cert", "id": "k1"})
+# (operation, method, route, status, post_as_get or None, resource)
 ACME_PREFIX = [
-    ("GET", "/directory", 200, {}),
-    ("HEAD", "/acme/new-nonce", 200, {}),
-    ("POST", "/acme/new-account", 201, {}),
-    ("POST", "/acme/new-order", 201, {}),
-    ("POST", "/acme/authz/{id}", 200, {"post_as_get": True}),
-    ("POST", "/acme/chall/{id}", 200, {"post_as_get": False}),
-    ("POST", "/acme/order/{id}", 200, {"post_as_get": True}),
+    ("directory", "GET", "/directory", 200, None, NONE),
+    ("new_nonce", "HEAD", "/acme/new-nonce", 200, None, NONE),
+    ("new_account", "POST", "/acme/new-account", 201, None, ACCOUNT),
+    ("new_order", "POST", "/acme/new-order", 201, None, ORDER),
+    ("get_authz", "POST", "/acme/authz/{id}", 200, True, AUTHZ),
+    ("challenge_ack", "POST", "/acme/chall/{id}", 200, False, CHALL),
+    ("get_order", "POST", "/acme/order/{id}", 200, True, ORDER),
 ]
+FINALIZE = ("finalize", "POST", "/acme/order/{id}/finalize", 200, False, ORDER)
+DOWNLOAD = ("get_cert", "POST", "/acme/cert/{id}", 200, True, CERT)
+HEALTH = ("health", "GET", "/health", 200, None, NONE)
 
 TRANSITIONS_PREFIX = [
     ("account", "a1", "none", "valid", "new_account"),
@@ -138,14 +147,33 @@ def transitions(rows):
             for i, (r, x, a, b, c) in enumerate(rows, start=1)]
 
 
-def http(rows):
-    out = []
-    for i, (method, route, status, extra) in enumerate(rows, start=1):
-        h = {"seq": i, "conn_id": f"c{40000 + i}", "method": method, "route": route, "status": status,
-             "version": "HTTP/1.1", "delivered": True}
-        h.update(extra)
-        out.append(h)
-    return out
+def exchanges(ev, rows, problems=None, dropped=()):
+    """One connection per exchange. The client's delivery records (in its order) and each server's
+    response records (in that server's order); `dropped` lists the client sequence numbers whose
+    response the server produced and dropped (`response_delivery`), never delivered."""
+    problems = problems or {}
+    ev["http_deliveries"], ev["http_responses"], ev["handshakes"], ev["closures"] = [], [], [], []
+    server_seq = {"ca": 0, "origin": 0}
+    for i, (operation, method, route, status, pag, resource) in enumerate(rows, start=1):
+        role = "origin" if operation == "health" else "ca"
+        cid = conn_id(i)
+        hs, cl = connection(cid, role)
+        ev["handshakes"] += hs
+        ev["closures"] += cl
+        common = {"seq": i, "conn_id": cid, "server_role": role, "operation": operation, "method": method,
+                  "route": route, "resource": dict(resource), "version": "HTTP/1.1"}
+        if pag is not None:
+            common["post_as_get"] = pag
+        server_seq[role] += 1
+        response = dict(common, seq=server_seq[role], status=status, disposition="sent")
+        delivery = dict(common, outcome="received", status=status)
+        if i in problems:
+            response["problem"] = delivery["problem"] = problems[i]
+        if i in dropped:
+            response.update(disposition="dropped", injection="response_delivery")
+            delivery = dict(common, outcome="no_response")
+        ev["http_responses"].append(response)
+        ev["http_deliveries"].append(delivery)
 
 
 def issuers(acme_signs):
@@ -154,84 +182,109 @@ def issuers(acme_signs):
              "acme_sign_actions": acme_signs}]
 
 
+def order(issued, status, policy):
+    o = {"id": "o1", "identifiers": ["example.test"], "final_status": status, "policy": policy,
+         "account_id": "a1", "authz_id": "z1", "challenge_id": "h1"}
+    n = 1 if issued else 0
+    o.update(sign_effects_emitted=n, sign_actions=n, sign_successes=n, signatures=n, commits=n)
+    if issued:
+        o.update(reservation_id="r1", cert_id="k1", cert_der_sha256=fp("enrolled leaf der"))
+    return o
+
+
+def claims(theorem, implications):
+    return [{"id": theorem, "status": "open"}] + [{"id": i, "status": "open"} for i in implications]
+
+
+def chain(leaf):
+    return [{"der_sha256": fp(leaf), "public_key_alg": "ML-DSA-65", "signature_alg": "ML-DSA-87"},
+            {"der_sha256": fp("intermediate der"), "public_key_alg": "ML-DSA-87", "signature_alg": "ML-DSA-87"}]
+
+
+def external(targets):
+    """What the launcher's OpenSSL checks would record. A fixture's are never counted as run."""
+    out = [{"implementation": "openssl-3.5.5", "check": "version", "target": "openssl", "outcome": "pass"},
+           {"implementation": "openssl-3.5.5", "check": "mixed_chain", "target": "openssl", "outcome": "pass"}]
+    negotiated = {"version": "0x0304", "cipher_suite": "0x1302", "group": "0x11ec", "cv_scheme": "0x0905",
+                  "alpn": "http/1.1"}
+    for t in targets:
+        if t == "enrolled_chain":
+            observed = {"verified_name": "example.test", "anchor_der_sha256": fp("root der"),
+                        "chain": chain("enrolled leaf der")}
+            out.append({"implementation": "openssl-3.5.5", "check": "verify_chain", "target": t, "outcome": "pass",
+                        "observed": observed})
+        else:
+            leaf = "bootstrap leaf der" if t == "cat.test" else "enrolled leaf der"
+            observed = dict(negotiated, verified_name=t, anchor_der_sha256=fp("root der"), chain=chain(leaf))
+            out.append({"implementation": "openssl-3.5.5", "check": "s_client", "target": t, "outcome": "pass",
+                        "observed": observed})
+    return out
+
+
 def base(scenario, n):
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "run": run_record(scenario, n),
         "boundaries": [{"id": b, "item": i, "crossed_by": "fixture"} for b, i in ITEMS],
         "enrollment": {"account_spki_sha256": fp("account spki"),
                        "generated_leaf_spki_sha256": fp("enrolled leaf spki")},
-        "external_checks": [],
+        "failures": [],
     }
 
 
 def success():
     ev = base("success", 1)
-    rows = ACME_PREFIX + [("POST", "/acme/order/{id}/finalize", 200, {"post_as_get": False}),
-                          ("POST", "/acme/cert/{id}", 200, {"post_as_get": True}),
-                          ("GET", "/health", 200, {})]
-    ev["http"] = http(rows)
-    ev["connections"] = [c for i in range(1, 10) for c in conns(i, "ca")] + conns(10, "origin")
+    exchanges(ev, ACME_PREFIX + [FINALIZE, DOWNLOAD, HEALTH])
     ev["credentials"] = credentials(True)
     ev["fingerprint_observations"] = observations(
         ["ca_commit", "acme_download", "origin_config", "health_client_validated"])
     ev["acme"] = {
         "transitions": transitions(TRANSITIONS_PREFIX + TRANSITIONS_ISSUE),
-        "orders": [{"id": "o1", "identifiers": ["example.test"], "final_status": "valid", "policy": "approve",
-                    "sign_effects_emitted": 1, "sign_actions": 1, "sign_successes": 1, "signatures": 1,
-                    "commits": 1, "cert_der_sha256": fp("enrolled leaf der")}],
+        "orders": [order(True, "valid", "approve")],
         "issuers": issuers(1),
         "injections": [],
     }
-    ev["health"] = {"conn_id": "c40010", "status": 200, "body_sha256": HEALTH_BODY_SHA256, "accepted": True}
-    ev["claims"] = [{"id": "T5", "status": "open"}]
+    ev["health"] = {"conn_id": conn_id(10), "status": 200, "body_sha256": HEALTH_BODY_SHA256, "accepted": True}
+    ev["claims"] = claims("T5", [f"I-{i}" for i in range(1, 10)] + ["I-R"])
+    ev["external_checks"] = external(["cat.test", "example.test", "enrolled_chain"])
     ev["outcome"] = {"case": "success", "result": "pass", "codes": ["completed", "health_accepted"]}
     return ev
 
 
 def deny():
     ev = base("deny", 2)
-    rows = ACME_PREFIX + [("POST", "/acme/order/{id}/finalize", 403,
-                           {"post_as_get": False, "problem": "unauthorized"})]
-    ev["http"] = http(rows)
-    ev["connections"] = [c for i in range(1, 9) for c in conns(i, "ca")]
+    exchanges(ev, ACME_PREFIX + [FINALIZE[:3] + (403,) + FINALIZE[4:]], problems={8: "unauthorized"})
     ev["credentials"] = credentials(False)
     ev["fingerprint_observations"] = []
     ev["acme"] = {
         "transitions": transitions(TRANSITIONS_PREFIX + TRANSITIONS_DENY),
-        "orders": [{"id": "o1", "identifiers": ["example.test"], "final_status": "invalid", "policy": "deny",
-                    "sign_effects_emitted": 0, "sign_actions": 0, "sign_successes": 0, "signatures": 0,
-                    "commits": 0}],
+        "orders": [order(False, "invalid", "deny")],
         "issuers": issuers(0),
         "injections": [],
     }
     ev["health"] = None
-    ev["claims"] = [{"id": "T5-deny", "status": "open"}]
+    ev["claims"] = claims("T5-deny", ["I-D", "I-5", "I-8"])
+    ev["external_checks"] = external(["cat.test"])
     ev["outcome"] = {"case": "deny", "result": "pass", "codes": ["denied_by_policy"]}
     return ev
 
 
 def lost_reply():
     ev = base("lost_reply", 3)
-    rows = ACME_PREFIX + [("POST", "/acme/order/{id}/finalize", 200, {"post_as_get": False}),
-                          ("HEAD", "/acme/new-nonce", 200, {}),
-                          ("POST", "/acme/order/{id}", 200, {"post_as_get": True}),
-                          ("POST", "/acme/cert/{id}", 200, {"post_as_get": True})]
-    ev["http"] = http(rows)
-    ev["http"][7]["delivered"] = False          # the finalize reply, lost after commit
-    ev["connections"] = [c for i in range(1, 12) for c in conns(i, "ca")]
+    recovery = [("new_nonce", "HEAD", "/acme/new-nonce", 200, None, NONE),
+                ("get_order", "POST", "/acme/order/{id}", 200, True, ORDER), DOWNLOAD]
+    exchanges(ev, ACME_PREFIX + [FINALIZE] + recovery, dropped={8})     # the finalize reply, lost after commit
     ev["credentials"] = credentials(True)
     ev["fingerprint_observations"] = observations(["ca_commit", "acme_download"])
     ev["acme"] = {
         "transitions": transitions(TRANSITIONS_PREFIX + TRANSITIONS_ISSUE),
-        "orders": [{"id": "o1", "identifiers": ["example.test"], "final_status": "valid", "policy": "approve",
-                    "sign_effects_emitted": 1, "sign_actions": 1, "sign_successes": 1, "signatures": 1,
-                    "commits": 1, "cert_der_sha256": fp("enrolled leaf der")}],
+        "orders": [order(True, "valid", "approve")],
         "issuers": issuers(1),
         "injections": [{"point": "response_delivery", "operation": "finalize"}],
     }
     ev["health"] = None
-    ev["claims"] = [{"id": "T5-lost", "status": "open"}]
+    ev["claims"] = claims("T5-lost", ["I-L", "I-4", "I-5", "I-6", "I-8"])
+    ev["external_checks"] = external(["cat.test", "enrolled_chain"])
     ev["outcome"] = {"case": "lost_reply", "result": "pass", "codes": ["finalize_reply_lost", "recovered_by_polling"]}
     return ev
 

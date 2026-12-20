@@ -3,29 +3,35 @@
 
 Usage:
   python3 -I acceptance/run.py [--provider fixture|command] [--case all|success|deny|lost_reply]
-                               [--require-integration] [--report OUT.json] [--keep]
+                               [--require-integration | --trial] [--report OUT.json] [--keep]
 
 Providers:
-  fixture  Reads fixtures/<case>.json and checks the trace's shape (schema v1 and the case
+  fixture  Reads fixtures/<case>.json and checks the trace's shape (schema v2 and the case
            checks). Every item counts as crossed by a fixture, whatever the file says. A
            fixture can never satisfy an integration case.
   command  The launcher. For each case it does the following in a fresh 0700 run directory with
            a fresh run token:
            * starts the `ca` driver itself, from the configured Bazel *verdict* output, which in
              Rattle is the compiled executable (rattle/bazel/rules.bzl `_publish`);
+           * checks `openssl version` (tool and library 3.5.5) and runs the mixed-chain recipe
+             (acceptance/mixed_chain.py) once per invocation;
            * waits for it to be ready, runs the scenario's OpenSSL checks against it, then
              starts the `enroll` driver;
            * runs the origin checks when the origin is ready, then stops both;
            * requires both drivers to exit 0 and to echo the run token;
-           * merges their observation files into schema-v1 evidence;
-           * fills `run.revisions`, `run.pins`, `run.rattle` and `run.executables` itself.
+           * checks who reported each observation record (B5) and merges the files into
+             schema-v2 evidence;
+           * fills `run.revisions`, `run.pins`, `run.rattle`, `run.executables`, `boundaries` and
+             `external_checks` itself.
            An item counts as crossed by checked code only when the process that owns it reported
            it, and that process was launched here from an executable that the build manifest
            attests: before launching, the launcher recomputes every fact the manifest binds
-           (acceptance/manifest.py) and requires exact equality. When a manifest is present and
-           anything is wrong, nothing is launched. Without a manifest the drivers run as an
-           unattested trial whose items can never count.
+           (acceptance/manifest.py) and requires exact equality. When the manifest is missing or
+           anything is wrong, nothing is launched.
            Everything this launcher does is trusted test code (THEOREM.md, A-LAUNCH).
+  --trial  (command provider only) Runs the drivers without consulting the manifest, for
+           development. Nothing a trial reports counts as checked, so it can never integrate;
+           it cannot be combined with --require-integration.
 
 Exit status: 0 when every requested case's trace passes (and, with --require-integration,
 every case is an integration pass); 1 when a case fails; 2 on bad usage; 3 when a driver is
@@ -34,6 +40,8 @@ and it touches no trust store.
 """
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import re
@@ -51,13 +59,46 @@ sys.path.insert(0, os.path.join(ROOT, "evidence"))
 
 import cases  # noqa: E402
 import manifest  # noqa: E402
+import mixed_chain  # noqa: E402
 import validate  # noqa: E402
 
 FIXTURES = os.path.join(ROOT, "fixtures")
 COMMAND_CONFIG = os.path.join(HERE, "command.json")
 REQUIRED_COMPILER_SHA256 = manifest.REQUIRED_COMPILER_SHA256
-FRAGMENT_KEYS = {"role", "token", "items", "fixture", "connections", "credentials", "fingerprint_observations",
-                 "enrollment", "acme", "http", "health", "claims", "outcome"}
+OPENSSL_VERSION = "3.5.5"
+FRAGMENT_KEYS = {"role", "token", "items", "fixture", "handshakes", "failures", "closures", "credentials",
+                 "fingerprint_observations", "enrollment", "acme", "http_responses", "http_deliveries", "health",
+                 "claims", "outcome"}
+LIST_CATEGORIES = ("handshakes", "failures", "closures", "credentials", "fingerprint_observations",
+                   "http_responses", "http_deliveries", "claims")
+SINGLE_OWNER = {"acme": "ca", "enrollment": "enroll", "health": "enroll", "outcome": "enroll"}
+
+
+def owner(category, record):
+    """B5: the one driver that may report this record; "either" for a claim; None if unattributable.
+
+    The CA reports its server side of its connections, the responses it produced, the
+    credentials, the lifecycle and the commit observation. `enroll` reports every client-side
+    record, both sides of the origin connection, every delivery and the other observations."""
+    if not isinstance(record, dict):
+        return None
+    if category in ("handshakes", "failures", "closures"):
+        if record.get("observer") == "client":
+            return "enroll"
+        if record.get("observer") == "server":
+            return {"ca": "ca", "origin": "enroll"}.get(record.get("server_role"))
+        return None
+    if category == "http_responses":
+        return {"ca": "ca", "origin": "enroll"}.get(record.get("server_role"))
+    if category == "http_deliveries":
+        return "enroll"
+    if category == "credentials":
+        return "ca"
+    if category == "fingerprint_observations":
+        return "ca" if record.get("where") == "ca_commit" else "enroll"
+    if category == "claims":
+        return "either"
+    return None
 
 
 sha256_file = manifest.sha256_file
@@ -71,8 +112,12 @@ class Run:
         self.error = None
         self.trace = None
         self.crossed = {}                 # item -> fixture | checked | unattested | not_crossed
-        self.external = set()             # (check, target) that passed, run by this launcher
+        self.external = {}                # (check, target) -> {"outcome", "observed"?}, run by this launcher
         self.integration_problems = []
+
+    @property
+    def passed_external(self):
+        return {k for k, v in self.external.items() if v["outcome"] == "pass"}
 
     @property
     def trace_ok(self):
@@ -82,16 +127,18 @@ class Run:
     def integration_ok(self):
         return (self.trace_ok and not self.integration_problems
                 and all(self.crossed.get(i) == "checked" for i in cases.REQUIRED_ITEMS[self.case])
-                and cases.REQUIRED_EXTERNAL[self.case] <= self.external)
+                and cases.REQUIRED_EXTERNAL[self.case] <= self.passed_external)
 
 
 def evaluate(run, raw):
+    """Schema v2 only: the v2 path refuses v1 evidence, which cannot express the cases' checks."""
     try:
-        run.evidence = validate.validate_bytes(raw)
+        run.evidence = validate.validate_bytes(raw, version=2)
     except validate.Invalid as e:
         run.error = f"evidence invalid: {e}"
         return
     run.trace = cases.CASES[run.case](run.evidence)
+    run.trace.require(run.evidence["run"]["provider"] == run.provider, "evidence_provider_is_not_the_runs")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -146,57 +193,182 @@ def wait_for(path, proc, timeout):
     return False
 
 
-def openssl_checks(run, run_dir, which, config):
-    """Run the scenario's OpenSSL checks against live servers on 127.0.0.1."""
+# S5: what OpenSSL itself observed. Names as OpenSSL 3.5.5 prints them, mapped to code points.
+SUITES = {"TLS_AES_256_GCM_SHA384": "0x1302"}
+GROUPS = {"X25519MLKEM768": "0x11ec"}
+SCHEMES = {"mldsa65": "0x0905", "mldsa87": "0x0906"}
+ALGORITHMS = {"ML-DSA-65", "ML-DSA-87"}
+PEM_RE = re.compile(r"-----BEGIN CERTIFICATE-----\n(.*?)-----END CERTIFICATE-----\n", re.S)
+_PREFLIGHT = {}
+
+
+def openssl(run_dir, *args, stdin=b"", timeout=60):
+    """OpenSSL with no default trust store (mixed_chain.env_for): -CAfile is the only anchor."""
+    r = subprocess.run(["openssl", *args], input=stdin, env=mixed_chain.env_for(run_dir), cwd=run_dir,
+                       capture_output=True, timeout=timeout)
+    return r.returncode, r.stdout.decode("utf-8", "replace") + r.stderr.decode("utf-8", "replace")
+
+
+def pem_certificates(text):
+    """[(pem, der)] of every certificate in the text, in order."""
+    out = []
+    for m in PEM_RE.finditer(text):
+        try:
+            der = base64.b64decode("".join(m.group(1).split()), validate=True)
+        except ValueError:
+            return None
+        out.append((m.group(0), der))
+    return out
+
+
+def certificate_record(run_dir, pem):
+    """{der_sha256, public_key_alg, signature_alg} as OpenSSL reports them, or None."""
+    path = os.path.join(run_dir, "ext-cert.pem")
+    with open(path, "w") as f:
+        f.write(pem)
+    code, out = openssl(run_dir, "x509", "-noout", "-text", "-in", path)
+    sig = set(re.findall(r"Signature Algorithm: (\S+)", out))
+    pub = re.findall(r"Public Key Algorithm: (\S+)", out)
+    if code != 0 or len(sig) != 1 or len(pub) != 1 or not sig <= ALGORITHMS or pub[0] not in ALGORITHMS:
+        return None
+    der = pem_certificates(pem)[0][1]
+    return {"der_sha256": hashlib.sha256(der).hexdigest(), "public_key_alg": pub[0], "signature_alg": sig.pop()}
+
+
+def run_anchor(run_dir):
+    """The run's root as the only certificate of the -CAfile, and its DER fingerprint; or None."""
+    root_der, root_pem = os.path.join(run_dir, "root.der"), os.path.join(run_dir, "root.pem")
+    if not os.path.exists(root_pem):
+        if not os.path.exists(root_der):
+            return None
+        code, _ = openssl(run_dir, "x509", "-inform", "DER", "-in", root_der, "-out", root_pem)
+        if code != 0:
+            return None
+    with open(root_pem) as f:
+        certs = pem_certificates(f.read())
+    if not certs or len(certs) != 1:
+        return None
+    return root_pem, hashlib.sha256(certs[0][1]).hexdigest()
+
+
+def openssl_version_ok(text):
+    """`openssl version` names 3.5.5 for both the tool and the library it loaded."""
+    m = re.fullmatch(r"OpenSSL (\S+) [^()]*\(Library: OpenSSL (\S+) [^()]*\)\s*", text)
+    return m is not None and m.group(1) == m.group(2) == OPENSSL_VERSION
+
+
+def preflight(run, config):
+    """`openssl version` (tool and library) and the mixed-chain recipe, once per invocation."""
     if not config.get("external_checks", True):
         return
-    root_pem = os.path.join(run_dir, "root.pem")
-    if not os.path.exists(root_pem):
-        subprocess.run(["openssl", "x509", "-inform", "DER", "-in", os.path.join(run_dir, "root.der"),
-                        "-out", root_pem], capture_output=True)
-    for name, port in which:
-        cmd = ["openssl", "s_client", "-connect", f"127.0.0.1:{port}", "-servername", name, "-CAfile", root_pem,
-               "-verify_return_error", "-verify_hostname", name, "-groups", "X25519MLKEM768",
-               "-sigalgs", "mldsa65:mldsa87", "-alpn", "http/1.1", "-tls1_3", "-ciphersuites",
-               "TLS_AES_256_GCM_SHA384", "-brief"]
+    if not _PREFLIGHT:
         try:
-            r = subprocess.run(cmd, input=b"", capture_output=True, timeout=30)
-            if r.returncode == 0:
-                run.external.add(("s_client", name))
+            r = subprocess.run(["openssl", "version"], capture_output=True, timeout=30,
+                               env={"PATH": "/usr/bin:/bin"})
+            ok = r.returncode == 0 and openssl_version_ok(r.stdout.decode("utf-8", "replace"))
         except (OSError, subprocess.TimeoutExpired):
-            pass
+            ok = False
+        _PREFLIGHT[("version", "openssl")] = {"outcome": "pass" if ok else "fail"}
+        recipe_ok = ok and not mixed_chain.run()
+        _PREFLIGHT[("mixed_chain", "openssl")] = {"outcome": "pass" if recipe_ok else "fail"}
+    run.external.update(_PREFLIGHT)
 
 
-def verify_chain(run, run_dir):
-    chain = os.path.join(run_dir, "enrolled-chain.pem")
-    root_pem = os.path.join(run_dir, "root.pem")
-    if not (os.path.exists(chain) and os.path.exists(root_pem)):
+def openssl_ok(run):
+    return run.external.get(("version", "openssl"), {}).get("outcome") == "pass"
+
+
+def parse_s_client(run_dir, out, name, anchor_sha256):
+    """The negotiated parameters, the served chain and the verification, as s_client printed them."""
+    observed, ok = {}, True
+    want = {"Protocol: TLSv1.3": ("version", "0x0304")}
+    for line, (k, v) in want.items():
+        if re.search(rf"^{re.escape(line)}$", out, re.M):
+            observed[k] = v
+    for pattern, key, table in ((r"^New, TLSv1\.3, Cipher is (\S+)$", "cipher_suite", SUITES),
+                                (r"^Negotiated TLS1\.3 group: (\S+)$", "group", GROUPS),
+                                (r"^Peer signature type: (\S+)$", "cv_scheme", SCHEMES)):
+        found = re.findall(pattern, out, re.M)
+        if len(found) == 1 and found[0] in table:
+            observed[key] = table[found[0]]
+    alpn = re.findall(r"^ALPN protocol: (\S+)$", out, re.M)
+    if alpn == ["http/1.1"]:
+        observed["alpn"] = "http/1.1"
+    peername = re.findall(r"^Verified peername: (\S+)$", out, re.M)
+    verified = (re.search(r"^Verification: OK$", out, re.M) is not None
+                and re.search(r"^Verify return code: 0 \(ok\)$", out, re.M) is not None and peername == [name])
+    if verified:
+        observed["verified_name"] = name
+    observed["anchor_der_sha256"] = anchor_sha256
+    certs = pem_certificates(out) or []
+    chain = [certificate_record(run_dir, pem) for pem, _ in certs]
+    if len(chain) == 2 and None not in chain:
+        observed["chain"] = chain
+    ok = verified and "chain" in observed and all(observed.get(k) == v for k, v in cases.NEGOTIATED.items())
+    return ok, observed
+
+
+def openssl_checks(run, run_dir, which, config):
+    """Run the scenario's s_client checks against live servers on 127.0.0.1 (S5): verification
+    against the run's root only, with a hostname check, and the negotiated suite, group,
+    CertificateVerify scheme and ALPN read from what OpenSSL reports, not from its exit status."""
+    if not config.get("external_checks", True) or not openssl_ok(run):
         return
-    with open(chain) as f:
-        pems = re.findall(r"-----BEGIN CERTIFICATE-----\n.*?-----END CERTIFICATE-----\n", f.read(), re.S)
-    if len(pems) != 2:
+    anchor = run_anchor(run_dir)
+    for name, port in which:
+        result = {"outcome": "fail"}
+        if anchor is not None:
+            cmd = ["s_client", "-connect", f"127.0.0.1:{port}", "-servername", name, "-CAfile", anchor[0],
+                   "-no-CApath", "-no-CAstore", "-verify_return_error", "-verify_hostname", name,
+                   "-groups", "X25519MLKEM768", "-sigalgs", "mldsa65:mldsa87", "-alpn", "http/1.1", "-tls1_3",
+                   "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-showcerts"]
+            try:
+                code, out = openssl(run_dir, *cmd, timeout=30)
+                ok, observed = parse_s_client(run_dir, out, name, anchor[1])
+                result = {"outcome": "pass" if code == 0 and ok else "fail", "observed": observed}
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        run.external[("s_client", name)] = result
+
+
+def verify_chain(run, run_dir, config):
+    """`openssl verify` of the downloaded chain against the run's root only, with its fingerprints."""
+    if not config.get("external_checks", True) or not openssl_ok(run):
         return
-    leaf, inter = os.path.join(run_dir, "v-leaf.pem"), os.path.join(run_dir, "v-inter.pem")
-    for path, pem in ((leaf, pems[0]), (inter, pems[1])):
-        with open(path, "w") as f:
-            f.write(pem)
-    r = subprocess.run(["openssl", "verify", "-x509_strict", "-CAfile", root_pem, "-untrusted", inter,
-                        "-verify_hostname", "example.test", "-purpose", "sslserver", leaf], capture_output=True)
-    if r.returncode == 0:
-        run.external.add(("verify_chain", "enrolled_chain"))
+    result = {"outcome": "fail"}
+    chain_path, anchor = os.path.join(run_dir, "enrolled-chain.pem"), run_anchor(run_dir)
+    if os.path.exists(chain_path) and anchor is not None:
+        with open(chain_path) as f:
+            certs = pem_certificates(f.read()) or []
+        if len(certs) == 2:
+            leaf, inter = os.path.join(run_dir, "v-leaf.pem"), os.path.join(run_dir, "v-inter.pem")
+            for path, (pem, _) in ((leaf, certs[0]), (inter, certs[1])):
+                with open(path, "w") as f:
+                    f.write(pem)
+            code, _ = openssl(run_dir, "verify", "-x509_strict", "-no-CApath", "-no-CAstore", "-CAfile", anchor[0],
+                              "-untrusted", inter, "-verify_hostname", "example.test", "-purpose", "sslserver", leaf)
+            chain = [certificate_record(run_dir, pem) for pem, _ in certs]
+            observed = {"anchor_der_sha256": anchor[1]}
+            if None not in chain:
+                observed["chain"] = chain
+            if code == 0:
+                observed["verified_name"] = "example.test"
+            result = {"outcome": "pass" if code == 0 and "chain" in observed else "fail", "observed": observed}
+    run.external[("verify_chain", "enrolled_chain")] = result
 
 
 def merge(run, case, token, fragments, facts, executables):
     revisions, pins, rattle = facts
     attested = {e["role"] for e in executables if e["attested"]}
     executables = [{"role": e["role"], "sha256": e["sha256"]} for e in executables]
-    ev = {"schema_version": 1, "connections": [], "credentials": [], "fingerprint_observations": [],
-          "http": [], "claims": [], "external_checks": [], "health": None,
-          "acme": {"transitions": [], "orders": [], "issuers": [], "injections": []}}
+    ev = {"schema_version": 2, "health": None, "acme": {"transitions": [], "orders": [], "issuers": [], "injections": []}}
+    for k in LIST_CATEGORIES:
+        ev[k] = []
     fixture = {"entropy": False, "clock": False}
-    reported = {}
+    reported, misattributed, claim_from = {}, set(), {}
     for role, frag in fragments.items():
-        if set(frag) - FRAGMENT_KEYS or frag.get("role") != role or frag.get("token") != token:
+        if (not isinstance(frag, dict) or set(frag) - FRAGMENT_KEYS or frag.get("role") != role
+                or frag.get("token") != token):
             run.integration_problems.append(f"{role}_observations_malformed_or_not_from_this_run")
             continue
         for k in ("entropy", "clock"):
@@ -204,29 +376,43 @@ def merge(run, case, token, fragments, facts, executables):
         for item in frag.get("items", []):
             if isinstance(item, str) and item.split(":", 1)[0] == role:
                 reported[item] = role
-        for k in ("connections", "credentials", "fingerprint_observations", "http", "claims"):
-            ev[k].extend(frag.get(k, []))
-        if role == "ca" and "acme" in frag:
-            ev["acme"] = frag["acme"]
-        if role == "enroll":
-            for k in ("enrollment", "health", "outcome"):
-                if k in frag:
+        # B5: fragment ownership, per category and per record, before anything is merged.
+        for k in LIST_CATEGORIES:
+            records = frag.get(k, [])
+            if not isinstance(records, list):
+                misattributed.add((role, k))
+                continue
+            for rec in records:
+                if owner(k, rec) not in (role, "either"):
+                    misattributed.add((role, k))
+                    continue
+                if k == "claims" and claim_from.setdefault(rec.get("id"), role) != role:
+                    misattributed.add((role, k))
+                ev[k].append(rec)
+        for k, who in SINGLE_OWNER.items():
+            if k in frag:
+                if who == role:
                     ev[k] = frag[k]
-    ev["http"].sort(key=lambda h: h.get("seq", 0) if isinstance(h, dict) else 0)
+                else:
+                    misattributed.add((role, k))
+    for role, k in sorted(misattributed):
+        run.integration_problems.append(f"fragment_ownership {role} {k}")
+    ev["http_deliveries"].sort(key=lambda h: h.get("seq", 0) if isinstance(h, dict) else 0)
     ev["run"] = {"run_id": token[:16], "scenario": case, "provider": "command",
                  "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                  "revisions": revisions, "pins": pins, "rattle": rattle,
-                 "profile": {"id": "rattle-cat-phase1-v1", "deviations": sorted(cases.DEVIATIONS_V1)},
+                 "profile": {"id": "rattle-cat-phase1", "revision": 5, "deviations": sorted(cases.DEVIATIONS)},
                  "fixture": fixture, "executables": executables}
     for item in cases.ALL_ITEMS:
-        owner = item.split(":", 1)[0]
+        owner_role = item.split(":", 1)[0]
         if item not in reported:
             run.crossed[item] = "not_crossed"
         else:
-            run.crossed[item] = "checked" if owner in attested else "unattested"
+            run.crossed[item] = "checked" if owner_role in attested else "unattested"
     ev["boundaries"] = [{"id": cases.ITEM_BOUNDARY[i], "item": i, "crossed_by": run.crossed[i]} for i in cases.ALL_ITEMS]
-    ev["external_checks"] = [{"implementation": "openssl-3.5.5", "check": c, "target": t, "outcome": "pass"}
-                             for c, t in sorted(run.external)]
+    ev["external_checks"] = [dict({"implementation": "openssl-3.5.5", "check": c, "target": t, "outcome": v["outcome"]},
+                                  **({"observed": v["observed"]} if "observed" in v else {}))
+                             for (c, t), v in sorted(run.external.items())]
     if fixture["entropy"] or fixture["clock"]:
         run.integration_problems.append("fixture_entropy_or_clock_in_run")
     if not revisions or any(not r["clean"] for r in revisions):
@@ -235,12 +421,12 @@ def merge(run, case, token, fragments, facts, executables):
         run.integration_problems.append("no_pins_found")
     if rattle["compiler_sha256"] != REQUIRED_COMPILER_SHA256:
         run.integration_problems.append("compiler_digest_not_the_pinned_rattle_compiler")
-    for need in sorted(cases.REQUIRED_EXTERNAL[case] - run.external):
+    for need in sorted(cases.REQUIRED_EXTERNAL[case] - run.passed_external):
         run.integration_problems.append(f"external_check_missing {need[0]} {need[1]}")
     return ev
 
 
-def run_command(case, config, keep):
+def run_command(case, config, keep, trial=False):
     run = Run(case, "command")
     drivers = {}
     for role in ("ca", "enroll"):
@@ -253,22 +439,30 @@ def run_command(case, config, keep):
         drivers[role] = path
     facts = evidence_facts(config)
     # B4: a driver is attested only when the build manifest matches what this launcher recomputes,
-    # exactly. This replaces the former pathname heuristic. With a manifest present, the launcher
-    # executes only what it attests: any problem refuses the run before a process starts. Without
-    # one, the drivers run as an unattested trial (stand-ins, drivers before their manifest), and
-    # nothing they report can count as checked.
+    # exactly. This replaces the former pathname heuristic. The launcher executes only what it
+    # attests: a missing manifest, or any problem, refuses the run before a process starts (no
+    # unattested trials under the command provider). A --trial run (stand-ins, drivers before
+    # their manifest) may run without a manifest, but nothing it reports counts as checked, so it
+    # can never integrate; a manifest that is present and wrong still refuses it.
     manifest_problems, role_problems = manifest.check(config)
     run.integration_problems.extend(manifest_problems)
     for r in drivers:
         run.integration_problems.extend(role_problems[r])
-    if "manifest_missing" not in manifest_problems and (manifest_problems or any(role_problems.values())):
+    if trial:
+        run.integration_problems.append("trial_run_never_integrates")
+    refuse = manifest_problems or any(role_problems.values())
+    if trial and manifest_problems[:1] == ["manifest_missing"]:
+        refuse = False
+    if refuse:
         first = (manifest_problems + [p for r in drivers for p in role_problems[r]])[0]
         run.error = f"refused before launch: the build manifest does not attest the drivers ({first})"
         for item in cases.ALL_ITEMS:
             run.crossed[item] = "not_crossed"
         return run
-    executables = [{"role": r, "sha256": sha256_file(p), "attested": not manifest_problems and not role_problems[r]}
+    executables = [{"role": r, "sha256": sha256_file(p),
+                    "attested": not trial and not manifest_problems and not role_problems[r]}
                    for r, p in drivers.items()]
+    preflight(run, config)
     token = secrets.token_hex(16)
     run_dir = tempfile.mkdtemp(prefix=f"cat-{case}-")
     slice_ = os.environ.get("RATTLE_SLICE")
@@ -303,7 +497,7 @@ def run_command(case, config, keep):
             open(os.path.join(run_dir, "external.done"), "w").close()
             rc_enroll = enroll.wait(timeout=timeout)
             if case != "deny":
-                verify_chain(run, run_dir)
+                verify_chain(run, run_dir, config)
             open(os.path.join(run_dir, "stop"), "w").close()
             rc_ca = ca.wait(timeout=60)
             if rc_enroll != 0 or rc_ca != 0:
@@ -365,7 +559,7 @@ def report(runs):
                 kinds = ", ".join(f"{i}={run.crossed.get(i, 'not_crossed')}" for i in req)
                 lines.append(f"    {b} {name}: {kinds}")
         need = cases.REQUIRED_EXTERNAL[run.case]
-        lines.append(f"  external checks run by the launcher: {len(need & run.external)}/{len(need)}")
+        lines.append(f"  external checks run by the launcher: {len(need & run.passed_external)}/{len(need)}")
         lines.extend(f"  integration: {p}" for p in run.integration_problems)
     return "\n".join(lines)
 
@@ -377,20 +571,24 @@ def main(argv):
     ap.add_argument("--require-integration", action="store_true")
     ap.add_argument("--report", help="also write a JSON summary here")
     ap.add_argument("--keep", action="store_true", help="keep the command provider's run directories")
+    ap.add_argument("--trial", action="store_true",
+                    help="command provider: run without a build manifest; can never integrate")
     args = ap.parse_args(argv[1:])
+    if args.trial and (args.provider != "command" or args.require_integration):
+        ap.error("--trial needs --provider command and can never satisfy --require-integration")
     selected = list(cases.CASES) if args.case == "all" else [args.case]
     if args.provider == "fixture":
         runs = [run_fixture(c) for c in selected]
     else:
         with open(COMMAND_CONFIG, "rb") as f:
             config = json.load(f)
-        runs = [run_command(c, config, args.keep) for c in selected]
+        runs = [run_command(c, config, args.keep, args.trial) for c in selected]
     print(report(runs))
     if args.report:
         with open(args.report, "w") as f:
             json.dump([{"case": r.case, "provider": r.provider, "trace_ok": r.trace_ok,
                         "integration_ok": r.integration_ok, "crossed": r.crossed,
-                        "external": sorted(map(list, r.external)),
+                        "external": [[c, t, v["outcome"]] for (c, t), v in sorted(r.external.items())],
                         "failures": (r.trace.failures if r.trace else []) + ([r.error] if r.error else []),
                         "integration_problems": r.integration_problems} for r in runs], f, indent=2)
     if any(r.error and r.error.startswith("not built") for r in runs):

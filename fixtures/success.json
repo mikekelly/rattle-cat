@@ -17,7 +17,11 @@
   ],
   "orders": [
    {
+    "account_id": "a1",
+    "authz_id": "z1",
     "cert_der_sha256": "2b0f016013c17cb2707f44a2eba44632eef4057307fd6e55b3ec578229559590",
+    "cert_id": "k1",
+    "challenge_id": "h1",
     "commits": 1,
     "final_status": "valid",
     "id": "o1",
@@ -25,6 +29,7 @@
      "example.test"
     ],
     "policy": "approve",
+    "reservation_id": "r1",
     "sign_actions": 1,
     "sign_effects_emitted": 1,
     "sign_successes": 1,
@@ -286,368 +291,228 @@
   {
    "id": "T5",
    "status": "open"
+  },
+  {
+   "id": "I-1",
+   "status": "open"
+  },
+  {
+   "id": "I-2",
+   "status": "open"
+  },
+  {
+   "id": "I-3",
+   "status": "open"
+  },
+  {
+   "id": "I-4",
+   "status": "open"
+  },
+  {
+   "id": "I-5",
+   "status": "open"
+  },
+  {
+   "id": "I-6",
+   "status": "open"
+  },
+  {
+   "id": "I-7",
+   "status": "open"
+  },
+  {
+   "id": "I-8",
+   "status": "open"
+  },
+  {
+   "id": "I-9",
+   "status": "open"
+  },
+  {
+   "id": "I-R",
+   "status": "open"
   }
  ],
- "connections": [
+ "closures": [
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40001",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
-   "identity": {
-    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
-    "expected": "cat.test",
-    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
-    "outcome": "validated"
-   },
    "observer": "client",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40001",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
    "observer": "server",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40002",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
-   "identity": {
-    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
-    "expected": "cat.test",
-    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
-    "outcome": "validated"
-   },
    "observer": "client",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40002",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
    "observer": "server",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40003",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
-   "identity": {
-    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
-    "expected": "cat.test",
-    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
-    "outcome": "validated"
-   },
    "observer": "client",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40003",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
    "observer": "server",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40004",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
-   "identity": {
-    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
-    "expected": "cat.test",
-    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
-    "outcome": "validated"
-   },
    "observer": "client",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40004",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
    "observer": "server",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40005",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
-   "identity": {
-    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
-    "expected": "cat.test",
-    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
-    "outcome": "validated"
-   },
    "observer": "client",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40005",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
    "observer": "server",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40006",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
-   "identity": {
-    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
-    "expected": "cat.test",
-    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
-    "outcome": "validated"
-   },
    "observer": "client",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40006",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
    "observer": "server",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40007",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
-   "identity": {
-    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
-    "expected": "cat.test",
-    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
-    "outcome": "validated"
-   },
    "observer": "client",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40007",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
    "observer": "server",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40008",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
-   "identity": {
-    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
-    "expected": "cat.test",
-    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
-    "outcome": "validated"
-   },
    "observer": "client",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40008",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
    "observer": "server",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40009",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
-   "identity": {
-    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
-    "expected": "cat.test",
-    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
-    "outcome": "validated"
-   },
    "observer": "client",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40009",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
    "observer": "server",
-   "outcome": "completed",
    "server_role": "ca",
-   "sni": "cat.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40010",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
-   "identity": {
-    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
-    "expected": "example.test",
-    "leaf_sha256": "2b0f016013c17cb2707f44a2eba44632eef4057307fd6e55b3ec578229559590",
-    "outcome": "validated"
-   },
    "observer": "client",
-   "outcome": "completed",
    "server_role": "origin",
-   "sni": "example.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   },
   {
-   "alpn": "http/1.1",
-   "cert_sig_scheme": "0x0906",
-   "cipher_suite": "0x1302",
+   "after_handshake": true,
    "close_notify_received": true,
+   "close_notify_sent": true,
    "conn_id": "c40010",
-   "cv_scheme": "0x0905",
-   "group": "0x11ec",
    "observer": "server",
-   "outcome": "completed",
    "server_role": "origin",
-   "sni": "example.test",
-   "source": "fixture",
-   "version": "0x0304"
+   "source": "fixture"
   }
  ],
  "credentials": [
@@ -697,7 +562,97 @@
   "account_spki_sha256": "80f52cd2fc60295d2c562a6dccf92446dba7b3ce50f0426275891463faddc146",
   "generated_leaf_spki_sha256": "52ae04f2903efc3f9e0ab35cc76f04b55d3351e3895c3dd198b8c9ed50c5f7c5"
  },
- "external_checks": [],
+ "external_checks": [
+  {
+   "check": "version",
+   "implementation": "openssl-3.5.5",
+   "outcome": "pass",
+   "target": "openssl"
+  },
+  {
+   "check": "mixed_chain",
+   "implementation": "openssl-3.5.5",
+   "outcome": "pass",
+   "target": "openssl"
+  },
+  {
+   "check": "s_client",
+   "implementation": "openssl-3.5.5",
+   "observed": {
+    "alpn": "http/1.1",
+    "anchor_der_sha256": "1bbf0282477016d49ddcf087a1a4aa7880712cedf1aaaf36b927de4cac03b7f1",
+    "chain": [
+     {
+      "der_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8",
+      "public_key_alg": "ML-DSA-65",
+      "signature_alg": "ML-DSA-87"
+     },
+     {
+      "der_sha256": "858fe675d3e2f4f8a56cc3548a618bc84621026fa71736832bc69afd58e211fe",
+      "public_key_alg": "ML-DSA-87",
+      "signature_alg": "ML-DSA-87"
+     }
+    ],
+    "cipher_suite": "0x1302",
+    "cv_scheme": "0x0905",
+    "group": "0x11ec",
+    "verified_name": "cat.test",
+    "version": "0x0304"
+   },
+   "outcome": "pass",
+   "target": "cat.test"
+  },
+  {
+   "check": "s_client",
+   "implementation": "openssl-3.5.5",
+   "observed": {
+    "alpn": "http/1.1",
+    "anchor_der_sha256": "1bbf0282477016d49ddcf087a1a4aa7880712cedf1aaaf36b927de4cac03b7f1",
+    "chain": [
+     {
+      "der_sha256": "2b0f016013c17cb2707f44a2eba44632eef4057307fd6e55b3ec578229559590",
+      "public_key_alg": "ML-DSA-65",
+      "signature_alg": "ML-DSA-87"
+     },
+     {
+      "der_sha256": "858fe675d3e2f4f8a56cc3548a618bc84621026fa71736832bc69afd58e211fe",
+      "public_key_alg": "ML-DSA-87",
+      "signature_alg": "ML-DSA-87"
+     }
+    ],
+    "cipher_suite": "0x1302",
+    "cv_scheme": "0x0905",
+    "group": "0x11ec",
+    "verified_name": "example.test",
+    "version": "0x0304"
+   },
+   "outcome": "pass",
+   "target": "example.test"
+  },
+  {
+   "check": "verify_chain",
+   "implementation": "openssl-3.5.5",
+   "observed": {
+    "anchor_der_sha256": "1bbf0282477016d49ddcf087a1a4aa7880712cedf1aaaf36b927de4cac03b7f1",
+    "chain": [
+     {
+      "der_sha256": "2b0f016013c17cb2707f44a2eba44632eef4057307fd6e55b3ec578229559590",
+      "public_key_alg": "ML-DSA-65",
+      "signature_alg": "ML-DSA-87"
+     },
+     {
+      "der_sha256": "858fe675d3e2f4f8a56cc3548a618bc84621026fa71736832bc69afd58e211fe",
+      "public_key_alg": "ML-DSA-87",
+      "signature_alg": "ML-DSA-87"
+     }
+    ],
+    "verified_name": "example.test"
+   },
+   "outcome": "pass",
+   "target": "enrolled_chain"
+  }
+ ],
+ "failures": [],
  "fingerprint_observations": [
   {
    "der_sha256": "2b0f016013c17cb2707f44a2eba44632eef4057307fd6e55b3ec578229559590",
@@ -720,105 +675,628 @@
    "where": "health_client_validated"
   }
  ],
+ "handshakes": [
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40001",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "client",
+   "peer": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8"
+   },
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40001",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40002",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "client",
+   "peer": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8"
+   },
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40002",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40003",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "client",
+   "peer": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8"
+   },
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40003",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40004",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "client",
+   "peer": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8"
+   },
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40004",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40005",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "client",
+   "peer": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8"
+   },
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40005",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40006",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "client",
+   "peer": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8"
+   },
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40006",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40007",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "client",
+   "peer": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8"
+   },
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40007",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40008",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "client",
+   "peer": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8"
+   },
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40008",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40009",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "client",
+   "peer": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "cat.test",
+    "leaf_sha256": "c3d0d3024c949a27325ecb9fecfc4b41d865900276cd9fc6abcb211c93203ad8"
+   },
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40009",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40010",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "client",
+   "peer": {
+    "anchor_spki_sha256": "c898a80c9fb3c1043862ac9f450e19b26b98f18ca84abcbe2d72863ebfc04042",
+    "expected": "example.test",
+    "leaf_sha256": "2b0f016013c17cb2707f44a2eba44632eef4057307fd6e55b3ec578229559590"
+   },
+   "server_role": "origin",
+   "sni": "example.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c40010",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "server_role": "origin",
+   "sni": "example.test",
+   "source": "fixture",
+   "version": "0x0304"
+  }
+ ],
  "health": {
   "accepted": true,
   "body_sha256": "a7da1c82071fcb5083f8f17b57a353859f61dcb25e2f81f753f62198230c9c40",
   "conn_id": "c40010",
   "status": 200
  },
- "http": [
+ "http_deliveries": [
   {
    "conn_id": "c40001",
-   "delivered": true,
    "method": "GET",
+   "operation": "directory",
+   "outcome": "received",
+   "resource": {
+    "kind": "none"
+   },
    "route": "/directory",
    "seq": 1,
+   "server_role": "ca",
    "status": 200,
    "version": "HTTP/1.1"
   },
   {
    "conn_id": "c40002",
-   "delivered": true,
    "method": "HEAD",
+   "operation": "new_nonce",
+   "outcome": "received",
+   "resource": {
+    "kind": "none"
+   },
    "route": "/acme/new-nonce",
    "seq": 2,
+   "server_role": "ca",
    "status": 200,
    "version": "HTTP/1.1"
   },
   {
    "conn_id": "c40003",
-   "delivered": true,
    "method": "POST",
+   "operation": "new_account",
+   "outcome": "received",
+   "resource": {
+    "id": "a1",
+    "kind": "account"
+   },
    "route": "/acme/new-account",
    "seq": 3,
+   "server_role": "ca",
    "status": 201,
    "version": "HTTP/1.1"
   },
   {
    "conn_id": "c40004",
-   "delivered": true,
    "method": "POST",
+   "operation": "new_order",
+   "outcome": "received",
+   "resource": {
+    "id": "o1",
+    "kind": "order"
+   },
    "route": "/acme/new-order",
    "seq": 4,
+   "server_role": "ca",
    "status": 201,
    "version": "HTTP/1.1"
   },
   {
    "conn_id": "c40005",
-   "delivered": true,
    "method": "POST",
+   "operation": "get_authz",
+   "outcome": "received",
    "post_as_get": true,
+   "resource": {
+    "id": "z1",
+    "kind": "authz"
+   },
    "route": "/acme/authz/{id}",
    "seq": 5,
+   "server_role": "ca",
    "status": 200,
    "version": "HTTP/1.1"
   },
   {
    "conn_id": "c40006",
-   "delivered": true,
    "method": "POST",
+   "operation": "challenge_ack",
+   "outcome": "received",
    "post_as_get": false,
+   "resource": {
+    "id": "h1",
+    "kind": "challenge"
+   },
    "route": "/acme/chall/{id}",
    "seq": 6,
+   "server_role": "ca",
    "status": 200,
    "version": "HTTP/1.1"
   },
   {
    "conn_id": "c40007",
-   "delivered": true,
    "method": "POST",
+   "operation": "get_order",
+   "outcome": "received",
    "post_as_get": true,
+   "resource": {
+    "id": "o1",
+    "kind": "order"
+   },
    "route": "/acme/order/{id}",
    "seq": 7,
+   "server_role": "ca",
    "status": 200,
    "version": "HTTP/1.1"
   },
   {
    "conn_id": "c40008",
-   "delivered": true,
    "method": "POST",
+   "operation": "finalize",
+   "outcome": "received",
    "post_as_get": false,
+   "resource": {
+    "id": "o1",
+    "kind": "order"
+   },
    "route": "/acme/order/{id}/finalize",
    "seq": 8,
+   "server_role": "ca",
    "status": 200,
    "version": "HTTP/1.1"
   },
   {
    "conn_id": "c40009",
-   "delivered": true,
    "method": "POST",
+   "operation": "get_cert",
+   "outcome": "received",
    "post_as_get": true,
+   "resource": {
+    "id": "k1",
+    "kind": "cert"
+   },
    "route": "/acme/cert/{id}",
    "seq": 9,
+   "server_role": "ca",
    "status": 200,
    "version": "HTTP/1.1"
   },
   {
    "conn_id": "c40010",
-   "delivered": true,
    "method": "GET",
+   "operation": "health",
+   "outcome": "received",
+   "resource": {
+    "kind": "none"
+   },
    "route": "/health",
    "seq": 10,
+   "server_role": "origin",
+   "status": 200,
+   "version": "HTTP/1.1"
+  }
+ ],
+ "http_responses": [
+  {
+   "conn_id": "c40001",
+   "disposition": "sent",
+   "method": "GET",
+   "operation": "directory",
+   "resource": {
+    "kind": "none"
+   },
+   "route": "/directory",
+   "seq": 1,
+   "server_role": "ca",
+   "status": 200,
+   "version": "HTTP/1.1"
+  },
+  {
+   "conn_id": "c40002",
+   "disposition": "sent",
+   "method": "HEAD",
+   "operation": "new_nonce",
+   "resource": {
+    "kind": "none"
+   },
+   "route": "/acme/new-nonce",
+   "seq": 2,
+   "server_role": "ca",
+   "status": 200,
+   "version": "HTTP/1.1"
+  },
+  {
+   "conn_id": "c40003",
+   "disposition": "sent",
+   "method": "POST",
+   "operation": "new_account",
+   "resource": {
+    "id": "a1",
+    "kind": "account"
+   },
+   "route": "/acme/new-account",
+   "seq": 3,
+   "server_role": "ca",
+   "status": 201,
+   "version": "HTTP/1.1"
+  },
+  {
+   "conn_id": "c40004",
+   "disposition": "sent",
+   "method": "POST",
+   "operation": "new_order",
+   "resource": {
+    "id": "o1",
+    "kind": "order"
+   },
+   "route": "/acme/new-order",
+   "seq": 4,
+   "server_role": "ca",
+   "status": 201,
+   "version": "HTTP/1.1"
+  },
+  {
+   "conn_id": "c40005",
+   "disposition": "sent",
+   "method": "POST",
+   "operation": "get_authz",
+   "post_as_get": true,
+   "resource": {
+    "id": "z1",
+    "kind": "authz"
+   },
+   "route": "/acme/authz/{id}",
+   "seq": 5,
+   "server_role": "ca",
+   "status": 200,
+   "version": "HTTP/1.1"
+  },
+  {
+   "conn_id": "c40006",
+   "disposition": "sent",
+   "method": "POST",
+   "operation": "challenge_ack",
+   "post_as_get": false,
+   "resource": {
+    "id": "h1",
+    "kind": "challenge"
+   },
+   "route": "/acme/chall/{id}",
+   "seq": 6,
+   "server_role": "ca",
+   "status": 200,
+   "version": "HTTP/1.1"
+  },
+  {
+   "conn_id": "c40007",
+   "disposition": "sent",
+   "method": "POST",
+   "operation": "get_order",
+   "post_as_get": true,
+   "resource": {
+    "id": "o1",
+    "kind": "order"
+   },
+   "route": "/acme/order/{id}",
+   "seq": 7,
+   "server_role": "ca",
+   "status": 200,
+   "version": "HTTP/1.1"
+  },
+  {
+   "conn_id": "c40008",
+   "disposition": "sent",
+   "method": "POST",
+   "operation": "finalize",
+   "post_as_get": false,
+   "resource": {
+    "id": "o1",
+    "kind": "order"
+   },
+   "route": "/acme/order/{id}/finalize",
+   "seq": 8,
+   "server_role": "ca",
+   "status": 200,
+   "version": "HTTP/1.1"
+  },
+  {
+   "conn_id": "c40009",
+   "disposition": "sent",
+   "method": "POST",
+   "operation": "get_cert",
+   "post_as_get": true,
+   "resource": {
+    "id": "k1",
+    "kind": "cert"
+   },
+   "route": "/acme/cert/{id}",
+   "seq": 9,
+   "server_role": "ca",
+   "status": 200,
+   "version": "HTTP/1.1"
+  },
+  {
+   "conn_id": "c40010",
+   "disposition": "sent",
+   "method": "GET",
+   "operation": "health",
+   "resource": {
+    "kind": "none"
+   },
+   "route": "/health",
+   "seq": 1,
+   "server_role": "origin",
    "status": 200,
    "version": "HTTP/1.1"
   }
@@ -865,17 +1343,35 @@
   ],
   "profile": {
    "deviations": [
-    "tls-no-hrr",
-    "tls-no-keyupdate",
-    "tls-single-suite-group-scheme",
-    "acme-no-post-as-get-directory-newnonce",
-    "acme-no-es256",
-    "acme-no-revoke-keychange-contact",
-    "acme-one-identifier",
-    "x509-byte-equal-names",
-    "http-one-request-per-connection"
+    "D-T1",
+    "D-T2",
+    "D-T3",
+    "D-T4",
+    "D-T5",
+    "D-T6",
+    "D-T7",
+    "D-T8",
+    "D-T9",
+    "D-A1",
+    "D-A2",
+    "D-A3",
+    "D-A4",
+    "D-A5",
+    "D-A6",
+    "D-X1",
+    "D-X2",
+    "D-X3",
+    "D-X4",
+    "D-X5",
+    "D-H1",
+    "D-H2",
+    "D-H3",
+    "D-H4",
+    "D-H5",
+    "D-P1"
    ],
-   "id": "rattle-cat-phase1-v1"
+   "id": "rattle-cat-phase1",
+   "revision": 5
   },
   "provider": "fixture",
   "rattle": {
@@ -893,5 +1389,5 @@
   "scenario": "success",
   "started_utc": "2026-12-20T00:00:00Z"
  },
- "schema_version": 1
+ "schema_version": 2
 }
