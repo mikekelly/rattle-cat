@@ -8,7 +8,8 @@ theorems). Verdict: `~/code/rattle-http/tools/slice-lock 8-15 -- bash -c 'bazel 
 `proved = False`, no raised step limit, no `prove!`. Every law over runs has the premise
 `bootstrap cfg root inter leaf ider ≡ Some s0` and holds for every configuration and every finite
 list `es` of `(input, now)` events, the signer's inputs among them. H1's `sign_actions` is A-CR1's
-(count of `Invoked(op)`): **H1 is conditional on A-CR1's approval** (Astra B4).
+(count of `Invoked(op)`), which INTERFACES I4 adopted when A-CR1 was approved in CR-1 (rattle-http
+`6b82fbb`); H1 is therefore proved for the frozen definition.
 
 ### A.1 Theorems (`acme/laws/specs/Laws.antt` unless noted)
 
