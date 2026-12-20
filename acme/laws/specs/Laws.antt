@@ -8,9 +8,10 @@ from RattleGenerated.Prelude use
     ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?
-from Rattle.cat_acme_twin.specs.State use Config, Op, State
+from Rattle.cat_acme_twin.specs.State use Config, DenyAll, Op, State
 from Rattle.cat_acme_twin.specs.Op use actions, successes
 from Rattle.cat_acme_twin.specs.Acme use Event, bootstrap, run
+from Rattle.cat_acme_laws.specs.Deny use Inv8, approves, inv8-all
 from Rattle.cat_acme_laws.specs.Inv1 use Inv1, OpOk, bootstrap-is, inv1-all, inv1-bootstrap, oid
 
 -- H1: for every operation (its id is its index i), at every state reached:
@@ -30,3 +31,13 @@ H1 cfg root inter leaf s0 es b i p e =
         inv1-all cfg s0 es (rw (bootstrap-is cfg root inter leaf s0 b) (inv1-bootstrap root inter leaf)) in
   let k : OpOk (run cfg s0 es) i p = inv.0 i p e in
   (k.4, k.5, k.2, omega only (k.0), k.1, k.3)
+
+-- H8 (first half): under `DenyAll`, every operation has sign_effects_emitted 0, at every state
+-- reached, with no premise on the inputs.
+pub H8-no-sign : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → cfg.policy ≡ DenyAll → bootstrap cfg root inter leaf ≡ Some s0
+  → (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → p.emitted ≡ 0
+H8-no-sign cfg root inter leaf s0 es d b i p e =
+  let start : Inv8 cfg s0 = λ j x f. absurd (grind only (bootstrap-is cfg root inter leaf s0 b, f)) in
+  let k : (eqb p.emitted 0 || approves cfg.policy) ≡ true = inv8-all cfg s0 es start i p e in
+  grind only (k, d)

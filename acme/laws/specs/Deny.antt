@@ -1,0 +1,75 @@
+-- H8's first half: under `DenyAll` no operation ever has a `Sign` emitted. The invariant: each
+-- operation has emitted 0, or the policy is `ApproveAll`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.Bool use eqb-eq-true_iff
+from native.List use get_elem?, set, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_twin.specs.State use
+    ApproveAll, ChallengeId, Config, Csr, CsrError, Decision, DenyAll, Op, OpId, Policy, State
+from Rattle.cat_acme_twin.specs.Op use
+    Completion, Finding, OpInput, PolicyLost, PolicyResult, Reconcile, SignCompleted, SignExecuted,
+    SignNotExecuted, SignerInput, op_step, signer_step
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, bootstrap,
+    bootstrap_state, challenge_result, dispatch, expire, request, run, step
+from Rattle.cat_acme_laws.specs.Inv1 use
+    bootstrap-is, chal-frame, input_op, op-len, op-other, req-new, req-old
+
+abbrev pub approves : Policy → Bool
+approves ApproveAll = true
+approves DenyAll = false
+
+abbrev pub Inv8 : Config → State → Type 0
+Inv8 cfg s = (i : ℕ) (p : Op) → get_elem? s.ops i ≡ Some p → (eqb p.emitted 0 || approves cfg.policy) ≡ true
+
+pub inv8-request : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → Inv8 cfg s → Inv8 cfg (request cfg s q c now).0
+inv8-request cfg s q c now inv i p e =
+  let cases : (i < length s.ops) ⊎ (length s.ops ≤ i) = omega in
+  elim cases [
+      inl lt ↦ inv i p (sym (req-old cfg s q c now i lt) ∙ e)
+    | inr ge ↦ grind only ((req-new cfg s q c now i p ge e).1) ]
+
+pub signer-ops : (s : State) (i : SignerInput) → (signer_step s i).0.ops ≡ s.ops
+signer-ops s i = grind_qf
+
+pub op-self8 : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) (p p' : Op)
+  → get_elem? s.ops (input_op i).ix ≡ Some p → (eqb p.emitted 0 || approves cfg.policy) ≡ true
+  → get_elem? (op_step cfg s i t).0.ops (input_op i).ix ≡ Some p'
+  → (eqb p'.emitted 0 || approves cfg.policy) ≡ true
+op-self8 cfg s (PolicyResult o d) t p p' e old e' = grind (at_set_same, at_bound)
+op-self8 cfg s (PolicyLost o) t p p' e old e' = grind (at_set_same, at_bound)
+op-self8 cfg s (SignExecuted o) t p p' e old e' = grind (at_set_same, at_bound)
+op-self8 cfg s (SignNotExecuted o) t p p' e old e' = grind (at_set_same, at_bound)
+op-self8 cfg s (SignCompleted o c) t p p' e old e' = grind (at_set_same, at_bound)
+op-self8 cfg s (Reconcile o f) t p p' e old e' = grind (at_set_same, at_bound)
+
+pub inv8-op : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) → Inv8 cfg s → Inv8 cfg (op_step cfg s i t).0
+inv8-op cfg s i t inv j p' e' = go (eqb (input_op i).ix j) refl
+  where
+    go : (b : Bool) → eqb (input_op i).ix j ≡ b → (eqb p'.emitted 0 || approves cfg.policy) ≡ true
+    go true q =
+      let jq : (input_op i).ix ≡ j = (eqb-eq-true_iff (input_op i).ix j).0 q in
+      subst (λ k. get_elem? (op_step cfg s i t).0.ops k ≡ Some p' → (eqb p'.emitted 0 || approves cfg.policy) ≡ true) jq
+        (λ e2.
+          let below : (input_op i).ix < length s.ops =
+                omega only (at_bound (op_step cfg s i t).0.ops (input_op i).ix e2, op-len cfg s i t) in
+          let found : (x : Op) × (get_elem? s.ops (input_op i).ix ≡ Some x) = has_some s.ops (input_op i).ix below in
+          op-self8 cfg s i t found.0 p' found.1 (inv (input_op i).ix found.0 found.1) e2)
+        e'
+    go false q = inv j p' (sym (op-other cfg s i t j q) ∙ e')
+
+pub inv8-dispatch : (cfg : Config) (s : State) (i : Input) (now : ℕ) → Inv8 cfg s → Inv8 cfg (dispatch cfg s i now).0
+inv8-dispatch cfg s (Request q c) now inv = inv8-request cfg s q c now inv
+inv8-dispatch cfg s (ChallengeResult c n v) now inv = rw ((chal-frame s c n v now).0) inv
+inv8-dispatch cfg s (OpIn i) now inv = inv8-op cfg s i now inv
+inv8-dispatch cfg s (SignerIn i) now inv = rw (signer-ops s i) inv
+
+pub inv8-all : (cfg : Config) (s : State) (es : List Event) → Inv8 cfg s → Inv8 cfg (run cfg s es)
+inv8-all cfg s [] inv = inv
+inv8-all cfg s (e ∷ es) inv = inv8-all cfg (step cfg s e.input e.now).0 es (inv8-dispatch cfg (expire e.now s) e.input e.now inv)

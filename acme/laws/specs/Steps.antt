@@ -1,0 +1,128 @@
+-- The step lemmas of §A.5: H3 (stale inputs are no-ops), H9 (replies only to the owner) and H10
+-- (finalize refusals change nothing but expiry). Each holds at every state, reachable or not.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.List use get_elem?, set, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other
+from Rattle.cat_acme_twin.specs.State use
+    AccountId, AccountR, AuthzR, CertR, ChallengeR, Config, Created201, Applied, NoReply, Csr, CsrError, CsrFault, Fail,
+    HttpReply, Ok200, OpId, OrderId, OrderListR, OrderR, Outcome, Reply, Resource, Stale, StaleReason,
+    State, badCSR, orderNotReady, order_at, op_at, Order, unauthorized
+from Rattle.cat_acme_twin.specs.Op use Effect, OpInput, op_step
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ByAccount, ChallengeResult, Finalize, Input, NewAccountKey, OpIn, Request, Operation,
+    NewAccount, NewOrder, GetAccount, GetOrders, GetOrder, GetAuthz, GetChallenge, RespondChallenge,
+    GetCert, OtherOperation, account_known,
+    SignerIn, Validity, expire, open_stage, order_is_ready, owner_of_authz, owner_of_cert,
+    owner_of_challenge, same_account, step
+from Rattle.cat_acme_laws.specs.Inv1 use input_op
+
+-- H3: an input that is stale changes nothing (but expiry at its own time) and emits nothing.
+pub H3-stale-no-op : (cfg : Config) (s : State) (i : Input) (now : ℕ) (r : StaleReason)
+  → (step cfg s i now).2 ≡ Stale r
+  → ((step cfg s i now).0 ≡ expire now s) × ((step cfg s i now).1 ≡ [])
+H3-stale-no-op cfg s i now r e = (grind_qf only (e), grind_qf only (e))
+
+abbrev pub is_stale : Outcome → Bool
+is_stale (Reply r) = false
+is_stale NoReply = false
+is_stale Applied = false
+is_stale (Stale r) = true
+
+abbrev pub op_open : State → OpId → Bool
+op_open s o = elim (op_at s o) [ None ↦ false | Some p ↦ open_stage p.stage ]
+
+-- H3: an input naming an operation changes the state only if that operation is outstanding
+-- (policy pending, signing, executed or uncertain); otherwise it is stale.
+pub H3-only-outstanding : (cfg : Config) (s : State) (i : OpInput) (now : ℕ)
+  → op_open (expire now s) (input_op i) ≡ false
+  → ((step cfg s (OpIn i) now).0 ≡ expire now s) × ((step cfg s (OpIn i) now).1 ≡ [])
+    × (is_stale (step cfg s (OpIn i) now).2 ≡ true)
+H3-only-outstanding cfg s i now h = (grind_qf only (h), grind_qf only (h), grind_qf only (h))
+
+-- The resource that a reply names, if any.
+abbrev pub named : HttpReply → Option Resource
+named (Ok200 x) = Some x
+named (Created201 x) = Some x
+named (Fail n p) = None
+
+abbrev pub owner_is : AccountId → Option AccountId → Bool
+owner_is a None = false
+owner_is a (Some b) = same_account a b
+
+-- Whether account a owns resource x at state s.
+abbrev pub owns : State → AccountId → Resource → Bool
+owns s a (AccountR b) = same_account a b
+owns s a (OrderListR b) = same_account a b
+owns s a (OrderR o) = owner_is a (elim (order_at s o) [ None ↦ None | Some x ↦ Some x.account ])
+owns s a (AuthzR z) = owner_is a (owner_of_authz s z)
+owns s a (ChallengeR c) = owner_is a (owner_of_challenge s c)
+owns s a (CertR k) = owner_is a (owner_of_cert s k)
+
+-- H9: a reply to an account's request names only a resource that the account owns, in the state
+-- that the reply is rendered from.
+pub H9-owner-only : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (a : AccountId) (r : HttpReply) (x : Resource)
+  → q.principal ≡ ByAccount a → (step cfg s (Request q c) now).2 ≡ Reply r → named r ≡ Some x
+  → owns (step cfg s (Request q c) now).0 a x ≡ true
+H9-owner-only cfg s q c now a r x hp he hn = grind (at_end, at_front, at_set_same, at_set_other, at_bound, lengths)
+
+-- The resource an operation acts on, if any.
+abbrev pub subject : Operation → Option Resource
+subject NewAccount = None
+subject (NewOrder ns) = None
+subject (GetAccount b) = Some (AccountR b)
+subject (GetOrders b) = Some (OrderListR b)
+subject (GetOrder o) = Some (OrderR o)
+subject (GetAuthz z) = Some (AuthzR z)
+subject (GetChallenge c) = Some (ChallengeR c)
+subject (RespondChallenge c) = Some (ChallengeR c)
+subject (GetCert k) = Some (CertR k)
+subject (Finalize o der) = Some (OrderR o)
+subject OtherOperation = None
+
+abbrev pub is_some : Option AccountId → Bool
+is_some None = false
+is_some (Some b) = true
+
+-- Whether resource x exists at s.
+abbrev pub exists : State → Resource → Bool
+exists s (AccountR b) = account_known s b
+exists s (OrderListR b) = account_known s b
+exists s (OrderR o) = is_some (elim (order_at s o) [ None ↦ None | Some x ↦ Some x.account ])
+exists s (AuthzR z) = is_some (owner_of_authz s z)
+exists s (ChallengeR c) = is_some (owner_of_challenge s c)
+exists s (CertR k) = is_some (owner_of_cert s k)
+
+-- H9: ownership is checked before any status is disclosed: a request from an account on an
+-- existing resource that it does not own gets `403 unauthorized` and changes nothing (but expiry),
+-- whatever the resource's status (a finalize of another account's order included).
+pub H9-before-status : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (a : AccountId) (x : Resource)
+  → q.principal ≡ ByAccount a → subject q.operation ≡ Some x
+  → exists (expire now s) x ≡ true → owns (expire now s) a x ≡ false
+  → step cfg s (Request q c) now ≡ (expire now s, [], Reply (Fail 403 unauthorized))
+H9-before-status cfg s q c now a x hp hs he ho = grind_qf only (hp, hs, he, ho)
+
+-- H10: a finalize on an existing order of the principal's that is not `ready` (after expiry at
+-- `now`) gets `403 orderNotReady` and changes nothing but expiry.
+pub H10-not-ready : (cfg : Config) (s : State) (a : AccountId) (o : OrderId) (der : List ℕ)
+  (c : Option (Result Csr CsrError)) (now : ℕ) (x : Order)
+  → order_at (expire now s) o ≡ Some x → same_account a x.account ≡ true → order_is_ready x.status ≡ false
+  → step cfg s (Request (record { principal = ByAccount a; operation = Finalize o der }) c) now
+    ≡ (expire now s, [], Reply (Fail 403 orderNotReady))
+H10-not-ready cfg s a o der c now x ho hw hr = grind_qf only (ho, hw, hr)
+
+-- H10: a `badCSR` changes nothing but expiry, and the order stays `ready`.
+pub H10-bad-csr : (cfg : Config) (s : State) (a : AccountId) (o : OrderId) (der : List ℕ)
+  (c : Option (Result Csr CsrError)) (now : ℕ) (f : CsrFault)
+  → (step cfg s (Request (record { principal = ByAccount a; operation = Finalize o der }) c) now).2
+    ≡ Reply (Fail 400 (badCSR f))
+  → ((step cfg s (Request (record { principal = ByAccount a; operation = Finalize o der }) c) now).0 ≡ expire now s)
+    × ((step cfg s (Request (record { principal = ByAccount a; operation = Finalize o der }) c) now).1 ≡ [])
+    × (elim (order_at (expire now s) o) [ None ↦ false | Some x ↦ order_is_ready x.status ] ≡ true)
+H10-bad-csr cfg s a o der c now f e = (grind_qf only (e), grind_qf only (e), grind_qf only (e))
