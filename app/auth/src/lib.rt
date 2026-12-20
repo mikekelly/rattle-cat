@@ -152,8 +152,10 @@ pub enum Refusal {
     BadSignatureAlgorithm,
     /// row 7: 400 `badPublicKey`
     BadPublicKey,
-    /// rows 9 and 11: 401 `unauthorized` with `WWW-Authenticate`
+    /// row 11: 401 `unauthorized` with `WWW-Authenticate` ("signature does not verify")
     Unauthorized,
+    /// row 9: 401 `unauthorized` with `WWW-Authenticate` ("URL mismatch"; F-M5, additive)
+    WrongUrl,
     /// row 10: 400 `accountDoesNotExist`
     AccountDoesNotExist,
     /// the dispatch's log was full: 500 `serverInternal`
@@ -282,7 +284,7 @@ fn from_jws(e: JwsError) -> Refusal
         JwsError::Malformed => Refusal::Malformed,
         JwsError::BadSignatureAlgorithm => Refusal::BadSignatureAlgorithm,
         JwsError::BadPublicKey => Refusal::BadPublicKey,
-        JwsError::WrongUrl => Refusal::Unauthorized,
+        JwsError::WrongUrl => Refusal::WrongUrl,
         JwsError::AccountDoesNotExist => Refusal::AccountDoesNotExist,
         JwsError::BadSignature => Refusal::Unauthorized,
         JwsError::LogFull => Refusal::ServerInternal,

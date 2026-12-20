@@ -5,7 +5,8 @@
 //! lands, F-M5); payloads are JSON, decoded by `cat_wire`'s proved JSON reader (`JsonPayloads`).
 //! Tested by tests/memrun.py.
 //!
-//! The first line is `config POLICY VALIDATION INJECT T0`: POLICY `approve` or `deny`,
+//! The first line is `config POLICY VALIDATION INJECT T0 [c|fixture]`: JWS through C
+//! (`cat_jose_c::CJose`, the default) or the test-only fixture; POLICY `approve` or `deny`,
 //! VALIDATION `valid` or `invalid`, INJECT `none` or an ACME.md point (`before_authenticate`,
 //! `after_nonce_invalidate`, `before_reservation`, `after_reservation`, `after_signing`,
 //! `response_delivery`, `challenge_validation`), T0 decimal seconds. It answers `ok` and the
@@ -20,19 +21,23 @@
 //!   `faulted` (dropped by the injected fault), `lost` (the response was produced and not
 //!   delivered), `dropped` (no response nonce).
 //! - `client`: F's ACME client (`cat_client`) drives the whole enrollment (see `run_client`).
+//! - `prev-nonce`: the next POST uses the nonce of the last one (is it still usable?).
+//! - `dup-payload PATH`, `extra-header PATH`, `bad-alg PATH`: C-CR4's integration cases (C mode).
 //! - `post PATH TEXT`: a POST with that exact payload (`_` for the empty one).
 //! - `counters O`: `counters O E/A/S/G/C/K` (emitted/actions/successes/signatures/commits/acks of
 //!   operation O, the twin's `counters`), the number of `transition` calls, A's next
 //!   intermediate serial and the number of issued serials.
 //! - `validate run|other`: the last downloaded chain through B's `validate_server` for
 //!   `example.test`, under this run's root or another bootstrap's: `valid` or `refused KIND`.
-//! - `der K`: `der K FINGERPRINT` of the CA's committed DER (SHAKE-256, 32 bytes, hex).
+//! - `der K`: `der K FINGERPRINT` of the CA's committed DER (SHA-256, hex).
+//! - `keyauth`: whether the CA's validation received this client's key authorization.
 //! - `show`: the last delivered response on one line (`STATUS REASON | NAME: VALUE | … | BODY`,
 //!   the body's newlines as `\\n`, the `Date` value as `DATE`), for docs/WIRE.md's examples.
 
 use cat_dispatch::{Ca, Clock, Dispatched, Inject, Validation};
 use cat_jose_api::{Jose, SignKey};
 use cat_jose_fixture::FixtureJose;
+use cat_jose_c::CJose;
 use cat_wire::payloads::JsonPayloads;
 use cat_wire::encode::JsonEncoder;
 use cat_wire::pem::PemDecoder;
@@ -65,10 +70,16 @@ struct Party {
     kid: Option<Vec<u8>>,
 }
 
-struct World {
+struct World<J: Jose> {
     ca: Ca,
     ids: LogIds,
-    jose: FixtureJose,
+    jose: J,
+    /// The fixture's JWS carries the nonce's 16 raw bytes; C's, the `Replay-Nonce` text.
+    raw_nonce: bool,
+    /// The nonce of the last POST (for `prev-nonce`).
+    used: Option<Vec<u8>>,
+    /// The last challenge token a response showed (base64url).
+    token: Option<Vec<u8>>,
     dec: JsonPayloads,
     nonces: FixtureNonces,
     entropy: FixtureEntropy,
@@ -271,10 +282,12 @@ fn pem_chain(text: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
+/// SHA-256 (C's `sha2::sha256`), hex.
 fn fingerprint(out: &mut Vec<u8>, der: &[u8]) {
-    let mut h = [0u8; 32];
-    sha3::shake256(der, &mut h);
-    hex(out, &h);
+    match cat_wire::sha256(der) {
+        Some(h) => hex(out, &h),
+        None => out.extend_from_slice(b"too-long"),
+    }
 }
 
 /// The last delivered response, on one line: `STATUS REASON | NAME: VALUE | … | BODY`, with
@@ -309,7 +322,7 @@ fn status_word(out: &mut Vec<u8>, n: u16) {
     cat_wire::text::push_decimal(out, n as u64);
 }
 
-impl World {
+impl<J: Jose> World<J> {
     fn st(&self) -> &cat_acme::State {
         match self.ca.state() {
             Some(s) => s,
@@ -320,8 +333,9 @@ impl World {
     fn post_request(&mut self, path: &[u8], payload: &[u8]) -> Option<Request> {
         let nonce = match &self.nonce {
             Some(n) => copy(n.as_slice()),
-            None => copy(&[0u8; 16]),
+            None => if self.raw_nonce { copy(&[0u8; 16]) } else { copy(b"AAAAAAAAAAAAAAAAAAAAAA") },
         };
+        self.used = Some(copy(nonce.as_slice()));
         let mut url = copy(BASE);
         url.extend_from_slice(path);
         let p = &self.parties[self.current];
@@ -427,11 +441,18 @@ impl World {
                         out.extend_from_slice(name);
                     }
                 }
+                if let Some(t) = json_str(r.body.as_slice(), b"token") {
+                    self.token = Some(copy(t));
+                }
                 let n = count_header(&r, b"Replay-Nonce");
                 out.extend_from_slice(if n == 1 { b" nonce=yes" } else if n == 0 { b" nonce=no" } else { b" nonce=many" });
                 if let Some(v) = header(&r, b"Replay-Nonce") {
-                    if let Some(raw) = cat_wire::text::b64url_decode(v) {
-                        self.nonce = Some(raw);
+                    if self.raw_nonce {
+                        if let Some(raw) = cat_wire::text::b64url_decode(v) {
+                            self.nonce = Some(raw);
+                        }
+                    } else {
+                        self.nonce = Some(copy(v));
                     }
                 }
                 Some(r)
@@ -514,7 +535,7 @@ impl World {
                     match self.exchange(&http) {
                         Ok(r) => {
                             status_word(out, r.status);
-                            let reply = decode_reply(&r);
+                            let reply = decode_reply(&r, self.raw_nonce);
                             let mut rlog = sig::new_log(&mut self.ids);
                             let t = self.clock.t;
                             let _ = c.on_reply(&peer, reply, &pem, &mut rlog, t);
@@ -599,6 +620,77 @@ impl World {
         }
         if cmd == b"client" {
             return self.run_client(out);
+        }
+        if cmd == b"keyauth" {
+            // The key authorization the CA's validation received, against the client's own:
+            // the last token, ".", the thumbprint of this client's account key (C's).
+            let tok = match &self.token { Some(t) => copy(t.as_slice()), None => return false };
+            let raw = match cat_wire::text::b64url_decode(tok.as_slice()) { Some(r) => r, None => return false };
+            let pk = self.parties[self.current].account.public_key().to_bytes();
+            let mine = cat_wire::key_authorization(raw.as_slice(), &pk);
+            out.extend_from_slice(b"keyauth ");
+            match (self.ca.key_authorization(), mine) {
+                (Some(theirs), Some(m)) => {
+                    out.extend_from_slice(if theirs == m.as_slice() { b"match=yes len=" } else { b"match=no len=" });
+                    cat_wire::text::push_decimal(out, theirs.len() as u64);
+                }
+                _ => out.extend_from_slice(b"none"),
+            }
+            return true;
+        }
+        if cmd == b"prev-nonce" {
+            self.nonce = match &self.used {
+                Some(n) => Some(copy(n.as_slice())),
+                None => return false,
+            };
+            out.extend_from_slice(b"prev-nonce");
+            return true;
+        }
+        if cmd == b"dup-payload" || cmd == b"extra-header" || cmd == b"bad-alg" {
+            // C-CR4's integration cases (rattle-http WORKSTREAMS.md): a POST-as-GET of PATH, then
+            // a duplicate `payload`, an extra `header` member, or `alg` ES256.
+            let path = match arg(1) { Some(p) => copy(p), None => return false };
+            let mut req = match self.post_request(path.as_slice(), b"") {
+                Some(r) => r,
+                None => return false,
+            };
+            let body = copy(req.body.as_slice());
+            let n = body.len();
+            let mut nb = Vec::new();
+            if cmd == b"bad-alg" {
+                // Re-encode the protected header with another alg (the signature is unchanged).
+                let p = match json_str(body.as_slice(), b"protected") { Some(p) => copy(p), None => return false };
+                let h = match cat_wire::text::b64url_decode(p.as_slice()) { Some(h) => h, None => return false };
+                let alg: &[u8] = b"\"alg\":\"ML-DSA-65\"";
+                if h.len() < alg.len() + 1 || &h[1..1 + alg.len()] != alg {
+                    return false;
+                }
+                let mut h2 = copy(b"{\"alg\":\"ES256\"");
+                h2.extend_from_slice(&h[1 + alg.len()..]);
+                let p2 = cat_wire::text::b64url(h2.as_slice());
+                let start = 14; // `{"protected":"`
+                nb.extend_from_slice(&body[..start]);
+                nb.extend_from_slice(p2.as_slice());
+                nb.extend_from_slice(&body[start + p.len()..]);
+            } else {
+                nb.extend_from_slice(&body[..n - 1]);
+                nb.extend_from_slice(if cmd == b"dup-payload" { b",\"payload\":\"\"" } else { b",\"header\":{}" });
+                nb.push(b'}');
+            }
+            let mut fs = Vec::new();
+            fs.push(field(b"Host", AUTH));
+            fs.push(field(b"User-Agent", b"cat-memrun/1"));
+            fs.push(field(b"Content-Type", b"application/jose+json"));
+            let mut len = Vec::new();
+            cat_wire::text::push_decimal(&mut len, nb.len() as u64);
+            fs.push(field(b"Content-Length", len.as_slice()));
+            fs.push(field(b"Connection", b"close"));
+            req.fields = fs;
+            req.body = nb;
+            if let Some(r) = self.send(req, out) {
+                self.summary(out, &r, &[b"detail"]);
+            }
+            return true;
         }
         if cmd == b"show" {
             out.extend_from_slice(self.shown.as_slice());
@@ -842,7 +934,7 @@ fn json_first<'a>(body: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
 
 /// The client's view of a response (the wire decoding of a reply, Tested): status, problem type,
 /// the `Replay-Nonce`'s 16 bytes, `Location`, and the object the body holds.
-fn decode_reply(r: &Response) -> Reply {
+fn decode_reply(r: &Response, raw_nonce: bool) -> Reply {
     let body = r.body.as_slice();
     let problem = match json_str(body, b"type") {
         Some(b"urn:ietf:params:acme:error:badNonce") => CProblem::BadNonce,
@@ -851,7 +943,7 @@ fn decode_reply(r: &Response) -> Reply {
         _ => CProblem::NoProblem,
     };
     let nonce = match header(r, b"Replay-Nonce") {
-        Some(v) => cat_wire::text::b64url_decode(v),
+        Some(v) => if raw_nonce { cat_wire::text::b64url_decode(v) } else { Some(copy(v)) },
         None => None,
     };
     let location = header(r, b"Location").map(copy);
@@ -918,8 +1010,8 @@ fn party(log: &mut CryptoLog, e: &mut FixtureEntropy) -> Option<Party> {
     Some(Party { account, tls, kid: None })
 }
 
-fn start(words: &[&[u8]], out: &mut Vec<u8>) -> Option<World> {
-    if words.len() != 5 || words[0] != b"config" {
+fn start<J: Jose>(words: &[&[u8]], out: &mut Vec<u8>, jose: J, raw_nonce: bool) -> Option<World<J>> {
+    if words.len() < 5 || words[0] != b"config" {
         return None;
     }
     let policy = match words[1] {
@@ -956,7 +1048,10 @@ fn start(words: &[&[u8]], out: &mut Vec<u8>) -> Option<World> {
     Some(World {
         ca,
         ids,
-        jose: FixtureJose::new(),
+        jose,
+        raw_nonce,
+        used: None,
+        token: None,
         dec: JsonPayloads::new(),
         nonces: FixtureNonces::new(b"memrun nonces"),
         entropy: e,
@@ -988,15 +1083,33 @@ fn run(input: &[u8], out: &mut Vec<u8>) -> u8 {
         return 2;
     }
     let first = split(lines[0]);
-    let mut world = match start(first.as_slice(), out) {
-        Some(w) => w,
-        None => {
-            out.extend_from_slice(b"invalid\n");
-            return 2;
+    let fixture = first.len() == 6 && first[5] == b"fixture";
+    if first.len() > 6 || (first.len() == 6 && !fixture && first[5] != b"c") {
+        out.extend_from_slice(b"invalid\n");
+        return 2;
+    }
+    if fixture {
+        match start(first.as_slice(), out, FixtureJose::new(), true) {
+            Some(w) => drive(w, &lines[1..], out),
+            None => {
+                out.extend_from_slice(b"invalid\n");
+                2
+            }
         }
-    };
+    } else {
+        match start(first.as_slice(), out, CJose::new(), false) {
+            Some(w) => drive(w, &lines[1..], out),
+            None => {
+                out.extend_from_slice(b"invalid\n");
+                2
+            }
+        }
+    }
+}
+
+fn drive<J: Jose>(mut world: World<J>, lines: &[&[u8]], out: &mut Vec<u8>) -> u8 {
     out.push(b'\n');
-    let mut i = 1;
+    let mut i = 0;
     while i < lines.len() {
         let words = split(lines[i]);
         if !world.command(words.as_slice(), out) {

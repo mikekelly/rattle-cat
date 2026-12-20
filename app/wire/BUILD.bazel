@@ -1,8 +1,9 @@
 load("@rattle//bazel:rules.bzl", "rattle_library")
 
 # F's wire format (rattle-cat docs/PLAN-F.md §1; docs/WIRE.md; PLAN.md §R): routes, the rendering
-# of A's replies and F's refusals into a typed head and body, the text encodings (base64url, the
-# interim F-local PEM encoder until C's lands, RFC 3339, IMF-fixdate) and the payload decoders.
+# of A's replies and F's refusals into a typed head and body, the text encodings (base64url and PEM
+# by C, RFC 3339, IMF-fixdate), the payload decoders, the client's PEM chain check, SHA-256
+# fingerprints and key authorizations (C).
 rattle_library(
     name = "cat_wire",
     deps = [
@@ -11,6 +12,11 @@ rattle_library(
         "//app/auth:cat_auth",
         "//app/client:cat_client",
         "@rattle//library/std",
+        "@rattle_http_shared//rattle_http_shared",
+        "@rattle_jose//b64:jose_b64",
+        "@rattle_jose//pem:jose_pem",
+        "@rattle_jose//thumb:jose_thumb",
+        "@rattle_sha2//sha2",
     ],
     visibility = ["//visibility:public"],
 )

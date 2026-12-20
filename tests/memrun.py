@@ -5,7 +5,11 @@ C lands (F-M5); JSON payloads through `cat_wire`'s proved reader. The `client_*`
 driven by F's ACME client (`cat_client`); the others are hand scripts (negatives, injection points,
 pagination).
 
-    python3 -I tests/memrun.py [bazel-bin/app/memrun/memrun]
+    python3 -I tests/memrun.py [--fixture] [bazel-bin/app/memrun/memrun]
+
+By default every scenario runs with C (rattle-jose, through F's adapter `cat_jose_c`) on both
+sides; `--fixture` is the separate run with the test-only `cat_jose_fixture` instead (C-only
+scenarios skipped).
 
 Each scenario is a script and its expected answers (exact lines; `*` matches the rest of a line).
 The counters are the twin's `counters` of operation 0, emitted/actions/successes/signatures/
@@ -36,6 +40,8 @@ SCENARIOS = {
     "success": ("approve valid none", [
         ("directory", f"200 nonce=no newNonce={BASE}/acme/new-nonce"),
     ] + READY + [
+        # The validation received this client's key authorization (C's thumbprint): 43 + 1 + 43.
+        ("keyauth", "keyauth match=yes len=87"),
         ("finalize 0 example.test", VALID),
         ("counters 0", "counters 0 1/1/1/1/1/1 transitions=10 next_serial=3 issued=4 stored=1"),
         ("cert 0", "200 nonce=yes chain=2 leaf=*"),
@@ -192,6 +198,24 @@ SCENARIOS["pages_256"] = ("approve valid none", START + orders(256) + [
 ])
 
 
+# C-CR4's integration cases (rattle-http WORKSTREAMS.md, CR-7): one bounded parser decides both
+# the verdict and whether the nonce is identified. A duplicate `payload` is unreadable: malformed,
+# the nonce not consumed (the same nonce then works); an extra envelope member is readable:
+# malformed, the nonce consumed (badNonce after); a bad `alg` is readable: row 6, consumed.
+SCENARIOS["c_cr4"] = ("approve valid none", READY + [
+    ("dup-payload /acme/order/0", "400 malformed nonce=yes detail=malformed request"),
+    ("prev-nonce", "prev-nonce"),
+    ("order 0", "200 nonce=yes status=ready"),
+    ("extra-header /acme/order/0", "400 malformed nonce=yes detail=malformed request"),
+    ("prev-nonce", "prev-nonce"),
+    ("order 0", "400 badNonce nonce=yes detail=bad or missing nonce"),
+    ("bad-alg /acme/order/0", "400 badSignatureAlgorithm nonce=yes detail=only ML-DSA-65 is supported"),
+    ("prev-nonce", "prev-nonce"),
+    ("order 0", "400 badNonce nonce=yes detail=bad or missing nonce"),
+    ("order 0", "200 nonce=yes status=ready"),
+])
+C_ONLY = {"c_cr4"}
+
 # Stage 3 with F's ACME client (cat_client, S6) driving the exchange (memrun `client`): the
 # success, deny and lost_reply traces end to end, and the client's guards.
 CLIENT_OK = "client nonce:200 new-account:201 new-order:201 authz:200 respond:200 authz:200"
@@ -224,18 +248,27 @@ SCENARIOS["client_uncertain"] = ("approve valid after_signing", [
 ])
 
 
-def run(binary, config, script):
-    lines = [f"config {config} {T0}"] + [cmd for cmd, _ in script]
+def run(binary, config, script, jose="c"):
+    lines = [f"config {config} {T0} {jose}"] + [cmd for cmd, _ in script]
     proc = subprocess.run([binary], input="".join(l + "\n" for l in lines).encode(),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, check=False)
     return proc.returncode, proc.stdout.decode().splitlines()
 
 
 def main():
-    binary = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_BINARY
+    args = sys.argv[1:]
+    jose = "c"
+    if args and args[0] == "--fixture":
+        jose = "fixture"
+        args = args[1:]
+    binary = args[0] if args else DEFAULT_BINARY
     checks = 0
+    ran = 0
     for name, (config, script) in SCENARIOS.items():
-        code, out = run(binary, config, script)
+        if jose == "fixture" and name in C_ONLY:
+            continue
+        ran += 1
+        code, out = run(binary, config, script, jose)
         if code != 0 or len(out) != len(script) + 1 or not out[0].startswith("ok "):
             print(f"FAIL {name}: exit {code}, {len(out)} lines for {len(script)} commands, last {out[-3:]}")
             sys.exit(1)
@@ -258,7 +291,7 @@ def main():
             checks += 1
         counters = [g for g in out[1:] if g.startswith("counters")]
         print(f"ok {name}: {len(script)} lines; {counters[-1] if counters else ''}")
-    print(f"PASS: {len(SCENARIOS)} scenarios, {checks} checks")
+    print(f"PASS ({jose}): {ran} scenarios, {checks} checks")
 
 
 if __name__ == "__main__":

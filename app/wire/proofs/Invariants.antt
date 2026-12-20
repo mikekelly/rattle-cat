@@ -1,9 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.cat_wire.crate.given use payloads-quote_len-given, payloads-clean-given, payloads-concat-given, pem-dash_len-given, pem-unlines-given, pem-concat-given
+from Rattle.cat_wire.crate.given use payloads-quote_len-given, payloads-clean-given, payloads-concat-given
 from Rattle.cat_wire.specs.Payloads use quote_len, clean
-from Rattle.cat_wire.specs.Pem use dash_len, unlines
 from RattleGenerated.Prelude use drop, length, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌
 
 -- What is left decides: the bytes before i are no `"`.
@@ -23,21 +22,5 @@ payloads-clean = record {
 -- What is copied so far, then what is left, is the whole.
 abbrev pub payloads-concat {𝓁} : payloads-concat-given {𝓁, _}
 payloads-concat = record {
-  loop-x = λ now. now.out ++ now.x-iterator ≡ now.args.q ++ now.r.now;
-}
-
-abbrev pub pem-dash_len {𝓁} : pem-dash_len-given {𝓁, _}
-pem-dash_len = record {
-  loop-i = λ now. (now.i ≤ length now.r.now) × (dash_len now.r.now ≡ now.i + dash_len (drop now.i now.r.now));
-  loop-i-measure = λ now. length now.r - now.i;
-}
-
-abbrev pub pem-unlines {𝓁} : pem-unlines-given {𝓁, _}
-pem-unlines = record {
-  loop-c = λ now. now.out ++ unlines now.c-iterator ≡ unlines now.t.now;
-}
-
-abbrev pub pem-concat {𝓁} : pem-concat-given {𝓁, _}
-pem-concat = record {
   loop-x = λ now. now.out ++ now.x-iterator ≡ now.args.q ++ now.r.now;
 }

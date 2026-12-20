@@ -1,9 +1,9 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
-# Stage 3 (rattle-cat docs/PLAN-F.md F-M3): a CA (`cat_dispatch` over F's bootstrap) and a
-# scripted in-memory ACME client exchange bytes through E's `Client` and `Server` engines. JWS
-# through the test-only `cat_jose_fixture` (until C lands, F-M5). Proved safe (Rust dialect);
-# its traces are tests/memrun.py's.
+# Stage 3 (rattle-cat docs/PLAN-F.md F-M3, F-M5): a CA (`cat_dispatch` over F's bootstrap) and a
+# scripted in-memory ACME client (or F's cat_client) exchange bytes through E's `Client` and
+# `Server` engines. JWS through C's adapter `cat_jose_c` by default; `fixture` runs use the
+# test-only `cat_jose_fixture`. Proved safe (Rust dialect); its traces are tests/memrun.py's.
 rattle_binary(
     name = "memrun",
     deps = [
@@ -12,6 +12,7 @@ rattle_binary(
         "//app/client:cat_client",
         "//app/dispatch:cat_dispatch",
         "//app/jose_api:cat_jose_api",
+        "//app/jose_c:cat_jose_c",
         "//app/jose_fixture:cat_jose_fixture",
         "//app/nonce:cat_nonce",
         "//app/wire:cat_wire",

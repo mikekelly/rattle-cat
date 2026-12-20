@@ -185,6 +185,11 @@ pub fn refusal(r: Refusal) -> Rendered {
             x.head.www_auth = true;
             x
         }
+        Refusal::WrongUrl => {
+            let mut x = problem(401, b"unauthorized", b"URL mismatch");
+            x.head.www_auth = true;
+            x
+        }
         Refusal::AccountDoesNotExist => problem(400, b"accountDoesNotExist", b"no such account"),
         Refusal::ServerInternal => problem(500, b"serverInternal", b"internal error"),
     }

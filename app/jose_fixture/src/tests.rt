@@ -136,9 +136,9 @@ fn early_refusals_leave_the_nonce()
     bare.fields = Vec::new();
     assert!(matches!(authenticate(&bare, &route, &mut store, &mut d, &keys, &jose, &dec), Err(Refusal::UnsupportedMediaType)));
     assert!(store.is_outstanding(&n));
-    // Row 9: another route's URL: unauthorized, but the nonce is consumed.
+    // Row 9: another route's URL: unauthorized (WrongUrl, "URL mismatch"), but the nonce is consumed.
     let other = Route { target: Target::Order(0), url: bytes(b"https://cat.test:14000/acme/order/1") };
-    assert!(matches!(authenticate(&post(bytes(body.as_slice())), &other, &mut store, &mut d, &keys, &jose, &dec), Err(Refusal::Unauthorized)));
+    assert!(matches!(authenticate(&post(bytes(body.as_slice())), &other, &mut store, &mut d, &keys, &jose, &dec), Err(Refusal::WrongUrl)));
     assert!(!store.is_outstanding(&n));
     assert!(d.len() == 0);
 }

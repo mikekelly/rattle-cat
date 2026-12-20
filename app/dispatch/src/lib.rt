@@ -139,6 +139,7 @@ pub struct Ca {
     validation: Validation,
     inject: Inject,
     base: Vec<u8>,
+    key_authorization: Option<Vec<u8>>,
 }
 
 /// What `Ca::bootstrap` hands the driver besides the CA: the `cat.test` TLS key and the root,
@@ -340,6 +341,7 @@ impl Ca {
             validation,
             inject,
             base: copy(base),
+            key_authorization: None,
         };
         Some((ca, Boot { leaf_key, root_der, inter_der, leaf_der }))
     }
@@ -361,6 +363,14 @@ impl Ca {
     pub fn der(&self, k: usize) -> Option<&[u8]> {
         match &self.core {
             Some(c) => cert_der(c, k),
+            None => None,
+        }
+    }
+
+    /// The key authorization of the last challenge validated (for the test driver).
+    pub fn key_authorization(&self) -> Option<&[u8]> {
+        match &self.key_authorization {
+            Some(k) => Some(k.as_slice()),
             None => None,
         }
     }
@@ -420,7 +430,7 @@ fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C
 enum Pending {
     Nothing,
     Policy(OpId),
-    Validate(ChallengeId, u64),
+    Validate(ChallengeId, u64, Vec<u8>, Vec<u8>),
 }
 
 /// Takes apart a step's effects. A `Sign` authorization, if any, is returned (P1 emits it
@@ -438,7 +448,7 @@ fn sort(s: &mut State, mut effects: Vec<Effect>, pending: Pending, auth: Option<
             (pending, auth)
         }
         Some(Effect::EvaluatePolicy(r)) => sort(s, effects, Pending::Policy(r.op), auth),
-        Some(Effect::ValidateChallenge(c, n, _, _)) => sort(s, effects, Pending::Validate(c, n), auth),
+        Some(Effect::ValidateChallenge(c, n, tok, key)) => sort(s, effects, Pending::Validate(c, n, tok, key), auth),
         Some(Effect::Sign(a)) => match auth {
             None => sort(s, effects, pending, Some(a)),
             Some(old) => {
@@ -988,7 +998,10 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
             denied = d;
             (core, o)
         }
-        Pending::Validate(c, n) => {
+        Pending::Validate(c, n, tok, key) => {
+            // The key authorization that the validation policy receives (PROFILE.md "Challenge";
+            // C's thumbprint): the simulated policies decide without it (D-A1).
+            ca.key_authorization = cat_wire::key_authorization(tok.as_slice(), key.as_slice());
             let v = if let Inject::ChallengeValidation = ca.inject {
                 ca.inject = Inject::None;
                 Validity::Invalid

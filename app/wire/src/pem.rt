@@ -1,209 +1,10 @@
-//! The **interim** F-local PEM chain decoder (RFC 7468; docs/WIRE.md "Deviations"), proved equal
-//! to specs/Pem.antt, as the client's `cat_client::PemChain` instance until C's strict PEM lands
-//! (F-M5): exactly two `CERTIFICATE` blocks, base64 (padded, canonical) broken by line feeds.
+//! The client's PEM chain check (`cat_client::PemChain`; rattle-jose HANDOFF "For F"): C's strict
+//! `jose_pem::decode_chain`, then F's checks: at most 22,528 bytes, exactly two certificates (the
+//! leaf, then the intermediate). Proved equal to `specs.pem_chain`.
 
-use cat_acme::op::{bytes_eq, copy};
 use cat_client::PemChain;
 
-ghost { from native.List use get_or };
-
-const BEGIN_CERT: [u8; 28] = [45, 45, 45, 45, 45, 66, 69, 71, 73, 78, 32, 67, 69, 82, 84, 73, 70, 73, 67, 65, 84, 69, 45, 45, 45, 45, 45, 10];
-const END_CERT: [u8; 26] = [45, 45, 45, 45, 45, 69, 78, 68, 32, 67, 69, 82, 84, 73, 70, 73, 67, 65, 84, 69, 45, 45, 45, 45, 45, 10];
-
-#[total]
-fn byte_at(l: &[u8], i: usize) -> u8
-    ensures { result ≡ get_or l.now i 0 }
-{
-    if i < l.len() { l[i] } else { 0 }
-}
-
-/// The bytes before the first `-`.
-#[total]
-fn dash_len(r: &[u8]) -> usize
-    ensures { result ≡ specs.dash_len r.now }
-    ensures within { result ≤ length r.now }
-{
-    let mut i: usize = 0;
-    while i < r.len() {
-        if r[i] == 45 {
-            return i;
-        }
-        i += 1;
-    }
-    i
-}
-
-/// Without line feeds.
-#[total]
-fn unlines(t: &[u8]) -> Vec<u8>
-    ensures { result ≡ specs.unlines t.now }
-{
-    let mut out = Vec::new();
-    for &c in t {
-        if c != 10 {
-            out.push(c);
-        }
-    }
-    out
-}
-
-#[total]
-fn b64sv(c: u8) -> Option<u32>
-    ensures { result ≡ specs.b64sv c }
-    ensures small { (v : ℕ) → result ≡ Some v → v < 64 }
-{
-    if c >= 65 && c <= 90 {
-        Some((c - 65) as u32)
-    } else if c >= 97 && c <= 122 {
-        Some((c - 71) as u32)
-    } else if c >= 48 && c <= 57 {
-        Some((c + 4) as u32)
-    } else if c == 43 {
-        Some(62)
-    } else if c == 47 {
-        Some(63)
-    } else {
-        None
-    }
-}
-
-#[total]
-fn squad(g: &[u8]) -> Option<Vec<u8>>
-    ensures { result ≡ specs.squad g.now }
-{
-    let a = match b64sv(byte_at(g, 0)) { None => return None, Some(v) => v };
-    let b = match b64sv(byte_at(g, 1)) { None => return None, Some(v) => v };
-    let c = match b64sv(byte_at(g, 2)) { None => return None, Some(v) => v };
-    let d = match b64sv(byte_at(g, 3)) { None => return None, Some(v) => v };
-    let n: u32 = a * 262144 + b * 4096 + c * 64 + d;
-    let mut out = Vec::new();
-    out.push((n / 65536) as u8);
-    out.push((n / 256 % 256) as u8);
-    out.push((n % 256) as u8);
-    Some(out)
-}
-
-#[total]
-fn slast(g: &[u8]) -> Option<Vec<u8>>
-    ensures { result ≡ specs.slast g.now }
-{
-    if g.len() == 0 {
-        return Some(Vec::new());
-    }
-    if g.len() == 2 {
-        let a = match b64sv(byte_at(g, 0)) { None => return None, Some(v) => v };
-        let b = match b64sv(byte_at(g, 1)) { None => return None, Some(v) => v };
-        let n: u32 = a * 64 + b;
-        if n % 16 != 0 {
-            return None;
-        }
-        let mut out = Vec::new();
-        out.push((n / 16) as u8);
-        return Some(out);
-    }
-    if g.len() == 3 {
-        let a = match b64sv(byte_at(g, 0)) { None => return None, Some(v) => v };
-        let b = match b64sv(byte_at(g, 1)) { None => return None, Some(v) => v };
-        let c = match b64sv(byte_at(g, 2)) { None => return None, Some(v) => v };
-        let n: u32 = a * 4096 + b * 64 + c;
-        if n % 4 != 0 {
-            return None;
-        }
-        let mut out = Vec::new();
-        out.push((n / 4 / 256) as u8);
-        out.push((n / 4 % 256) as u8);
-        return Some(out);
-    }
-    None
-}
-
-#[total]
-fn concat(q: Vec<u8>, r: &[u8]) -> Vec<u8>
-    ensures { result ≡ q ++ r.now }
-{
-    let mut out = q;
-    for &x in r {
-        out.push(x);
-    }
-    out
-}
-
-fn sgo(n: usize, t: &[u8]) -> Option<Vec<u8>>
-    ensures { result ≡ specs.sgo n t.now }
-{
-    if n == 0 || t.len() < 4 {
-        return slast(t);
-    }
-    let (g, rest) = t.split_at(4);
-    let q = match squad(g) { None => return None, Some(q) => q };
-    match sgo(n - 1, rest) {
-        None => None,
-        Some(r) => Some(concat(q, r.as_slice())),
-    }
-}
-
-/// The padding taken off.
-#[total]
-fn unpad(t: &[u8]) -> Option<Vec<u8>>
-    ensures { result ≡ specs.unpad t.now }
-{
-    let n = t.len();
-    if n % 4 != 0 {
-        return None;
-    }
-    if n >= 2 && byte_at(t, n - 1) == 61 && byte_at(t, n - 2) == 61 {
-        let (u, _) = t.split_at(n - 2);
-        return Some(copy(u));
-    }
-    if n >= 1 && byte_at(t, n - 1) == 61 {
-        let (u, _) = t.split_at(n - 1);
-        return Some(copy(u));
-    }
-    Some(copy(t))
-}
-
-fn b64std_decode(t: &[u8]) -> Option<Vec<u8>>
-    ensures { result ≡ specs.b64std_decode t.now }
-{
-    match unpad(t) {
-        None => None,
-        Some(u) => sgo(u.len(), u.as_slice()),
-    }
-}
-
-fn pem_body(r: &[u8]) -> Option<(Vec<u8>, Vec<u8>)>
-    ensures { result ≡ specs.pem_body r.now }
-{
-    let k = dash_len(r);
-    let (text, tail) = r.split_at(k);
-    if tail.len() < END_CERT.len() {
-        return None;
-    }
-    let (end, rest) = tail.split_at(END_CERT.len());
-    if !bytes_eq(end, &END_CERT) {
-        return None;
-    }
-    let flat = unlines(text);
-    match b64std_decode(flat.as_slice()) {
-        None => None,
-        Some(d) => Some((d, copy(rest))),
-    }
-}
-
-fn pem_one(b: &[u8]) -> Option<(Vec<u8>, Vec<u8>)>
-    ensures { result ≡ specs.pem_one b.now }
-{
-    if b.len() < BEGIN_CERT.len() {
-        return None;
-    }
-    let (head, rest) = b.split_at(BEGIN_CERT.len());
-    if !bytes_eq(head, &BEGIN_CERT) {
-        return None;
-    }
-    pem_body(rest)
-}
-
-/// The interim PEM chain decoder.
+/// The PEM chain decoder.
 #[derive(Drop, Clone, Copy)]
 pub struct PemDecoder {
     _private: (),
@@ -220,20 +21,14 @@ impl PemChain for PemDecoder {
     ghost chain_of = { specs.pem_chain };
 
     fn decode_chain(&self, body: &[u8]) -> Option<Vec<Vec<u8>>> {
-        let (first, rest) = match pem_one(body) {
-            None => return None,
-            Some(p) => p,
-        };
-        let (second, tail) = match pem_one(rest.as_slice()) {
-            None => return None,
-            Some(q) => q,
-        };
-        if tail.len() != 0 {
+        if body.len() > 22528 {
             return None;
         }
-        let mut out = Vec::new();
-        out.push(first);
-        out.push(second);
-        Some(out)
+        match jose_pem::decode_chain(body) {
+            None => None,
+            Some(ders) => {
+                if ders.len() == 2 { Some(ders) } else { None }
+            }
+        }
     }
 }

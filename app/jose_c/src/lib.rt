@@ -9,11 +9,10 @@
 //!   the log's old length; `refused`/`full`/`bad`: the log equations, for `kept`).
 //! - `decode_protected` is C's `protected_nonce` (the same bounded R4 step); `nonce_bytes` and
 //!   `nonce_string` are C's canonical base64url of 16 bytes.
-//! - `sign_jws` builds C's protected header (`jose_sign::header`), base64url P and Q, signs
-//!   P ‖ "." ‖ Q once through the I1 wrapper, and serializes with `jose_sign::serialize`, for
-//!   inputs that C's `admissible` accepts (checked first, else `Refused`, nothing signed). Proved:
-//!   C's reader reads the body back as exactly that signing input and signature (C's lemma
-//!   `RoundTrip.read-back-*`), so the trait's `signed` holds with no run-time re-read.
+//! - `sign_jws` is C's `jose_sign::sign_jws` (rattle-jose `fa628ed`: its `signed` clause gives
+//!   `Jws.signing_input b ≡ msg.jws P Q` and `Jws.sig b ≡ s`), so the trait's `signed` is proved
+//!   from C's clause; then, as defence in depth, C's verifier must accept the body (`check`),
+//!   failing closed with `Refused` (the log then holds C's one Sign entry).
 
 #![targets("x86_64-linux")]
 
@@ -22,14 +21,12 @@ use cat_jose_api::{
     ProtectedHeader as FHeader, ProtectedNonce as FNonce, SignJwsError as FSignErr, SignKey as FSignKey,
 };
 use jose_jws::{JwsError as CErr, KeyRef as CKeyRef, ProtectedNonce as CNonce, Refusal as CRefusal};
-use jose_sign::SignKey as CSignKey;
+use jose_sign::{SignJwsError as CSignErr, SignKey as CSignKey};
+use rattle_http_shared::SignError;
 use rattle_http_shared::keys::{AccountKey, Public65, Rnd32};
 use rattle_http_shared::sig::{self, CryptoLog};
 
 ghost { use Rattle.jose_jws.specs.Jws as cj };
-ghost { use Rattle.jose_sign.specs.Sign as cs };
-ghost { use Rattle.jose_sign.specs.Lemmas.RoundTrip as rt };
-ghost { use Rattle.jose_sign.types as csign };
 
 /// C behind F's `Jose` trait.
 #[derive(Drop, Clone, Copy)]
@@ -97,74 +94,6 @@ fn refusal(r: CRefusal) -> FErr {
     }
 }
 
-/// C's `small`: every element is an octet (true of every byte string; checked so that C's
-/// round-trip lemma applies).
-#[total]
-fn small(x: &[u8]) -> bool
-    ensures { result ≡ rt.small x.now }
-{
-    let mut i: usize = 0;
-    while i < x.len() {
-        if x[i] as usize >= 256 {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
-/// C's round-trip premises: every input and the signature are octet strings.
-fn smalls(pk: &[u8], nonce: &[u8], url: &[u8], key: &CSignKey, payload: &[u8], s: &[u8]) -> bool
-    ensures {
-        result ≡ true
-        → (rt.small pk.now ≡ true) × (rt.small nonce.now ≡ true) × (rt.small url.now ≡ true)
-          × (rt.small payload.now ≡ true) × (rt.small s.now ≡ true)
-          × ((k : List ℕ) → key.now ≡ csign.Kid k → rt.small k ≡ true)
-    }
-{
-    let kid = match key {
-        CSignKey::Jwk => true,
-        CSignKey::Kid(k) => small(k.as_slice()),
-    };
-    if !kid {
-        return false;
-    }
-    if !small(pk) {
-        return false;
-    }
-    if !small(nonce) {
-        return false;
-    }
-    if !small(url) {
-        return false;
-    }
-    if !small(payload) {
-        return false;
-    }
-    small(s)
-}
-
-/// C's `text_ok`: well-formed UTF-8 of at most 256 bytes.
-fn text_ok(s: &[u8]) -> bool
-    ensures { result ≡ cs.text_ok s.now }
-{
-    jose_json::utf8_ok(s) && s.len() <= 256
-}
-
-/// C's `admissible`: the inputs that C's client signs.
-fn admissible(pk: &[u8], nonce: &[u8], url: &[u8], key: &CSignKey, payload: &[u8]) -> bool
-    ensures { result ≡ cs.admissible pk.now nonce.now url.now key.now payload.now }
-{
-    let key_ok = match key {
-        CSignKey::Jwk => true,
-        CSignKey::Kid(kid) => text_ok(kid.as_slice()),
-    };
-    if !(text_ok(nonce) && text_ok(url) && key_ok && payload.len() <= 12288) {
-        return false;
-    }
-    jose_sign::header(pk, nonce, url, key).len() <= 4096
-}
-
 impl Jose for CJose {
     ghost protected_nonce = { specs.protected_nonce };
     ghost nonce_value = { specs.nonce_value };
@@ -227,25 +156,21 @@ impl Jose for CJose {
     fn sign_jws(&self, log: &mut CryptoLog, k: &AccountKey, nonce: &[u8], url: &[u8], key: &FSignKey, payload: &[u8], rnd: Rnd32)
         -> Result<Vec<u8>, FSignErr>
     {
-        let public: [u8; 1952] = k.public_key().to_bytes();
         let ckey = match key {
             FSignKey::Jwk => CSignKey::Jwk,
             FSignKey::Kid(i) => CSignKey::Kid(jose_json::copy(i.as_slice())),
         };
-        if !admissible(&public, nonce, url, &ckey, payload) {
-            return Err(FSignErr::Refused);
-        }
-        let h = jose_sign::header(&public, nonce, url, &ckey);
-        let p = jose_b64::encode_url(h.as_slice());
-        let q = jose_b64::encode_url(payload);
-        let s = match sig::sign_jws(log, k, p.as_slice(), q.as_slice(), rnd) {
-            Ok(s) => s,
-            Err(e) => return Err(FSignErr::Sign(e)),
+        let b = match jose_sign::sign_jws(log, k, nonce, url, &ckey, payload, rnd) {
+            Ok(b) => b,
+            Err(CSignErr::Refused) => return Err(FSignErr::Refused),
+            Err(CSignErr::LogFull) => return Err(FSignErr::Sign(SignError::LogFull)),
+            Err(CSignErr::Signing(e)) => return Err(FSignErr::Sign(e)),
         };
-        let sb: [u8; 3309] = s.to_bytes();
-        if !smalls(&public, nonce, url, &ckey, payload, &sb) {
-            return Err(FSignErr::Refused);
+        // Defence in depth: C's verifier must accept the body it wrote. Fail closed otherwise
+        // (`Refused`); the log then holds the one Sign entry of C's `signed` (no second entry).
+        match jose_jws::check(b.as_slice()) {
+            Ok(_) => Ok(b),
+            Err(_) => Err(FSignErr::Refused),
         }
-        Ok(jose_sign::serialize(p.as_slice(), q.as_slice(), jose_b64::encode_url(&sb).as_slice()))
     }
 }

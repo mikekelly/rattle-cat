@@ -1,118 +1,21 @@
 //! Text encodings of the wire (docs/WIRE.md "Encodings"): base64url without padding (nonces,
-//! challenge tokens, the finalize CSR), standard base64 in 64-character lines for the **interim**
-//! F-local PEM encoder (to be replaced by C's strict PEM at F-M5), decimal indices, RFC 3339 UTC
-//! timestamps and IMF-fixdates. Tested only.
+//! challenge tokens, the finalize CSR) and strict PEM, both C's (F-M5); decimal indices, RFC 3339
+//! UTC timestamps and IMF-fixdates (Tested only).
 
-const B64URL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-const B64STD: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn encode_with(out: &mut Vec<u8>, bytes: &[u8], table: &[u8], pad: bool) {
-    let mut i = 0;
-    while i + 3 <= bytes.len() {
-        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8) | (bytes[i + 2] as u32);
-        out.push(table[((n >> 18) & 63) as usize]);
-        out.push(table[((n >> 12) & 63) as usize]);
-        out.push(table[((n >> 6) & 63) as usize]);
-        out.push(table[(n & 63) as usize]);
-        i += 3;
-    }
-    let rest = bytes.len() - i;
-    if rest == 1 {
-        let n = (bytes[i] as u32) << 16;
-        out.push(table[((n >> 18) & 63) as usize]);
-        out.push(table[((n >> 12) & 63) as usize]);
-        if pad {
-            out.push(b'=');
-            out.push(b'=');
-        }
-    } else if rest == 2 {
-        let n = ((bytes[i] as u32) << 16) | ((bytes[i + 1] as u32) << 8);
-        out.push(table[((n >> 18) & 63) as usize]);
-        out.push(table[((n >> 12) & 63) as usize]);
-        out.push(table[((n >> 6) & 63) as usize]);
-        if pad {
-            out.push(b'=');
-        }
-    }
-}
-
-/// base64url without padding (RFC 4648 §5).
+/// base64url without padding (RFC 4648 §5): C's `jose_b64::encode_url`.
 pub fn b64url(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    encode_with(&mut out, bytes, B64URL, false);
-    out
+    jose_b64::encode_url(bytes)
 }
 
-fn b64url_value(c: u8) -> Option<u32> {
-    if c >= b'A' && c <= b'Z' {
-        Some((c - b'A') as u32)
-    } else if c >= b'a' && c <= b'z' {
-        Some((c - b'a') as u32 + 26)
-    } else if c >= b'0' && c <= b'9' {
-        Some((c - b'0') as u32 + 52)
-    } else if c == b'-' {
-        Some(62)
-    } else if c == b'_' {
-        Some(63)
-    } else {
-        None
-    }
-}
-
-/// Canonical base64url without padding: `None` for another alphabet, a length of 1 mod 4, or
-/// non-zero trailing bits (so that each byte string has exactly one text).
+/// Canonical base64url without padding, or `None`: C's `jose_b64::decode_url`.
 pub fn b64url_decode(text: &[u8]) -> Option<Vec<u8>> {
-    if text.len() % 4 == 1 {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < text.len() {
-        let take = if text.len() - i >= 4 { 4 } else { text.len() - i };
-        let mut n: u32 = 0;
-        let mut j = 0;
-        while j < 4 {
-            let v = if j < take {
-                match b64url_value(text[i + j]) {
-                    Some(v) => v,
-                    None => return None,
-                }
-            } else {
-                0
-            };
-            n = (n << 6) | v;
-            j += 1;
-        }
-        out.push(((n >> 16) & 255) as u8);
-        if take >= 3 {
-            out.push(((n >> 8) & 255) as u8);
-        } else if (n >> 8) & 255 != 0 || (n & 255) != 0 {
-            return None;
-        }
-        if take == 4 {
-            out.push((n & 255) as u8);
-        } else if take == 3 && (n & 255) != 0 {
-            return None;
-        }
-        i += take;
-    }
-    Some(out)
+    jose_b64::decode_url(text)
 }
 
-/// The **interim** F-local PEM encoder of one certificate (RFC 7468 §5 strict form: 64-character
-/// lines, LF line ends). Replaced by C's PEM encoder when it lands (F-M5).
+/// One certificate as a strict-LF PEM `CERTIFICATE` message (RFC 7468): C's
+/// `jose_pem::encode_cert`.
 pub fn pem_certificate(out: &mut Vec<u8>, der: &[u8]) {
-    out.extend_from_slice(b"-----BEGIN CERTIFICATE-----\n");
-    let mut text = Vec::new();
-    encode_with(&mut text, der, B64STD, true);
-    let mut i = 0;
-    while i < text.len() {
-        let end = if i + 64 < text.len() { i + 64 } else { text.len() };
-        out.extend_from_slice(&text[i..end]);
-        out.push(b'\n');
-        i = end;
-    }
-    out.extend_from_slice(b"-----END CERTIFICATE-----\n");
+    out.extend_from_slice(jose_pem::encode_cert(der).as_slice());
 }
 
 /// The decimal digits of `n`, without leading zeros.
