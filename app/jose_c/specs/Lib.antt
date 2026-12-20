@@ -1,0 +1,7 @@
+-- The vocabulary of cat_jose_c: C's results (jose_jws specs/Jws.antt) as F's `cat_jose_api` sees
+-- them.
+
+pub mod Adapter
+pub mod Lemmas
+
+pub from Rattle.cat_jose_c.specs.Adapter use *

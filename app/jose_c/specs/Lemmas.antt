@@ -1,0 +1,47 @@
+-- The adapter's lemmas: an accepted verdict's key is the one F's `key_of` selects.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, false, true, ℕ, ◌≡◌, ◌++◌, ◌∷◌
+from native.List use get_elem?
+from std.Path use refl, sym, ap, ◌∙◌
+use Rattle.jose_jws.specs.Jws as cj
+from Rattle.jose_jws.types use Jwk as CJwk, Kid as CKid, KeyRef as CKeyRef, Refusal
+use Rattle.cat_jose_api.specs.Model as fm
+from Rattle.cat_jose_c.specs.Adapter use fheader, fkey, keys_of
+
+-- The key that `resolve` gives is `key_of`'s for the header, with C's account map F's.
+pub resolve-key_of : (c : cj.Checked) (u : List ℕ) (fa : List ℕ → Option (ℕ × List ℕ)) (x : Bool) (k : List ℕ)
+  → cj.resolve c u (keys_of fa) x ≡ Ok k → fm.key_of (fheader c.0) fa ≡ Some k
+resolve-key_of c u fa x k h = g c.0.2 refl
+  where
+    g : (r : CKeyRef) → c.0.2 ≡ r → fm.key_of (fheader c.0) fa ≡ Some k
+    g (CJwk kk) e = grind (h, e)
+    g (CKid i) e = g2 (fa i) refl
+      where
+        g2 : (y : Option (ℕ × List ℕ)) → fa i ≡ y → fm.key_of (fheader c.0) fa ≡ Some k
+        g2 None e2 = absurd (grind (h, e, e2))
+        g2 (Some a) e2 = grind (h, e, e2)
+
+-- An accepted verdict: the decoded header is the checked one, and its key is `key_of`'s.
+pub verdict-key_of : (b u : List ℕ) (fa : List ℕ → Option (ℕ × List ℕ)) (x : Bool) (c : cj.Checked) (k : List ℕ)
+    (h0 : cj.Header) (p0 : List ℕ)
+  → cj.verdict b u (keys_of fa) x ≡ Ok (c, k) → cj.decode b ≡ Some (h0, p0)
+  → fm.key_of (fheader h0) fa ≡ Some k
+verdict-key_of b u fa x c k h0 p0 h d = g (cj.check b) refl
+  where
+    g : (r : Result cj.Checked Refusal) → cj.check b ≡ r → fm.key_of (fheader h0) fa ≡ Some k
+    g (Err e) q = absurd (grind (h, q))
+    g (Ok c2) q = g2 (cj.resolve c2 u (keys_of fa) x) refl
+      where
+        g2 : (y : Result (List ℕ) Refusal) → cj.resolve c2 u (keys_of fa) x ≡ y → fm.key_of (fheader h0) fa ≡ Some k
+        g2 (Err e) r = absurd (grind (h, q, r))
+        g2 (Ok k2) r =
+          let kk : k2 ≡ k = grind (h, q, r) in
+          let hh : h0 ≡ c2.0 = grind (d, q) in
+          rw hh (resolve-key_of c2 u fa x k (grind (r, kk)))
+
+pub get-front : {A : Type 0} (xs : List A) (y z : A) (k : ℕ) → get_elem? xs k ≡ Some z → get_elem? (xs ++ [ y ]) k ≡ Some z
+get-front [] y z k h = absurd (grind (h))
+get-front (x ∷ xs) y z zero h = grind (h)
+get-front (x ∷ xs) y z (suc k) h = grind (get-front xs y z k (grind (h)))

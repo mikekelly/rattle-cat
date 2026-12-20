@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# F-M5: F's adapter over C (rattle-jose 89585d3): `CJose`, the production instance of
+# `cat_jose_api::Jose`, each operation proved to imply the trait's clauses (F-R2 B3) from C's
+# contracts (jose_jws's two-sided verify_jws and protected_nonce, jose_b64's codec, jose_sign's
+# header/serialize and its round-trip lemma) and the I1 wrapper.
+rattle_library(
+    name = "cat_jose_c",
+    deps = [
+        "//app/jose_api:cat_jose_api",
+        "@rattle//library/std",
+        "@rattle_http_shared//rattle_http_shared",
+        "@rattle_jose//b64:jose_b64",
+        "@rattle_jose//json:jose_json",
+        "@rattle_jose//jws:jose_jws",
+        "@rattle_jose//obj:jose_obj",
+        "@rattle_jose//sign:jose_sign",
+    ],
+    visibility = ["//visibility:public"],
+)

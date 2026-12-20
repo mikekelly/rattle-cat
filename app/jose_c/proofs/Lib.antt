@@ -1,0 +1,109 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists
+from std.List use append-nil, append_assoc
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_end
+from Rattle.cat_jose_c.specs.Lemmas use verdict-key_of, get-front
+from Rattle.cat_jose_c.crate.needs use impl-Jose-for-CJose-verify_jws-returns-goal, small-loop-i-preserved-goal, impl-Jose-for-CJose-sign_jws-returns-goal
+from Rattle.jose_sign.specs.Lemmas.RoundTrip use read-back-jwk, read-back-kid
+from Rattle.jose_sign.specs.Sign use serialize, protected, admissible
+from RattleGenerated.Prelude use true
+from Rattle.jose_b64.specs.Rfc4648 use encode_url
+from Rattle.jose_sign.types use Jwk as SJwk, Kid as SKid
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from RattleGenerated.Prelude use inl, inr
+from std.Path use refl
+from Rattle.cat_jose_api.specs.Model use verified
+from Rattle.cat_jose_c.specs.Adapter use fheader
+from RattleGenerated.Prelude use ◌≡◌
+from Rattle.rattle_http_shared.contracts use keys-Public65-read-Hidden, sig-CryptoLog-read-Hidden
+
+pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc)
+
+
+-- verify_jws: C's two-sided contract, case by case. Ok: C's decode, url and entry at the log's
+-- old length, and the key `key_of` selects (verdict-key_of); the other results: C's log equations.
+pub impl-Jose-for-CJose-verify_jws-returns {𝓁} : ⦃h1 : keys-Public65-read-Hidden {𝓁}⦄ → ⦃h2 : sig-CryptoLog-read-Hidden {𝓁}⦄ → impl-Jose-for-CJose-verify_jws-returns-goal {𝓁}
+impl-Jose-for-CJose-verify_jws-returns generics known = record {
+  id = known.verify_jws-r.ensures.id;
+  ok = λ j e. elim known.match-r.branch [
+      inl way ↦ elim way.match-r-in-Err.branch [
+          inl w ↦ absurd (grind (e, way.value-is, w.value-is))
+        | inr (inl w) ↦ absurd (grind (e, way.value-is, w.value-is))
+        | inr (inr w) ↦ absurd (grind (e, way.value-is, w.value-is)) ]
+    | inr way ↦
+        let o = known.verify_jws-r.ensures.ok way.in-Ok.field-0 way.in-Ok.is in
+        let jj : j ≡ verified (fheader way.in-Ok.field-0.0) way.in-Ok.field-0.1 way.in-Ok.field-0.2 = grind (e, way.value-is, way.header-h.ensures.value, way.nonce.ensures.value, way.copy.ensures.value,
+                        way.url.ensures.value, way.copy-in-Ok.ensures.value, way.key.ensures.value, way.key_ref.ensures.value,
+                        way.payload.ensures.value, way.copy-in-Ok-2.ensures.value, way.entry.ensures.value, way.ml_dsa_65.ensures.value) in
+        let ko = verdict-key_of known.args.body.now known.args.expected_url.now
+                   (generics.K-KeyLookup.accounts_of known.args.keys.now) (generics.K-KeyLookup.jwk_route known.args.keys.now)
+                   o.1 o.0 way.in-Ok.field-0.0 way.in-Ok.field-0.1 o.2 o.3 in
+        rw jj (grind (o.3), o.4, refl, (o.0, ko, grind (o.5, o.7, at_end))) ];
+  appended = λ j e. elim known.match-r.branch [
+      inl way ↦ elim way.match-r-in-Err.branch [
+          inl w ↦ absurd (grind (e, way.value-is, w.value-is))
+        | inr (inl w) ↦ absurd (grind (e, way.value-is, w.value-is))
+        | inr (inr w) ↦ absurd (grind (e, way.value-is, w.value-is)) ]
+    | inr way ↦
+        let o = known.verify_jws-r.ensures.ok way.in-Ok.field-0 way.in-Ok.is in
+        grind (e, way.value-is, way.entry.ensures.value, o.5) ];
+  kept = λ i e0 h. elim known.match-r.branch [
+      inl way ↦ elim way.match-r-in-Err.branch [
+          inl w ↦ grind (h, (known.verify_jws-r.ensures.refused w.in-Refused.field-0 (grind (way.in-Err.is, w.in-Refused.is))).1)
+        | inr (inl w) ↦ grind (h, (known.verify_jws-r.ensures.full (grind (way.in-Err.is, w.in-LogFull.is))).2)
+        | inr (inr w) ↦
+            let b = known.verify_jws-r.ensures.bad (grind (way.in-Err.is, w.in-BadSignature.is)) in
+            grind (b.4, get-front _ _ e0 i h) ]
+    | inr way ↦
+        let o = known.verify_jws-r.ensures.ok way.in-Ok.field-0 way.in-Ok.is in
+        grind (o.7, get-front _ _ e0 i h) ];
+}
+
+pub small-loop-i-preserved {𝓁} : small-loop-i-preserved-goal {𝓁}
+small-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let d = drop_next known.args.x.now known.loop-i.i known.element-x.is in
+  (omega (known.i.is, known.loop-i-test.is, known.len.ensures.value),
+   grind (inv.1, d, known.i.is))
+
+-- sign_jws: C's header and serialization around one signature of P ‖ "." ‖ Q by the I1
+-- wrapper; C's round-trip lemma reads the body back as exactly that signing input and that
+-- signature (premises: C's admissibility and the octet ranges, checked first).
+pub impl-Jose-for-CJose-sign_jws-returns {𝓁} : impl-Jose-for-CJose-sign_jws-returns-goal {𝓁}
+impl-Jose-for-CJose-sign_jws-returns known = record {
+  id = known.sign_jws.ensures.id;
+  signed = λ b e.
+    let w = known.sign_jws.ensures.signed known.in-Ok.field-0 known.in-Ok.is in
+    let sm = known.smalls.ensures.value known.if-not-smalls.is in
+    let pk = known.to_bytes-public.result in
+    let sb = known.to_bytes-sb.result in
+    let s0 : sb ≡ known.in-Ok.field-0 = known.to_bytes-sb.ensures.value in
+    elim known.match-key.branch [
+      inl way ↦
+        let adm : admissible known.to_bytes-public.result known.args.nonce.now known.args.url.now SJwk known.args.payload.now ≡ true = grind (known.admissible.ensures.value, known.if-not-admissible.is, way.ckey-is) in
+        let rb = read-back-jwk pk known.args.nonce.now known.args.url.now known.args.payload.now sb adm
+                   known.to_bytes-public.range-length known.to_bytes-sb.range-length sm.0 sm.1 sm.2 sm.3 sm.4 in
+        let bb : b ≡ serialize (protected pk known.args.nonce.now known.args.url.now SJwk) (encode_url known.args.payload.now) (encode_url sb) =
+          grind (e, known.serialize.ensures.value, known.as_slice-5.ensures.value, known.as_slice-6.ensures.value,
+                 known.as_slice-7.ensures.value, known.encode_url.ensures.value, known.encode_url-p.ensures.value,
+                 known.encode_url-q.ensures.value, known.as_slice-2.ensures.value, known.header-h.ensures.value, way.ckey-is) in
+        rw bb (sb, rb.2,
+               grind (w.1, rb.1, s0, known.as_slice-3.ensures.value, known.as_slice-4.ensures.value,
+                      known.encode_url-p.ensures.value, known.encode_url-q.ensures.value, known.as_slice-2.ensures.value,
+                      known.header-h.ensures.value, way.ckey-is))
+    | inr way ↦
+        let kid = way.copy.result in
+        let adm : admissible known.to_bytes-public.result known.args.nonce.now known.args.url.now (SKid kid) known.args.payload.now ≡ true = grind (known.admissible.ensures.value, known.if-not-admissible.is, way.ckey-is) in
+        let rb = read-back-kid pk known.args.nonce.now known.args.url.now kid known.args.payload.now sb adm
+                   known.to_bytes-sb.range-length sm.1 sm.2 (sm.5 kid way.ckey-is) sm.3 sm.4 in
+        let bb : b ≡ serialize (protected pk known.args.nonce.now known.args.url.now (SKid kid)) (encode_url known.args.payload.now) (encode_url sb) =
+          grind (e, known.serialize.ensures.value, known.as_slice-5.ensures.value, known.as_slice-6.ensures.value,
+                 known.as_slice-7.ensures.value, known.encode_url.ensures.value, known.encode_url-p.ensures.value,
+                 known.encode_url-q.ensures.value, known.as_slice-2.ensures.value, known.header-h.ensures.value, way.ckey-is) in
+        rw bb (sb, rb.2,
+               grind (w.1, rb.1, s0, known.as_slice-3.ensures.value, known.as_slice-4.ensures.value,
+                      known.encode_url-p.ensures.value, known.encode_url-q.ensures.value, known.as_slice-2.ensures.value,
+                      known.header-h.ensures.value, way.ckey-is)) ];
+}

@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cat_jose_c.crate.given use small-given
+from Rattle.jose_sign.specs.Lemmas.RoundTrip use small as rsmall
+from RattleGenerated.Prelude use drop, length, ℕ, ◌-◌, ◌≡◌, ◌≤◌
+
+-- What is left decides.
+abbrev pub small {𝓁} : small-given {𝓁, _}
+small = record {
+  loop-i = λ now. (now.i ≤ length now.x.now) × (rsmall now.x.now ≡ rsmall (drop now.i now.x.now));
+  loop-i-measure = λ now. length now.x - now.i;
+}

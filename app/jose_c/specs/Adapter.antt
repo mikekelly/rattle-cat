@@ -1,0 +1,41 @@
+-- C's JWS twin seen through F's `Jose` trait: F's header has the constant `alg` (C accepts only
+-- "ML-DSA-65"), and the same nonce, url and key; F's nonce classes are C's; a nonce's text is
+-- canonical base64url of 16 bytes; the key lookup that C sees is F's, without the index.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, length, ℕ, ◌≡◌
+from Rattle.jose_b64.specs.Rfc4648 use decode_url, encode_url
+use Rattle.jose_jws.specs.Jws as cj
+from Rattle.jose_jws.types use Jwk as CJwk, Kid as CKid, Unparseable as CUnparseable, Missing as CMissing,
+    NotText as CNotText, Nonce as CNonce, KeyRef as CKeyRef, ProtectedNonce as CProtectedNonce
+use Rattle.cat_jose_api.specs.Model as fm
+
+abbrev pub fkey : CKeyRef → fm.KeyRef
+fkey (CJwk k) = fm.Jwk k
+fkey (CKid i) = fm.Kid i
+
+abbrev pub fheader : cj.Header → fm.Header
+fheader h = fm.header fm.ML_DSA_65 h.0 h.1 (fkey h.2)
+
+abbrev pub decode : List ℕ → Option (fm.Header × List ℕ)
+decode b = elim (cj.decode b) [ None ↦ None | Some p ↦ Some (fheader p.0, p.1) ]
+
+abbrev pub fnonce : CProtectedNonce → fm.ProtectedNonce
+fnonce CUnparseable = fm.Unparseable
+fnonce CMissing = fm.Missing
+fnonce CNotText = fm.NotText
+fnonce (CNonce t) = fm.NonceText t
+
+abbrev pub protected_nonce : List ℕ → fm.ProtectedNonce
+protected_nonce b = fnonce (cj.protected_nonce b)
+
+abbrev pub nonce_value : List ℕ → Option (List ℕ)
+nonce_value t = elim (decode_url t) [ None ↦ None | Some n ↦ cond (eqb (length n) 16) (Some n) None ]
+
+abbrev pub nonce_text : List ℕ → List ℕ
+nonce_text n = encode_url n
+
+-- C's account map from F's: the key of the account whose URL is `kid`.
+abbrev pub keys_of : (List ℕ → Option (ℕ × List ℕ)) → List ℕ → Option (List ℕ)
+keys_of f kid = elim (f kid) [ None ↦ None | Some a ↦ Some a.1 ]
