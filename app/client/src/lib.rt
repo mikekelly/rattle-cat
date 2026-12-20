@@ -293,6 +293,21 @@ impl Model for Installation {
 }
 
 impl Installation {
+    /// D, for the health client's `check_enrolled(f.peer, D, K)` (I3) and the evidence.
+    #[total]
+    pub fn leaf(&self) -> &[u8]
+        ensures { result.now ≡ self.now.leaf }
+    {
+        self.leaf.as_slice()
+    }
+
+    /// K's public key, for the health client's check.
+    pub fn key_public(&self) -> Public65
+        ensures { result ≡ self.now.key }
+    {
+        self.key.public_key()
+    }
+
     /// The chain and K, for the origin's TLS server.
     pub fn into_parts(self) -> (Vec<u8>, Vec<u8>, TlsLeafKey)
         ensures { (result.0 ≡ self.leaf) × (result.1 ≡ self.intermediate) × (result.2 ≡ self.key) }
