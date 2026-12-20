@@ -1,0 +1,286 @@
+//! F-M1's test driver: reads one line `T0` (decimal seconds) and prints, one per line,
+//! `root HEX`, `inter HEX`, `boot HEX` (the `cat.test` leaf), `csr HEX`, `issued HEX`, `serial N`,
+//! `outcomes RUN EXECUTED COMPLETED` and `stored N`, or `invalid`.
+//!
+//! With `FixtureEntropy` ("cat-signer fixture CA", "… P"): `cat_signer::bootstrap` at T0 for the
+//! run-id `0123456789abcdef`; P's account key and TLS leaf key, and P's CSR for `example.test`
+//! (B's `build_csr`); then A's `transition` at T0 + 10 under phase 1's ApproveAll configuration
+//! (issuer notAfter = the intermediate's): newAccount, newOrder, the challenge response, a valid
+//! challenge result, finalize with B's `verify_csr` of the CSR (the issuer and bootstrap keys and
+//! the account key prohibited), and the approving `PolicyResult`, whose `Sign` effect gives the
+//! `SignAuthorization`; B's `prepare_leaf` with `Signer::take_serial`; `Signer::execute`; then A's
+//! `SignExecuted` and `SignCompleted(Signed(sig, entry))`.
+
+#![targets("x86_64-linux")]
+
+use cat_acme::acme::{transition, AcmeRequest, Input, Operation, Principal, Validity};
+use cat_acme::{
+    AccountId, ChallengeId, Completion, Config, Csr, Decision, Effect, HttpReply, OpId, OpInput, Outcome, OrderId, Policy,
+    Profile, SignAuthorization, State,
+};
+use cat_signer::Executed;
+use pki_x509::issue::IssuerIds;
+use rattle_http_shared::keys::{Entropy, FixtureEntropy};
+use rattle_http_shared::sig::{self, LogIds};
+
+fn digit(n: u8) -> u8 {
+    let table: [u8; 16] = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102];
+    table[(n % 16) as usize]
+}
+
+fn push_hex(out: &mut Vec<u8>, bytes: &[u8]) {
+    for &b in bytes {
+        out.push(digit(b / 16));
+        out.push(digit(b % 16));
+    }
+}
+
+fn push_decimal(out: &mut Vec<u8>, n: u64) {
+    let mut digits: Vec<u8> = Vec::new();
+    let mut v: u64 = n;
+    loop {
+        digits.push(48 + (v % 10) as u8);
+        v = v / 10;
+        if v == 0 {
+            break;
+        }
+    }
+    loop {
+        match digits.pop() {
+            Some(d) => out.push(d),
+            None => break,
+        }
+    }
+}
+
+fn line(out: &mut Vec<u8>, tag: &[u8], bytes: &[u8]) {
+    out.extend_from_slice(tag);
+    out.push(b' ');
+    push_hex(out, bytes);
+    out.push(b'\n');
+}
+
+fn copy(bytes: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(bytes);
+    out
+}
+
+fn push_outcome(out: &mut Vec<u8>, o: Outcome) {
+    out.push(b' ');
+    match o {
+        Outcome::Reply(HttpReply::Ok200(_)) => out.extend_from_slice(b"ok200"),
+        Outcome::Reply(HttpReply::Created201(_)) => out.extend_from_slice(b"created201"),
+        Outcome::Reply(HttpReply::Fail(_, _)) => out.extend_from_slice(b"fail"),
+        Outcome::NoReply => out.extend_from_slice(b"noreply"),
+        Outcome::Applied => out.extend_from_slice(b"applied"),
+        Outcome::Stale(_) => out.extend_from_slice(b"stale"),
+    }
+}
+
+/// Drops any authorization still held (none, in this run), through A's state update.
+fn finish(mut held: Vec<SignAuthorization>, s: &mut State) {
+    loop {
+        match held.pop() {
+            Some(a) => {
+                let _ = cat_acme::signer::record_signer_drop(s, a);
+            }
+            None => break,
+        }
+    }
+    held.destroy_empty();
+}
+
+fn decimal(text: &[u8]) -> Option<u64> {
+    let mut v: u64 = 0;
+    let mut any = false;
+    for &c in text {
+        if c == b'\n' {
+            break;
+        }
+        if c < 48 || c > 57 || v > 100000000000u64 {
+            return None;
+        }
+        v = v * 10 + (c - 48) as u64;
+        any = true;
+    }
+    if any { Some(v) } else { None }
+}
+
+/// Runs one input; keeps a `Sign` effect's authorization and a challenge attempt, drops the rest.
+fn step(s: &mut State, cfg: &Config, input: Input, now: u64, held: &mut Vec<SignAuthorization>, attempt: &mut u64) -> Outcome {
+    let (mut effects, outcome) = transition(s, cfg, input, now);
+    loop {
+        match effects.pop() {
+            Some(Effect::Sign(auth)) => held.push(auth),
+            Some(Effect::EvaluatePolicy(_)) => {}
+            Some(Effect::ValidateChallenge(_, n, _, _)) => *attempt = n,
+            None => break,
+        }
+    }
+    effects.destroy_empty();
+    outcome
+}
+
+fn by(a: usize, op: Operation) -> AcmeRequest {
+    AcmeRequest { principal: Principal::ByAccount(AccountId { ix: a }), operation: op }
+}
+
+fn run(t0: u64) -> Option<Vec<u8>> {
+    if t0 < 60 || t0 >= 2524000000u64 {
+        return None;
+    }
+    let mut log_ids = match LogIds::take() { Some(i) => i, None => return None };
+    let mut issuers = match IssuerIds::take() { Some(i) => i, None => return None };
+    let run_id: [u8; 16] = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102];
+    let mut e = FixtureEntropy::new(b"cat-signer fixture CA");
+    let (mut signer, boot) = match cat_signer::bootstrap(&mut issuers, &mut log_ids, &run_id, t0, &mut e) {
+        Some(b) => b,
+        None => return None,
+    };
+    let (mut state, boot_key, root_der, inter_der, boot_der, _boot_log) = boot.into_parts();
+    let mut out: Vec<u8> = Vec::new();
+    line(&mut out, b"root", root_der.as_slice());
+    line(&mut out, b"inter", inter_der.as_slice());
+    line(&mut out, b"boot", boot_der.as_slice());
+
+    // P: account key, TLS leaf key, CSR for example.test.
+    let mut plog = sig::new_log(&mut log_ids);
+    let mut pe = FixtureEntropy::new(b"cat-signer fixture P");
+    let account = match sig::generate_account(&mut plog, &mut pe) { Some(k) => k, None => return None };
+    let leaf = match sig::generate_tls_leaf(&mut plog, &mut pe) { Some(k) => k, None => return None };
+    let rnd = match pe.draw() { Some(r) => r, None => return None };
+    let name: [u8; 12] = [101, 120, 97, 109, 112, 108, 101, 46, 116, 101, 115, 116];
+    let csr_der = match pki_api::build_csr(&mut plog, &leaf, &name, rnd) { Ok(d) => d, Err(_) => return None };
+    line(&mut out, b"csr", csr_der.as_slice());
+
+    let account_pub = account.public_key().to_vec();
+    // B's verify_csr, with the issuer, bootstrap and account keys prohibited.
+    let mut prohibited: Vec<Vec<u8>> = Vec::new();
+    prohibited.push(copy(signer.root_info().public()));
+    prohibited.push(copy(signer.int_info().public()));
+    prohibited.push(boot_key.public_key().to_vec());
+    prohibited.push(copy(account_pub.as_slice()));
+    let mut op_log = sig::new_log(&mut log_ids);
+    let vcsr = match pki_csr::verify_csr(&mut op_log, csr_der.as_slice(), &name, prohibited.as_slice()) {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    // A, under phase 1's ApproveAll configuration with the intermediate's notAfter.
+    let mut cfg: Config = cat_acme::fixture::config(Policy::ApproveAll);
+    cfg.issuer_not_after = signer.int_info().not_after();
+    let now: u64 = t0 + 10;
+    let mut held: Vec<SignAuthorization> = Vec::new();
+    let mut attempt: u64 = 0;
+    let q = AcmeRequest { principal: Principal::NewAccountKey(copy(account_pub.as_slice())), operation: Operation::NewAccount };
+    let _ = step(&mut state, &cfg, Input::Request(q, None), now, &mut held, &mut attempt);
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    names.push(copy(&name));
+    let token: Vec<u8> = copy(b"cat-signer-token");
+    let _ = step(&mut state, &cfg, Input::Request(by(0, Operation::NewOrder(names, token)), None), now, &mut held, &mut attempt);
+    let _ = step(&mut state, &cfg, Input::Request(by(0, Operation::RespondChallenge(ChallengeId { ix: 0 })), None), now, &mut held, &mut attempt);
+    let _ = step(&mut state, &cfg, Input::ChallengeResult(ChallengeId { ix: 0 }, attempt, Validity::Valid), now, &mut held, &mut attempt);
+
+    let mut csr_names: Vec<Vec<u8>> = Vec::new();
+    csr_names.push(copy(vcsr.name()));
+    let c = Csr { der: copy(vcsr.der()), public: copy(vcsr.public()), names: csr_names };
+    let fin = step(&mut state, &cfg, Input::Request(by(0, Operation::Finalize(OrderId { ix: 0 }, copy(csr_der.as_slice()))), Some(Ok(c))), now, &mut held, &mut attempt);
+    let pol = step(&mut state, &cfg, Input::OpIn(OpInput::PolicyResult(OpId { ix: 0 }, Decision::Approve(Profile::ApprovedLeafProfile))), now, &mut held, &mut attempt);
+    let auth = match held.pop() {
+        Some(a) => a,
+        None => {
+            finish(held, &mut state);
+            return None;
+        }
+    };
+
+    // The signer: B's preparation with the intermediate's next serial, then one execution.
+    let serial = match signer.take_serial() {
+        Some(a) => a,
+        None => {
+            let _ = cat_acme::signer::record_signer_drop(&mut state, auth);
+            finish(held, &mut state);
+            return None;
+        }
+    };
+    let profile = pki_api::leaf::ApprovedLeafProfile {};
+    let prepared = match pki_api::leaf::prepare_leaf(&vcsr, signer.int_info(), serial, now, &profile) {
+        Ok(p) => p,
+        Err(_) => {
+            let _ = cat_acme::signer::record_signer_drop(&mut state, auth);
+            finish(held, &mut state);
+            return None;
+        }
+    };
+    let (ran, _log, executed) = signer.execute(&mut log_ids, &mut state, auth, prepared, &mut e);
+    let (sig, entry, cert) = match executed {
+        Executed::Produced(sig, entry, cert) => (sig, entry, cert),
+        Executed::Failed(_) => {
+            finish(held, &mut state);
+            return None;
+        }
+        Executed::Dropped(_) => {
+            finish(held, &mut state);
+            return None;
+        }
+    };
+    line(&mut out, b"issued", cert.der());
+    out.extend_from_slice(b"serial ");
+    push_decimal(&mut out, cert.prepared().serial());
+    out.push(b'\n');
+    let ex = step(&mut state, &cfg, Input::OpIn(OpInput::SignExecuted(OpId { ix: 0 })), now, &mut held, &mut attempt);
+    let done = step(&mut state, &cfg, Input::OpIn(OpInput::SignCompleted(OpId { ix: 0 }, Completion::Signed(sig, entry))), now, &mut held, &mut attempt);
+    out.extend_from_slice(b"outcomes");
+    push_outcome(&mut out, fin);
+    push_outcome(&mut out, pol);
+    push_outcome(&mut out, ran);
+    push_outcome(&mut out, ex);
+    push_outcome(&mut out, done);
+    out.push(b'\n');
+    out.extend_from_slice(b"stored ");
+    push_decimal(&mut out, cat_acme::view::store_count(&state) as u64);
+    out.push(b'\n');
+    finish(held, &mut state);
+    Some(out)
+}
+
+mod serving {
+    use std::io::{self, Write};
+
+    #[unconfined]
+    pub fn serve() -> io::Result<bool> {
+        let input = io::stdin();
+        let mut line = String::new();
+        input.read_line(&mut line)?;
+        let mut output = io::stdout();
+        let t0 = match super::decimal(line.as_bytes()) {
+            Some(t) => t,
+            None => {
+                output.write_all(b"invalid\n")?;
+                output.flush()?;
+                return Ok(false);
+            }
+        };
+        match super::run(t0) {
+            Some(text) => {
+                output.write_all(text.as_slice())?;
+                output.flush()?;
+                Ok(true)
+            }
+            None => {
+                output.write_all(b"invalid\n")?;
+                output.flush()?;
+                Ok(false)
+            }
+        }
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    match serving::serve() {
+        Ok(true) => 0,
+        Ok(false) => 2,
+        Err(_) => 1,
+    }
+}

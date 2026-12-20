@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# F-M1's test driver (tests/signer_chain.py), a proved whole program: with fixture entropy, F's
+# bootstrap, then one ACME order driven through A's `transition` to a `SignAuthorization`, B's
+# `verify_csr` and `prepare_leaf`, and one `Signer::execute`. Prints the root, intermediate,
+# `cat.test` leaf and issued leaf DER in hex, and the outcomes, for OpenSSL to check.
+rattle_binary(
+    name = "signer_check",
+    deps = [
+        "//acme/model:cat_acme",
+        "//app/signer:cat_signer",
+        "@rattle//library/std",
+        "@rattle_http_shared//rattle_http_shared",
+        "@rattle_pki//csr:pki_csr",
+        "@rattle_pki//pki:pki_api",
+        "@rattle_pki//x509:pki_x509",
+    ],
+    o3 = True,
+    whole_program = True,
+)

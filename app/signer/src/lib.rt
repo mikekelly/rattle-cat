@@ -184,6 +184,13 @@ fn prepared_for(t: &Tbs, p: &PreparedCertificate, i: &IssuerInfo) -> bool
 }
 
 impl Signer {
+    /// The root's issuer information (its public key, for the prohibited keys).
+    pub fn root_info(&self) -> &IssuerInfo
+        ensures { result.now ≡ self.now.2 }
+    {
+        &self.root_info
+    }
+
     /// The intermediate's issuer information, for B's `prepare_leaf`.
     pub fn int_info(&self) -> &IssuerInfo
         ensures { result.now ≡ self.now.3 }
