@@ -32,7 +32,7 @@ use cat_nonce::OsNonces;
 use cat_wire::payloads::JsonPayloads;
 use cat_https_net::{
     accept_one, classify, credential_record, fingerprint_record, header, http_record, jws_payload_empty, listen_loopback,
-    now_secs, parse_args, path, problem_of, server_link, sha256_hex, sleep_ms, write_atomic, write_list, Json, Link, TlsRecords,
+    now_secs, parse_args, path, problem_of, server_link, sha256_hex, transitions_or_abort, sleep_ms, write_atomic, write_list, Json, Link, TlsRecords,
 };
 use http1_types::Method;
 use pki_x509::issue::IssuerIds;
@@ -406,12 +406,6 @@ fn main() -> u8 {
     j.raw(",");
     write_list(&mut j, "claims", claim_records().as_slice());
     j.raw(",");
-    // PROFILE "Size limits": a transition record past its bound aborts the run (the dispatcher
-    // added nothing past it; `Ca::trail_overflowed`): no observations are written, exit 1.
-    if ca.trail_overflowed() {
-        eprintln!("ca: the transition record overflowed its bound (256): the run is aborted");
-        return 1;
-    }
     // acme.transitions: the dispatcher's proved record of A's steps (S2, `Ca::acme_transitions`),
     // in step order.
     let mut transitions: Vec<String> = Vec::new();
@@ -427,6 +421,16 @@ fn main() -> u8 {
         tj.raw("}");
         transitions.push(tj.out);
     }
+    // PROFILE "Size limits" (CR-9 #14): a transition record past its bound aborts the run: no
+    // observations are written and the driver exits 1, so the launcher refuses the run
+    // (no_ca_observations, driver_exit_status); `outcome` is enroll's record, not ca's.
+    let transitions = match transitions_or_abort(ca.trail_overflowed(), transitions) {
+        Ok(t) => t,
+        Err(why) => {
+            eprintln!("ca: {}", why);
+            return 1;
+        }
+    };
     // acme.orders and acme.issuers: the dispatcher's proved observations of A's state (S2,
     // `Ca::acme_orders`, `Ca::acme_issuers`).
     let mut orders: Vec<String> = Vec::new();

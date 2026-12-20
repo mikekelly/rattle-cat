@@ -12,7 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 CHECKS = ["exchange-wholes", "exchange-bytes-7", "exchange-bytes-1", "exchange-large", "truncated", "request-truncated",
           "garbage-to-server", "two-connections", "three-connections",
-          "loopback", "loopback-pin-refused", "loopback-two"]
+          "loopback", "loopback-pin-refused", "loopback-two", "trail-overflow"]
 EXPECTED_FAIL = {}
 
 

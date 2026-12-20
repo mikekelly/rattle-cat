@@ -1076,3 +1076,14 @@ pub fn request_host(r: &http1_types::Request) -> Option<Vec<u8>> {
     }
     None
 }
+
+/// The emitter's decision on the dispatcher's transition record (CR-9 #14, PROFILE "Size
+/// limits"): a record that overflowed its bound (`Ca::trail_overflowed`) is never emitted as a
+/// normal run's: the run is aborted (Err), whatever entries were kept.
+pub fn transitions_or_abort(overflowed: bool, transitions: Vec<String>) -> Result<Vec<String>, &'static str> {
+    if overflowed {
+        Err("aborted: the transition record overflowed its bound")
+    } else {
+        Ok(transitions)
+    }
+}

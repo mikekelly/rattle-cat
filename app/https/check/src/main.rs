@@ -414,6 +414,19 @@ fn main() -> u8 {
             Ok(())
         })();
         report(n, r, &mut failures);
+    } else if n == "trail-overflow" {
+        // CR-9 #14: the ca emitter's decision: an overflowed transition record aborts the run;
+        // a bounded one is emitted unchanged.
+        let a = cat_https_net::transitions_or_abort(true, vec![String::from("{}")]);
+        let b = cat_https_net::transitions_or_abort(false, vec![String::from("{}")]);
+        let v = if a.is_ok() {
+            Err(String::from("an overflowed record was emitted"))
+        } else if b.map(|t| t.len()) != Ok(1) {
+            Err(String::from("a bounded record was not emitted unchanged"))
+        } else {
+            Ok(())
+        };
+        report(n, v, &mut failures);
     } else if n == "loopback" || n == "loopback-pin-refused" || n == "loopback-two" {
         report(n, loopback(&mut w, n), &mut failures);
     } else if n == "truncated" {
