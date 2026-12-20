@@ -513,6 +513,24 @@
    "observer": "server",
    "server_role": "origin",
    "source": "fixture"
+  },
+  {
+   "after_handshake": true,
+   "close_notify_received": false,
+   "close_notify_sent": true,
+   "conn_id": "c41001",
+   "observer": "server",
+   "server_role": "ca",
+   "source": "fixture"
+  },
+  {
+   "after_handshake": true,
+   "close_notify_received": false,
+   "close_notify_sent": true,
+   "conn_id": "c41002",
+   "observer": "server",
+   "server_role": "origin",
+   "source": "fixture"
   }
  ],
  "credentials": [
@@ -595,6 +613,7 @@
      }
     ],
     "cipher_suite": "0x1302",
+    "conn_id": "c41001",
     "cv_scheme": "0x0905",
     "group": "0x11ec",
     "verified_name": "cat.test",
@@ -623,6 +642,7 @@
      }
     ],
     "cipher_suite": "0x1302",
+    "conn_id": "c41002",
     "cv_scheme": "0x0905",
     "group": "0x11ec",
     "verified_name": "example.test",
@@ -981,6 +1001,32 @@
    "cert_sig_scheme": "0x0906",
    "cipher_suite": "0x1302",
    "conn_id": "c40010",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "server_role": "origin",
+   "sni": "example.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c41001",
+   "cv_scheme": "0x0905",
+   "group": "0x11ec",
+   "observer": "server",
+   "server_role": "ca",
+   "sni": "cat.test",
+   "source": "fixture",
+   "version": "0x0304"
+  },
+  {
+   "alpn": "http/1.1",
+   "cert_sig_scheme": "0x0906",
+   "cipher_suite": "0x1302",
+   "conn_id": "c41002",
    "cv_scheme": "0x0905",
    "group": "0x11ec",
    "observer": "server",

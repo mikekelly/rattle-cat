@@ -120,19 +120,19 @@ than the rows above, A's table and the providers' claims tables.
 |---|---|---|---|
 | Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. `required items crossed by checked code: 0/30`, `0/21` and `0/24`. Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
 | Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Harness self-tests | `python3 -I tests/test_harness.py` | 143 tests OK (about 20 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v2 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 146 tests OK (about 15 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v2 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
 | Validate evidence | `python3 -I evidence/validate.py [--v1 \| --v2] FILE.json` | `valid (schema v2)`, or the first problem. Rejected values are never echoed. `--v2` (the launcher's path) refuses v1 evidence and `--v1` refuses v2. | — |
 | The mixed-chain recipe (S5) | `python3 -I acceptance/mixed_chain.py [--keep DIR]` | `mixed chain: pass`: OpenSSL 3.5.5 builds and verifies a chain of the profile's shape, and refuses another root and the wrong name | A-LAUNCH (OpenSSL is trusted test code) |
 | Trusted build of the drivers, then their build manifest (once the drivers exist) | `../rattle-http/tools/slice-lock 16-23 -- sh -c 'bazel build //app/ca:ca //app/enroll:enroll && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
 | **Phase-1 gate** (once F lands the drivers) | `../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, every claim its scenario requires (none `open`), and every external check passed. Today: `not built`, exit 3. Without slice-lock or a matching build manifest it refuses before launch, and no driver starts. | THEOREM.md's ledger: H-WRAP-*, H-TAKEONCE, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
 
-**Mutation check of the harness (re-run for the F-R2 follow-ups).** Each of `cases.py`'s 110
+**Mutation check of the harness (re-run for the F-R2 follow-ups).** Each of `cases.py`'s 114
 checks was neutralised alone (`f.require(True or …)`) in a scratch copy and the self-tests run
 with `-B`: none survives (the `Guards` class holds a plant naming each check that the other
-tests cover only redundantly). Twenty-eight targeted mutations of `run.py`, `validate.py` and
+tests cover only redundantly). Thirty targeted mutations of `run.py`, `validate.py` and
 `mixed_chain.py` (ownership, fragment closure, bounds and duplicates, the 1 MiB fragment cap,
 the missing-manifest and missing-slice refusals, the version check, the s_client parser, the
-anchor file and its SPKI fingerprint, the v2-only path) are each caught, except
+anchor file and its SPKI fingerprint, the s_client `-bind` attribution, the v2-only path) are each caught, except
 `-no-CApath -no-CAstore` alone, which is redundant by design with the launcher's empty
 `SSL_CERT_FILE`/`SSL_CERT_DIR`.
 
@@ -155,7 +155,10 @@ They correlate events rather than test for their existence.
   category (`peer_alert` and `transport_eof` exactly when the peer decided) and the deciding
   alert from PLAN-D2 §4 or `no_alert_sent`; a certificate refusal's alert is PLAN-D2 §4.5's
   mapping of its `validation_error`; both observers agree on the decider, and the receiver saw
-  the decider's alert or none. A `close_notify` received was sent.
+  the decider's alert or none. A `close_notify` received was sent, where both ends are Rattle
+  drivers. A connection with no Rattle client must be one of the launcher's own `s_client`
+  checks, named by its `observed.conn_id` (OpenSSL's client port, bound by the launcher), to
+  that check's server; its server-side records are kept, and its client keeps none.
 - **HTTP** (B5). Each exchange is a server-produced `http_responses` record and a
   client-observed `http_deliveries` record on the same connection, with the same operation,
   method, route, POST-as-GET and resource. A received delivery has the response's status and
@@ -201,7 +204,8 @@ They correlate events rather than test for their existence.
   for `cat.test`, the enrolled leaf, as the health client validated it, for `example.test`) and
   the intermediate, with the profile's algorithms. A passed `verify_chain` record holds the
   downloaded leaf (the `acme_download` observation) and the intermediate, under the run's root.
-- **Provenance.** The evidence's `run.provider` is the provider that produced it.
+- **Provenance.** The evidence's `run.provider` is the provider that produced it. A `reviewed`
+  claim names its review (`claims[].review`), and no other claim does.
 
 **Each case.**
 

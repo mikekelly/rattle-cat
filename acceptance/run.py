@@ -33,7 +33,7 @@ Providers:
 
 Exit status: 0 when every requested case's trace passes (and, with --require-integration,
 every case is an integration pass); 1 when a case fails; 2 on bad usage; 3 when a driver is
-not built yet. This script binds no socket. Its OpenSSL clients connect only to 127.0.0.1,
+not built yet. This script listens on no socket (it binds only s_client's local port). Its OpenSSL clients connect only to 127.0.0.1,
 and it touches no trust store.
 """
 
@@ -45,6 +45,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -318,6 +319,13 @@ def parse_s_client(run_dir, out, name, anchor_sha256, anchor_spki_sha256=None):
     return ok, observed
 
 
+def free_port():
+    """A loopback port free at this moment, for s_client's -bind."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def openssl_checks(run, run_dir, which, config):
     """Run the scenario's s_client checks against live servers on 127.0.0.1 (S5): verification
     against the run's root only, with a hostname check, and the negotiated suite, group,
@@ -328,13 +336,19 @@ def openssl_checks(run, run_dir, which, config):
     for name, port in which:
         result = {"outcome": "fail"}
         if anchor is not None:
-            cmd = ["s_client", "-connect", f"127.0.0.1:{port}", "-servername", name, "-CAfile", anchor[0],
+            # The client's own port names the connection (conn_id = "c" + client port, as the
+            # drivers record it), so the server's records of this connection are attributed to
+            # this external check (B5): its client side is OpenSSL, not a Rattle driver.
+            local = free_port()
+            cmd = ["s_client", "-connect", f"127.0.0.1:{port}", "-bind", f"127.0.0.1:{local}", "-servername", name,
+                   "-CAfile", anchor[0],
                    "-no-CApath", "-no-CAstore", "-verify_return_error", "-verify_hostname", name,
                    "-groups", "X25519MLKEM768", "-sigalgs", "mldsa65:mldsa87", "-alpn", "http/1.1", "-tls1_3",
                    "-ciphersuites", "TLS_AES_256_GCM_SHA384", "-showcerts"]
             try:
                 code, out = openssl(run_dir, *cmd, timeout=30)
                 ok, observed = parse_s_client(run_dir, out, name, anchor[1], anchor[2])
+                observed["conn_id"] = f"c{local}"
                 result = {"outcome": "pass" if code == 0 and ok else "fail", "observed": observed}
             except (OSError, subprocess.TimeoutExpired):
                 pass

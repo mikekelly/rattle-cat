@@ -201,6 +201,21 @@ def chain(leaf):
             {"der_sha256": fp("intermediate der"), "public_key_alg": "ML-DSA-87", "signature_alg": "ML-DSA-87"}]
 
 
+EXTERNAL_CONN = {"cat.test": "c41001", "example.test": "c41002"}
+
+
+def external_connections(ev, targets):
+    """The server driver's records of the launcher's own s_client connections (S5): server side
+    only, since the client is OpenSSL; the server sent close_notify and here received none."""
+    for t in targets:
+        if t not in EXTERNAL_CONN:
+            continue
+        role = "ca" if t == "cat.test" else "origin"
+        hs, cl = connection(EXTERNAL_CONN[t], role)
+        ev["handshakes"].append(hs[1])
+        ev["closures"].append(dict(cl[1], close_notify_received=False))
+
+
 def external(targets):
     """What the launcher's OpenSSL checks would record. A fixture's are never counted as run."""
     out = [{"implementation": "openssl-3.5.5", "check": "version", "target": "openssl", "outcome": "pass"},
@@ -216,7 +231,7 @@ def external(targets):
         else:
             leaf = "bootstrap leaf der" if t == "cat.test" else "enrolled leaf der"
             observed = dict(negotiated, verified_name=t, anchor_der_sha256=fp("root der"),
-                            anchor_spki_sha256=fp("root spki"), chain=chain(leaf))
+                            anchor_spki_sha256=fp("root spki"), conn_id=EXTERNAL_CONN[t], chain=chain(leaf))
             out.append({"implementation": "openssl-3.5.5", "check": "s_client", "target": t, "outcome": "pass",
                         "observed": observed})
     return out
@@ -248,6 +263,7 @@ def success():
     ev["health"] = {"conn_id": conn_id(10), "status": 200, "body_sha256": HEALTH_BODY_SHA256, "accepted": True}
     ev["claims"] = claims("T5", [f"I-{i}" for i in range(1, 10)] + ["I-R"])
     ev["external_checks"] = external(["cat.test", "example.test", "enrolled_chain"])
+    external_connections(ev, ["cat.test", "example.test", "enrolled_chain"])
     ev["outcome"] = {"case": "success", "result": "pass", "codes": ["completed", "health_accepted"]}
     return ev
 
@@ -266,6 +282,7 @@ def deny():
     ev["health"] = None
     ev["claims"] = claims("T5-deny", ["I-D", "I-5", "I-8"])
     ev["external_checks"] = external(["cat.test"])
+    external_connections(ev, ["cat.test"])
     ev["outcome"] = {"case": "deny", "result": "pass", "codes": ["denied_by_policy"]}
     return ev
 
@@ -286,6 +303,7 @@ def lost_reply():
     ev["health"] = None
     ev["claims"] = claims("T5-lost", ["I-L", "I-4", "I-5", "I-6", "I-8"])
     ev["external_checks"] = external(["cat.test", "enrolled_chain"])
+    external_connections(ev, ["cat.test", "enrolled_chain"])
     ev["outcome"] = {"case": "lost_reply", "result": "pass", "codes": ["finalize_reply_lost", "recovered_by_polling"]}
     return ev
 

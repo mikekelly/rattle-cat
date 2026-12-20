@@ -1560,6 +1560,11 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 1000000
+     },
+     "review": {
+      "enum": [
+       "astra-w0-r1-r2-theorem-rev3"
+      ]
      }
     }
    },
@@ -1645,6 +1650,10 @@
        "anchor_spki_sha256": {
         "type": "string",
         "pattern": "^[0-9a-f]{64}$"
+       },
+       "conn_id": {
+        "type": "string",
+        "pattern": "^c[0-9]{1,5}$"
        },
        "chain": {
         "type": "array",

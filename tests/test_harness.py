@@ -558,6 +558,9 @@ FAKE_DRIVER = textwrap.dedent('''\
         c["status"] = "tested_only"
         if c["id"].startswith("T5"):
             c["hypotheses"] = PREMISES
+    used = {h["conn_id"] for h in ev["http_deliveries"]}       # no launcher s_client reaches a stand-in
+    for k in ("handshakes", "failures", "closures"):
+        ev[k] = [c for c in ev[k] if c["conn_id"] in used]
     def observed_by(c):
         return ("ca" if c["server_role"] == "ca" else "enroll") if c["observer"] == "server" else "enroll"
     for k in ("handshakes", "failures", "closures"):
@@ -609,7 +612,8 @@ class Launcher(unittest.TestCase):
         with open(module, "w") as f:
             f.write('git_override(\n    module_name = "rattle_mldsa",\n'
                     '    commit = "f36032f396461e2c6e6f765230f46ea36685694d",\n)\n')
-        cfg = {"repos": ["rattle-cat"], "external_checks": False, "timeout_s": 60, "module_bazel": module}
+        cfg = {"repos": ["rattle-cat"], "external_checks": False, "timeout_s": 60, "module_bazel": module,
+               "manifest": os.path.join(d, "no-manifest.json")}     # never the real build's manifest
         for role in ("ca", "enroll"):
             path = os.path.join(d, f"{role}.verdict")
             with open(path, "w") as f:
@@ -1701,8 +1705,6 @@ class ConnectionRecords(unittest.TestCase):
         ev = load("deny")
         ev["failures"] = [self.failure("c49990", "server", "server", "negotiation", "handshake_failure"),
                           self.failure("c49990", "client", "server", "peer_alert", "handshake_failure"),
-                          self.failure("c49991", "server", "server", "negotiation", "no_application_protocol"),
-                          self.failure("c49992", "server", "client", "peer_alert", "unlisted_alert"),
                           self.failure("c49993", "client", "client", "certificate", "unknown_ca",
                                        validation_error="wrong_anchor"),
                           self.failure("c49993", "server", "client", "peer_alert", "no_alert_sent")]
@@ -1763,6 +1765,67 @@ class ConnectionRecords(unittest.TestCase):
                           self.failure("c49990", "client", "server", "peer_alert", "internal_error")]
         self.assertIn("failure_alert_disagrees", self.codes("deny", ev))
 
+    def test_the_launchers_own_connections(self):
+        """B5 (orchestrator ruling, 21:50): a connection whose client is the launcher's own
+        `openssl s_client` keeps the server driver's records, is attributed to that external
+        check by its conn_id, and is exempt only from the two-sided close_notify comparison."""
+        def ext_conn(ev, target="cat.test"):
+            x = next(x for x in ev["external_checks"] if (x["check"], x["target"]) == ("s_client", target))
+            return x, x["observed"]["conn_id"]
+        for case in cases.CASES:
+            with self.subTest(case=case, control="fixture"):
+                ev = load(case)
+                x, cid = ext_conn(ev)
+                rec = next(c for c in ev["closures"] if c["conn_id"] == cid)
+                self.assertEqual((rec["observer"], rec["close_notify_sent"], rec["close_notify_received"]),
+                                 ("server", True, False))
+                self.assertFalse(any(c["conn_id"] == cid and c["observer"] == "client"
+                                     for k in ("handshakes", "closures", "failures") for c in ev[k]))
+                self.assertEqual(self.codes(case, ev), [])                  # sent, none received: passes
+                rec["close_notify_received"] = True                           # OpenSSL did send one
+                self.assertEqual(self.codes(case, ev), [])
+        ev = load("success")
+        _, cid = ext_conn(ev, "example.test")
+        self.assertTrue(any(c["conn_id"] == cid and c["server_role"] == "origin" for c in ev["handshakes"]))
+        # Not matched to a launcher check: the same server-only records are unexplained.
+        for change in ("drop", "other_conn", "verify_chain"):
+            with self.subTest(change=change):
+                ev = load("deny")
+                x, cid = ext_conn(ev)
+                if change == "drop":
+                    del x["observed"]["conn_id"]
+                elif change == "other_conn":
+                    x["observed"]["conn_id"] = "c49998"
+                else:
+                    del x["observed"]["conn_id"]
+                    ev["external_checks"][0]["observed"] = {"conn_id": cid}     # the version check names it
+                found = self.codes("deny", ev)
+                self.assertIn("connection_without_a_known_client", found)
+        ev = load("deny")
+        x, cid = ext_conn(ev)
+        ev["external_checks"][0]["observed"] = {"conn_id": cid}
+        self.assertIn("external_connection_misnamed", self.codes("deny", ev))
+        # A Rattle client record on an external connection, or the wrong server for the target.
+        ev = load("deny")
+        _, cid = ext_conn(ev)
+        add = make_fixtures.connection(cid, "ca")
+        ev["handshakes"].append(add[0][0])
+        ev["closures"].append(add[1][0])
+        self.assertIn("external_connection_has_a_rattle_client_or_wrong_server", self.codes("deny", ev))
+        ev = load("success")
+        x, cid = ext_conn(ev)
+        x["target"] = "example.test"
+        x["observed"].update(verified_name="example.test")
+        self.assertIn("external_connection_has_a_rattle_client_or_wrong_server", self.codes("success", ev))
+        # Rattle to Rattle, the two-sided rule still holds beside the external connection.
+        ev = load("deny")
+        _, ext = ext_conn(ev)
+        cid = next(c["conn_id"] for c in ev["closures"] if c["conn_id"] != ext)
+        for c in ev["closures"]:
+            if c["conn_id"] == cid and c["observer"] == "server":
+                c["close_notify_sent"] = False
+        self.assertIn("close_notify_received_but_not_sent", self.codes("deny", ev))
+
     def test_close_notify_received_was_sent(self):
         ev = load("deny")
         cid = ev["closures"][0]["conn_id"]
@@ -1804,6 +1867,8 @@ def commandize(ev):
         c["status"] = "proved_given" if c["id"].startswith("T5") else "reviewed"
         if c["id"].startswith("T5"):
             c["hypotheses"] = sorted(cases.THEOREM_PREMISES)
+        else:
+            c["review"] = "astra-w0-r1-r2-theorem-rev3"
     return ev
 
 
@@ -1852,6 +1917,23 @@ class Claims(unittest.TestCase):
                     ev = commandize(load(case))
                     ev["claims"][0]["hypotheses"].remove(premise)
                     self.assertIn("theorem_claimed_without_its_premises", self.codes(case, ev))
+
+    def test_a_reviewed_claim_names_its_review(self):
+        ev = commandize(load("deny"))
+        self.assertEqual(ev["claims"][1]["status"], "reviewed")
+        del ev["claims"][1]["review"]
+        self.assertIn("claim_review_missing_or_misplaced", self.codes("deny", ev))
+        ev = commandize(load("deny"))
+        ev["claims"][0]["review"] = "astra-w0-r1-r2-theorem-rev3"          # on a proved_given claim
+        self.assertIn("claim_review_missing_or_misplaced", self.codes("deny", ev))
+        ev = load("deny")
+        ev["claims"][0]["review"] = "astra-w0-r1-r2-theorem-rev3"          # on an open fixture claim
+        self.assertIn("claim_review_missing_or_misplaced", self.codes("deny", ev, provider="fixture"))
+        ev = commandize(load("deny"))
+        ev["claims"][1]["review"] = "astra-someone-else"
+        r = run.Run("deny", "command")
+        run.evaluate(r, json.dumps(ev).encode())
+        self.assertIn("allowed values", r.error)
 
     def test_duplicate_claims(self):
         ev = commandize(load("deny"))
@@ -2071,6 +2153,27 @@ class OpenSSLChecks(unittest.TestCase):
         self.assertFalse(ok)
         self.assertNotIn("chain", observed)
 
+    def test_s_client_names_its_connection_by_its_client_port(self):
+        # A plain listener records the peer's port; the check's conn_id must be "c" + that port.
+        import socket
+        import threading
+        lst = socket.socket()
+        lst.bind(("127.0.0.1", 0))
+        lst.listen(1)
+        self.addCleanup(lst.close)
+        seen = []
+
+        def accept():
+            conn, peer = lst.accept()
+            seen.append(peer[1])
+            conn.close()
+        t = threading.Thread(target=accept)
+        t.start()
+        result = self.checked(self.run_dir(), lst.getsockname()[1], name="cat.test")
+        t.join(10)
+        self.assertEqual(result["outcome"], "fail")
+        self.assertEqual(result["observed"]["conn_id"], f"c{seen[0]}")
+
     def test_s_client_fails_without_alpn_or_with_another_anchor_or_name(self):
         port = self.server("-groups", "X25519MLKEM768")                     # the server selects no ALPN
         result = self.checked(self.run_dir(), port)
@@ -2175,6 +2278,8 @@ class Guards(unittest.TestCase):
             ("deny", lambda ev: ev["acme"]["orders"][0].update(policy="none"), "no_finalized_order"),
             ("deny", lambda ev: both(ev, 8, status=400, problem="badCSR"), "finalize_not_refused_unauthorized"),
             ("deny", lambda ev: lose(ev, 8), "denial_not_delivered"),
+            ("deny", lambda ev: ev["claims"][0].update(review="astra-w0-r1-r2-theorem-rev3"),
+             "claim_review_missing_or_misplaced"),
             ("deny", lambda ev: both(ev, 8, resource={"kind": "order", "id": "o2"}), "finalize_not_of_the_finalized_order"),
             ("deny", lambda ev: ev["acme"]["issuers"][1].update(acme_sign_actions=1), "intermediate_signed_for_acme_after_deny"),
             ("deny", lambda ev: ev["acme"]["transitions"][-1].update(cause="expiry"), "no_accepted_deny_transition"),

@@ -69,6 +69,8 @@ REQUIRED_CLAIMS = {
     "deny": {"T5-deny", "I-D", "I-5", "I-8"},
     "lost_reply": {"T5-lost", "I-L", "I-4", "I-5", "I-6", "I-8"},
 }
+# The reviews a `reviewed` claim may name (schema v2 `claims[].review`).
+REVIEWS = {"astra-w0-r1-r2-theorem-rev3"}
 # T5's premises (T5-deny and T5-lost "assume the same").
 THEOREM_PREMISES = {"A-ENT", "A-CLK", "A-RES", "A-KEY", "A-BOOT", "A-RUN", "H-WRAP-VERIFY", "H-WRAP-SIGN",
                     "H-WRAP-KEYGEN", "H-TAKEONCE", "H-MLDSA-VERIFY", "H-MLDSA-SIGN", "H-MLDSA-KEYGEN", "H-MLKEM"}
@@ -187,12 +189,29 @@ def _ref(kind, rid):
 # Connections (W0-D2-1 item 3): handshake facts for successes only; failures and closures apart.
 
 
+def _external_connections(ev, f):
+    """The connections whose client is the launcher's own `openssl s_client` (S5): each s_client
+    check names its connection by its client port, as the drivers do (conn_id), and its
+    target's server. Only an s_client check may name one, and each at most once."""
+    external = {}
+    for x in ev["external_checks"]:
+        cid = (x.get("observed") or {}).get("conn_id")
+        if cid is None:
+            continue
+        f.require(x["check"] == "s_client" and cid not in external, "external_connection_misnamed", cid)
+        if x["check"] == "s_client":
+            external[cid] = "ca" if x["target"] == "cat.test" else "origin"
+    return external
+
+
 def _connections(ev, f):
     source = "fixture" if ev["run"]["provider"] == "fixture" else "handshake"
-    hs, terminal, roles = {}, {}, {}
+    external = _external_connections(ev, f)
+    hs, terminal, roles, observers = {}, {}, {}, {}
     for kind in ("handshakes", "failures", "closures"):
         for c in ev[kind]:
             key = (c["conn_id"], c["observer"])
+            observers.setdefault(c["conn_id"], set()).add(c["observer"])
             f.require(c["source"] == source, "connection_source_not_handshake", c["conn_id"])
             f.require(roles.setdefault(c["conn_id"], c["server_role"]) == c["server_role"],
                       "connection_server_role_disagrees", c["conn_id"])
@@ -202,6 +221,14 @@ def _connections(ev, f):
             else:
                 f.require(key not in terminal, "connection_terminal_records_wrong", c["conn_id"])
                 terminal[key] = dict(c, kind=kind)
+    # B5: a connection with no Rattle client is the launcher's own external check, to that check's
+    # target, observed by the server driver only; any other client-less connection is unexplained.
+    for cid, seen in observers.items():
+        if cid in external:
+            f.require(seen == {"server"} and roles[cid] == external[cid],
+                      "external_connection_has_a_rattle_client_or_wrong_server", cid)
+        else:
+            f.require("client" in seen, "connection_without_a_known_client", cid)
     for key in set(hs) | set(terminal):
         t = terminal.get(key)
         f.require(t is not None and t["after_handshake"] == (key in hs), "handshake_and_terminal_disagree",
@@ -235,7 +262,9 @@ def _connections(ev, f):
                 f.require(other["decided_by"] == t["decided_by"], "failure_deciding_endpoint_disagrees", cid)
                 if decided_here:
                     f.require(other["alert"] in {t["alert"], "no_alert_sent"}, "failure_alert_disagrees", cid)
-        else:
+        elif cid not in external:
+            # Both ends are Rattle drivers: what one received, the other sent. An external
+            # OpenSSL client keeps no record, so its side is not compared.
             f.require(not t["close_notify_received"] or (other is not None and other["kind"] == "closures"
                                                          and other["close_notify_sent"]),
                       "close_notify_received_but_not_sent", cid)
@@ -434,6 +463,8 @@ def _claims(ev, case, f):
     f.require(any(c["id"] == THEOREM[case] for c in ev["claims"]), "no_claim_for_theorem", THEOREM[case])
     fixture = ev["run"]["provider"] == "fixture"
     for c in ev["claims"]:
+        # A reviewed claim names its review, and only a reviewed claim names one (CR-8 condition).
+        f.require((c["status"] == "reviewed") == ("review" in c), "claim_review_missing_or_misplaced", c["id"])
         if c["id"] not in need:
             continue
         f.require(fixture or c["status"] != "open", "open_claim_in_command_evidence", c["id"])
