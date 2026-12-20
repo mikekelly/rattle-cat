@@ -1,0 +1,64 @@
+-- The adapter's read invariants are E's `feed` relations (rattle-http1 HANDOFF "Next smallest
+-- useful claim"): whatever the chunks the adapter admitted, E's state and its unconsumed bytes
+-- are those of the twin's `feed_server` over them (server) and of `feed_mixed` over them with
+-- the acknowledgements interleaved (client). Proved from E's `server-agree` and `client-mixed`.
+-- Also: what E's client has queued while it reads its response.
+
+from RattleGenerated.Prelude use List, None, Option, Some, ℕ, [], drop, length, take, ◌++◌, ◌≡◌, ◌≤◌, ◌+◌, ◌⊎◌, inl, inr
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.rfc9112.specs.Message use HeadFailed, Method, RespComplete, RespFailed, RespHead, RespHeadOk, RespIncomplete, RespOutcome, parse_response, response_head
+from Rattle.rfc9112.specs.Bytes use head_end
+from Rattle.rfc9112.specs.Engine use CRead, Client, Server, client, feed_server, server_new
+from Rattle.rfc9112theorems.specs.Lemmas.Defs use concat
+from Rattle.rfc9112theorems.specs.Lemmas.Agree use cons_of, server-agree, server_after
+from Rattle.rfc9112theorems.specs.Lemmas.AgreeClient use cbody_state, ccons_of, client_after, client_state, cpending_state
+from Rattle.rfc9112theorems.specs.Lemmas.Mixed use Ev, acked, chunks, client-mixed, feed_mixed
+from Rattle.cat_https.specs.Model use CAgree, SAgree
+
+-- **Server.** If `ServerRead`'s invariant holds of (h, x, pending), then for every cutting cs of
+-- x into chunks (in particular the chunks `feed` was given), h is the state of the twin's
+-- `feed_server` from a new server over cs, and pending is what that feed leaves unconsumed.
+pub server-read-feed : (auth date : List ℕ) (h : Server) (x pending : List ℕ) → SAgree auth date h x pending
+    → (cs : List (List ℕ)) → concat cs ≡ x
+    → (h ≡ (feed_server (server_new auth date) [] cs).state) × (pending ≡ (feed_server (server_new auth date) [] cs).left)
+server-read-feed auth date h x pending inv cs e =
+    let g = server-agree auth date cs in
+    (inv.0 ∙ ap (server_after auth date) (sym e) ∙ sym g.0,
+     inv.1 ∙ ap (λ w. drop (cons_of auth w) w) (sym e) ∙ sym (g.3 ∙ ap (λ k. drop k (concat cs)) g.2))
+
+subst_le : {a b c : ℕ} → b ≡ a → a ≤ c → b ≤ c
+subst_le e h = omega (e, h)
+
+-- **Client.** If `ClientRead`'s invariant holds of (req, acked, h, x, pending), then for every
+-- interleaving es of chunks and acknowledgements whose chunks are x and whose acknowledgements
+-- sum to `acked` (in particular the `feed`s and `send`s the adapter made), h is the state of the
+-- twin's `feed_mixed` from the client that queued req, and pending what it leaves unconsumed.
+pub client-read-feed_mixed : (auth : List ℕ) (m : Method) (req : List ℕ) (a : ℕ) (h : Client) (x pending : List ℕ)
+    → CAgree auth m req a h x pending
+    → (es : List Ev) → chunks es ≡ x → acked es ≡ a
+    → (h ≡ (feed_mixed (client auth (CRead m []) req) [] es).state) × (pending ≡ (feed_mixed (client auth (CRead m []) req) [] es).left)
+client-read-feed_mixed auth m req a h x pending inv es ex ea =
+    let le : acked es ≤ length req = subst_le ea inv.2 in
+    let g = client-mixed auth m req es le in
+    (inv.0 ∙ ap (λ k. client_after auth m (drop k req) x) (sym ea) ∙ ap (client_after auth m (drop (acked es) req)) (sym ex) ∙ sym g.0,
+     inv.1 ∙ ap (λ w. drop (ccons_of m w) w) (sym ex) ∙ sym (g.3 ∙ ap (λ k. drop k (chunks es)) g.2))
+
+-- **What E's client has queued.** While the response stream x decides nothing, the client
+-- still holds its queue b; once x decides, nothing.
+out-body : (auth : List ℕ) (m : Method) (b x : List ℕ) (e : ℕ) (hd : RespHead) → (cbody_state auth m b x e hd).out ≡ b
+out-body auth m b x e (RespHeadOk st reason fs cl) = refl
+out-body auth m b x e (HeadFailed f) = refl
+
+out-pending : (auth : List ℕ) (m : Method) (b x : List ℕ) (o : Option ℕ) → (cpending_state auth m b x o).out ≡ b
+out-pending auth m b x None = refl
+out-pending auth m b x (Some e) = out-body auth m b x e (response_head m (take e x) e)
+
+out-state : (auth : List ℕ) (m : Method) (b x : List ℕ) (o : RespOutcome)
+    → ((client_state auth m b x o).out ≡ b) ⊎ ((client_state auth m b x o).out ≡ [])
+out-state auth m b x RespIncomplete = inl (out-pending auth m b x (head_end x))
+out-state auth m b x (RespComplete r n) = inr refl
+out-state auth m b x (RespFailed f) = inr refl
+
+pub client_after-out : (auth : List ℕ) (m : Method) (b x : List ℕ)
+    → ((client_after auth m b x).out ≡ b) ⊎ ((client_after auth m b x).out ≡ [])
+client_after-out auth m b x = out-state auth m b x (parse_response m x)

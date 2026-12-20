@@ -12,11 +12,17 @@
 //!   `input` and appends d to x, so E's `input` sequence is the twin's `feed_server` (server) or,
 //!   with `ClientRead::send`'s acknowledgements interleaved, `feed_mixed` (client) over the
 //!   admitted chunks, and E's `*-step-agree` lemmas are the loop invariant (rattle-http1
-//!   HANDOFF "Next smallest useful claim").
+//!   HANDOFF "Next smallest useful claim"). `specs/Feed.antt` states and proves that
+//!   relation from E's theorems: `server-read-feed` (for every cutting cs of the admitted stream,
+//!   E's state and pending bytes are `feed_server (server_new auth date) [] cs`'s) and
+//!   `client-read-feed_mixed` (for every interleaving es of its chunks and acknowledgements,
+//!   `feed_mixed (client auth (CRead m []) req) [] es`'s); `agree()` exposes the invariant.
 //! - **Write direction.** `server_send` / `ClientRead::send` offer TLS one `AppSend` of exactly
 //!   the first k = min(|out|, SEND_CHUNK) bytes of E's output queue, and tell E `written(k)` only
 //!   if TLS consumed all k: then the witness `sent` grows by exactly those k bytes, and E's new
-//!   state is its twin's step on `SWritten k` / `CWritten k`. If TLS consumed 0 (back pressure)
+//!   state is its twin's step on `SWritten k` / `CWritten k`; on the client those k bytes are
+//!   also the next k of the request E queued at submit (`take k (drop acked req)`), so the
+//!   accepted offers concatenate to `take acked req`. If TLS consumed 0 (back pressure)
 //!   nothing changes; any other count is `Broken` and E is told nothing.
 //! - **Handshake gate.** `feed` and the two send functions take a `&HandshakeFacts`, which only
 //!   D2's engines make (its fields are private and it has no public constructor), as they emit
@@ -188,6 +194,15 @@ impl ServerRead {
         self.admitted.as_slice()
     }
 
+    /// The read invariant, for callers' proofs: with `specs.Feed.server-read-feed`, E's state is
+    /// the twin's `feed_server` over the admitted chunks, however they were cut.
+    #[total]
+    pub fn agree(&self)
+        ensures agree { specs.SAgree self.now.auth self.now.date self.now.http self.now.admitted self.now.pending }
+    {
+        let ServerRead { auth, date, http, admitted, pending } = self;
+    }
+
     /// The admitted bytes E has not consumed (a pipelined second request, if any).
     #[total]
     pub fn pending(&self) -> &[u8]
@@ -313,13 +328,16 @@ impl ClientRead {
     }
 
     /// Offers TLS the first k = min(|out|, SEND_CHUNK) bytes of E's request queue as one
-    /// `AppSend` and, only if TLS consumed all k, tells E `written(k)` (feed_mixed's `Ack k`).
+    /// `AppSend` and, only if TLS consumed all k, tells E `written(k)` (feed_mixed's `Ack k`). The k
+    /// bytes are the next k of the request E queued at submit (`req` after the `acked` already
+    /// sent), so the concatenation of the accepted offers is always `take acked req`.
     #[partial]
     pub fn send(&mut self, tls: &mut TClient, hs: &HandshakeFacts, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
         ensures accepted {
             (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
             → (0 < k) × (k ≡ min (length self.old.http.out) specs.SEND_CHUNK)
               × (sent.new ≡ sent.old ++ take k self.old.http.out)
+              × (sent.new ≡ sent.old ++ take k (drop self.old.acked self.old.req))
               × ((self.new.http, st) ≡ eng.client_step self.old.http (eng.CWritten k))
               × (self.new.acked ≡ self.old.acked + k) × (self.new.admitted ≡ self.old.admitted)
               × (self.new.pending ≡ self.old.pending) × (self.new.req ≡ self.old.req)
@@ -351,6 +369,16 @@ impl ClientRead {
         let st = self.http.written(k);
         self.acked = self.acked + k;
         Sent::Accepted(k, st)
+    }
+
+    /// The invariant, for callers' proofs: with `specs.Feed.client-read-feed_mixed`, E's state is
+    /// the twin's `feed_mixed` over the admitted chunks and the acknowledgements, interleaved as
+    /// they were.
+    #[total]
+    pub fn agree(&self)
+        ensures agree { specs.CAgree self.now.auth self.now.method self.now.req self.now.acked self.now.http self.now.admitted self.now.pending }
+    {
+        let ClientRead { auth, method, req, acked, http, admitted, pending } = self;
     }
 
     /// The response stream admitted so far.
