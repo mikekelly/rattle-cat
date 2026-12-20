@@ -2,11 +2,15 @@
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], cond, false, true, ℕ, ◌&&◌, ◌||◌, ◌∷◌, ◌≡◌
+    Bool, List, None, Option, Some, [], cond, false, true, ℕ, ◌&&◌, ◌||◌, ◌∷◌, ◌≡◌, ◌++◌
 from Rattle.cat_acme_twin.specs.State use bytes_eqb
 from Rattle.cat_nonce.specs.Model use same
 from Rattle.cat_auth.specs.Auth use lowered
 from Rattle.rfc9112.specs.Message use Field
+from Rattle.cat_acme_twin.specs.State use EntryId, State, Stored, SignRecord
+from native.List use get_elem?
+from Rattle.cat_acme_twin.specs.Op use OpInput, SignCompleted, Reconcile, Signed, SignFailed, SignUncertain, FoundSignature, NotSigned, PolicyResult, PolicyLost, SignExecuted, SignNotExecuted
+from Rattle.cat_acme_twin.specs.Acme use Input, Request, ChallengeResult, OpIn, SignerIn
 
 -- The dispatcher's key table for `KeyLookup` (one row per account: its `kid` URL, its index and
 -- its key): the first row whose `kid` is exactly the header's.
@@ -33,3 +37,34 @@ is_nonce f = same (lowered f.name) REPLAY_NONCE
 abbrev pub nonce_count : List Field → ℕ
 nonce_count [] = 0
 nonce_count (f ∷ fs) = cond (is_nonce f) (suc (nonce_count fs)) (nonce_count fs)
+
+-- ---- (f) The DER store: which inputs can commit a certificate, and with which record.
+
+-- The (signature, record) that an input names for a commit: P6's `SignCompleted(Signed)` and
+-- P9's `Reconcile(FoundSignature)`; no other input commits.
+abbrev pub commit_entry : Input → Option (List ℕ × EntryId)
+commit_entry (Request q c) = None
+commit_entry (ChallengeResult c n v) = None
+commit_entry (SignerIn i) = None
+commit_entry (OpIn (PolicyResult o d)) = None
+commit_entry (OpIn (PolicyLost o)) = None
+commit_entry (OpIn (SignExecuted o)) = None
+commit_entry (OpIn (SignNotExecuted o)) = None
+commit_entry (OpIn (SignCompleted o (Signed sig e))) = Some (sig, e)
+commit_entry (OpIn (SignCompleted o (SignFailed err))) = None
+commit_entry (OpIn (SignCompleted o SignUncertain)) = None
+commit_entry (OpIn (Reconcile o (FoundSignature sig e))) = Some (sig, e)
+commit_entry (OpIn (Reconcile o NotSigned)) = None
+
+-- A's timed inputs (not the signer's).
+abbrev pub timed : Input → Bool
+timed (Request q c) = true
+timed (ChallengeResult c n v) = true
+timed (OpIn i) = true
+timed (SignerIn i) = false
+
+-- s' has s's store and one more certificate, whose TBS and signature are record e's, an ok one.
+abbrev pub Grown : State → State → EntryId → Type 0
+Grown s s2 e =
+  (x : Stored) × (r : SignRecord) × (s2.store ≡ s.store ++ [ x ]) × (get_elem? s.records e.ix ≡ Some r)
+  × (r.ok ≡ true) × (x.cert.tbs ≡ r.tbs) × (x.cert.sig ≡ r.sig)
