@@ -18,7 +18,7 @@ use cat_acme::{
     AccountId, ChallengeId, Completion, Config, Csr, Decision, Effect, HttpReply, OpId, OpInput, Outcome, OrderId, Policy,
     Profile, SignAuthorization, State,
 };
-use cat_signer::Executed;
+use cat_signer::{Executed, Signer};
 use pki_x509::issue::IssuerIds;
 use rattle_http_shared::keys::{Entropy, FixtureEntropy};
 use rattle_http_shared::sig::{self, LogIds};
@@ -78,12 +78,12 @@ fn push_outcome(out: &mut Vec<u8>, o: Outcome) {
     }
 }
 
-/// Drops any authorization still held (none, in this run), through A's state update.
-fn finish(mut held: Vec<SignAuthorization>, s: &mut State) {
+/// Drops any authorization still held (none, in this run), through the signer.
+fn finish(mut held: Vec<SignAuthorization>, signer: &mut Signer, s: &mut State) {
     loop {
         match held.pop() {
             Some(a) => {
-                let _ = cat_acme::signer::record_signer_drop(s, a);
+                let _ = signer.decline(s, a);
             }
             None => break,
         }
@@ -189,7 +189,7 @@ fn run(t0: u64) -> Option<Vec<u8>> {
     let auth = match held.pop() {
         Some(a) => a,
         None => {
-            finish(held, &mut state);
+            finish(held, &mut signer, &mut state);
             return None;
         }
     };
@@ -198,8 +198,8 @@ fn run(t0: u64) -> Option<Vec<u8>> {
     let serial = match signer.take_serial() {
         Some(a) => a,
         None => {
-            let _ = cat_acme::signer::record_signer_drop(&mut state, auth);
-            finish(held, &mut state);
+            let _ = signer.decline(&mut state, auth);
+            finish(held, &mut signer, &mut state);
             return None;
         }
     };
@@ -207,8 +207,8 @@ fn run(t0: u64) -> Option<Vec<u8>> {
     let prepared = match pki_api::leaf::prepare_leaf(&vcsr, signer.int_info(), serial, now, &profile) {
         Ok(p) => p,
         Err(_) => {
-            let _ = cat_acme::signer::record_signer_drop(&mut state, auth);
-            finish(held, &mut state);
+            let _ = signer.decline(&mut state, auth);
+            finish(held, &mut signer, &mut state);
             return None;
         }
     };
@@ -216,11 +216,15 @@ fn run(t0: u64) -> Option<Vec<u8>> {
     let (sig, entry, cert) = match executed {
         Executed::Produced(sig, entry, cert) => (sig, entry, cert),
         Executed::Failed(_) => {
-            finish(held, &mut state);
+            finish(held, &mut signer, &mut state);
+            return None;
+        }
+        Executed::Unsigned(_) => {
+            finish(held, &mut signer, &mut state);
             return None;
         }
         Executed::Dropped(_) => {
-            finish(held, &mut state);
+            finish(held, &mut signer, &mut state);
             return None;
         }
     };
@@ -240,7 +244,7 @@ fn run(t0: u64) -> Option<Vec<u8>> {
     out.extend_from_slice(b"stored ");
     push_decimal(&mut out, cat_acme::view::store_count(&state) as u64);
     out.push(b'\n');
-    finish(held, &mut state);
+    finish(held, &mut signer, &mut state);
     Some(out)
 }
 

@@ -5,7 +5,9 @@
 //! `SignerIn` input: `record_signer_run` after the signer called `sign_tbs_intermediate` once
 //! (`Produced sig` with the `ok` production entry's signature, or `SignerError`), and
 //! `record_signer_drop` when it consumed the token without calling. The test stand-in
-//! (`standin.rt`, for A's driver only) is a thin wrapper over these.
+//! (`//acme/standin`, a test-only target for A's driver) is a thin wrapper over these. Both
+//! recording functions require a `&Recorder` (`//acme/recorder`), which only F's signer and the
+//! stand-in can make (Bazel visibility): no other production crate can record an execution.
 //!
 //! The twin's signer inputs carry the whole token (operation and TBS; Op.antt rev 3): an
 //! authorization is accepted only by a state with exactly that token outstanding, so one moved in
@@ -13,6 +15,7 @@
 //! `outstanding` lets the signer ask that before it signs, so that it never signs for a token the
 //! state would refuse.
 
+use cat_acme_recorder::Recorder;
 use crate::op::{copy_tbs, tbs_eq};
 use crate::{HistEntry, OpId, Outcome, SignAuthorization, SignRecord, SignerResult, StaleReason, State, Token};
 
@@ -75,7 +78,7 @@ pub fn outstanding(s: &State, auth: &SignAuthorization) -> bool
 /// `signer_step s (SignerRun auth r)`, which is the twin's `step` on that `SignerIn` input at any
 /// time (signer inputs are not timed). The authorization is used up here, accepted or not.
 #[total]
-pub fn record_signer_run(s: &mut State, auth: SignAuthorization, r: SignerResult) -> Outcome
+pub fn record_signer_run(_authority: &Recorder, s: &mut State, auth: SignAuthorization, r: SignerResult) -> Outcome
     ensures { specs.op.signer_step s.old (specs.op.SignerRun auth r) ≡ (s.new, [], result) }
     ensures step {
         (cfg : specs.st.Config) (now : ℕ)
@@ -97,7 +100,7 @@ pub fn record_signer_run(s: &mut State, auth: SignAuthorization, r: SignerResult
 /// The signer dropped the authorization it was handed unexecuted, by move: exactly the twin's
 /// `signer_step s (SignerDrop auth)`, and `step` on that `SignerIn` input.
 #[total]
-pub fn record_signer_drop(s: &mut State, auth: SignAuthorization) -> Outcome
+pub fn record_signer_drop(_authority: &Recorder, s: &mut State, auth: SignAuthorization) -> Outcome
     ensures { specs.op.signer_step s.old (specs.op.SignerDrop auth) ≡ (s.new, [], result) }
     ensures step {
         (cfg : specs.st.Config) (now : ℕ)

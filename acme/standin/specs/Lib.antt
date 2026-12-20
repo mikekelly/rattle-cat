@@ -1,0 +1,5 @@
+-- The stand-in's contract vocabulary: A's twin, as `cat_acme` names it.
+
+pub use Rattle.cat_acme_twin.specs.State as st
+pub use Rattle.cat_acme_twin.specs.Op as op
+pub use Rattle.cat_acme_twin.specs.Acme as acme

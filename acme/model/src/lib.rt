@@ -11,7 +11,8 @@
 //! - The twin's fourth input, `SignerIn`, is refined separately by the signer's state update
 //!   (`signer::record_signer_run`, `signer::record_signer_drop`: `step` on `SignerIn (SignerRun t
 //!   r)` and `SignerIn (SignerDrop t)` with t the model of the authorization they consume), which
-//!   F's production signer calls and the test stand-in (`standin`, for A's driver) wraps;
+//!   F's production signer calls and the test-only stand-in (`//acme/standin`, for A's driver)
+//!   wraps; both need a `cat_acme_recorder::Recorder`, which Bazel visibility confines to them;
 //!   `signer::signer_disabled` gives `step` on a signer input for an op with no outstanding token.
 //!
 //! The `State`'s fields are private: outside this crate a state changes only through these
@@ -28,7 +29,6 @@ pub mod op;
 pub mod fixture;
 pub mod view;
 pub mod signer;
-pub mod standin;
 pub mod acme;
 pub mod production;
 

@@ -9,6 +9,7 @@ rattle_library(
     name = "cat_signer",
     deps = [
         "//acme/model:cat_acme",
+        "//acme/recorder:cat_acme_recorder",
         "//acme/twin:cat_acme_twin",
         "@rattle//library/std",
         "@rattle_http_shared//rattle_http_shared",

@@ -2,7 +2,7 @@
 //! and what it calls in `cat_acme`. It is `#![never_panics]`. Every state change it prints is
 //! made by `cat_acme::acme::transition` (exactly the twin's `step`: expiry at NOW, then the row,
 //! for every timed input, its overflow rows included) or by the stand-in signer
-//! (`standin::signer_run`, `standin::signer_drop`: exactly the twin's `step` on `SignerIn` with the
+//! (`cat_acme_standin::signer_run`, `signer_drop`, test-only: exactly the twin's `step` on `SignerIn` with the
 //! consumed authorization's token); the state starts as
 //! `cat_acme::fixture::bootstrap`, exactly the twin's `bootstrap`, and the counters it prints are
 //! `cat_acme::view::counters`, exactly the twin's `counters`. The rendering of what it prints
@@ -27,7 +27,7 @@
 //! - `signer-run OP produced SIG`, `signer-run OP error`, `signer-drop OP` (row S): the signer
 //!   stand-in, which takes the `SignAuthorization` for OP that a `Sign` effect handed the driver,
 //!   by move. If the driver holds none, the state holds no token for OP either
-//!   (`standin::signer_disabled`, whose contract is that `step` on any signer input for OP is
+//!   (`cat_acme_standin::signer_disabled`, whose contract is that `step` on any signer input for OP is
 //!   `Stale NoToken` with the state unchanged), and that is the answer.
 //!
 //! Each answers `OUTCOME EFFECTS COUNTERS`: OUTCOME is `noreply`, `applied`, `stale-REASON`
@@ -61,7 +61,7 @@
 #![never_panics]
 
 use cat_acme::acme::{transition, AcmeRequest, Input, Operation, Principal, Validity};
-use cat_acme::standin::{signer_disabled, signer_drop, signer_run};
+use cat_acme_standin::{signer_disabled, signer_drop, signer_run};
 use cat_acme::view::{self, Counters};
 use cat_acme::{
     AccountId, AuthzId, AuthzStatus, CertId, ChallengeId, ChallengeStatus, Completion, Config, Csr, CsrError,

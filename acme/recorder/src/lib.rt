@@ -1,0 +1,20 @@
+//! The recording authority: a value of `Recorder` is what `cat_acme::signer::record_signer_run`
+//! and `record_signer_drop` require. Its field is private and it is not `Clone`, so a crate can
+//! hold one only by calling `Recorder::new`, which only the crates this target's Bazel visibility
+//! names can do (F's signer and the test-only stand-in; A's model only names the type).
+
+#![targets("x86_64-linux")]
+
+/// The authority to record one signer execution in A's state.
+#[derive(Drop)]
+pub struct Recorder {
+    _private: (),
+}
+
+impl Recorder {
+    /// A recording authority, for this target's visible dependants only.
+    #[total]
+    pub fn new() -> Recorder {
+        Recorder { _private: () }
+    }
+}

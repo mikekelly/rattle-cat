@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The stand-in signer, for tests only (CR-9, Astra final-composition finding 5): A's driver `acmecli`
+# takes the signer's result as an input and records it through A's production API with a
+# `Recorder`. Visible to //cli only, so no production target (`ca`, `enroll`, the dispatcher) can
+# depend on it; tests/confinement.py checks that `deps(//app/ca:ca)` excludes it.
+rattle_library(
+    name = "cat_acme_standin",
+    deps = [
+        "//acme/model:cat_acme",
+        "//acme/recorder:cat_acme_recorder",
+        "//acme/twin:cat_acme_twin",
+        "@rattle//library/std",
+    ],
+    visibility = ["//cli:__pkg__"],
+)

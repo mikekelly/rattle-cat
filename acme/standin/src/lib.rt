@@ -1,11 +1,15 @@
-//! The stand-in signer: a test fixture for A's driver (`acmecli`), never linked into `ca`. It
+//! The stand-in signer: a test-only target for A's driver (`acmecli`); its Bazel visibility is
+//! `//cli` only, so `ca` cannot link it (tests/confinement.py checks `deps(//app/ca:ca)`). It
 //! takes the signer's result as an input instead of signing, and records it through the
 //! production API (`signer::record_signer_run`, `signer::record_signer_drop`), with the same
 //! contracts: the twin's `signer_step` and `step` on the matching `SignerIn` input. F's
-//! production signer (`cat_signer`) calls the production API itself after its one signing call.
+//! production signer (`cat_signer`) calls the production API itself, with its own `Recorder`.
 
-use crate::signer;
-use crate::{OpId, Outcome, SignAuthorization, SignerResult, State};
+#![targets("x86_64-linux")]
+
+use cat_acme::signer;
+use cat_acme::{OpId, Outcome, SignAuthorization, SignerResult, State};
+use cat_acme_recorder::Recorder;
 
 /// `signer::record_signer_run`: exactly the twin's `signer_step s (SignerRun auth r)`.
 #[total]
@@ -16,7 +20,7 @@ pub fn signer_run(s: &mut State, auth: SignAuthorization, r: SignerResult) -> Ou
         → specs.acme.step cfg s.old (specs.acme.SignerIn (specs.op.SignerRun auth r)) now ≡ (s.new, [], result)
     }
 {
-    signer::record_signer_run(s, auth, r)
+    signer::record_signer_run(&Recorder::new(), s, auth, r)
 }
 
 /// `signer::record_signer_drop`: exactly the twin's `signer_step s (SignerDrop auth)`.
@@ -28,7 +32,7 @@ pub fn signer_drop(s: &mut State, auth: SignAuthorization) -> Outcome
         → specs.acme.step cfg s.old (specs.acme.SignerIn (specs.op.SignerDrop auth)) now ≡ (s.new, [], result)
     }
 {
-    signer::record_signer_drop(s, auth)
+    signer::record_signer_drop(&Recorder::new(), s, auth)
 }
 
 /// `signer::signer_disabled`: if true, every signer input for op o is the twin's `Stale NoToken`

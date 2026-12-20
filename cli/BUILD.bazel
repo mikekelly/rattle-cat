@@ -10,6 +10,7 @@ rattle_binary(
     deps = [
         "//acme/laws:cat_acme_laws",
         "//acme/model:cat_acme",
+        "//acme/standin:cat_acme_standin",
         "@rattle//library/std",
     ],
     o3 = True,

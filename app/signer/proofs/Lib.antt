@@ -2,9 +2,10 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto, with_lists
-from native.List use get_elem?
-from RattleGenerated.Prelude use length, inl, inr
-from Rattle.cat_signer.crate.needs use prepared_for-returns-goal, bootstrap-returns-2-clause-agree-goal, bootstrap-returns-2-clause-chain-goal
+from native.List use get_elem?, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back
+from RattleGenerated.Prelude use length, inl, inr, ◌++◌, ◌-◌
+from Rattle.cat_signer.crate.needs use prepared_for-returns-goal, bootstrap-returns-2-clause-agree-goal, bootstrap-returns-2-clause-chain-goal, bootstrap-returns-2-clause-history-goal
 from Rattle.cat_acme_twin.specs.State use ApproveAll, Config, Intermediate, State, phase1
 from Rattle.pki_spec.specs.X509 use info, leaf_na, leaf_nb
 from Rattle.cat_acme_twin.specs.Acme use bootstrap
@@ -15,7 +16,16 @@ from RattleGenerated.Prelude use List, None, Some, [], ℕ, ◌≡◌, ◌∷◌
 from std.List use append-nil, append_assoc
 from std.Path use ap, sym, ◌∙◌
 
-pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc)
+-- Appending to one list two ways gives the same list only for the same suffix.
+pub append-cancel : {A : Type 0} (xs h g : List A) → xs ++ h ≡ xs ++ g → h ≡ g
+append-cancel [] h g e = e
+append-cancel (x ∷ xs) h g e = append-cancel xs h g (cc only (e))
+
+-- The last element of a list with x pushed is x.
+pub last-push : {A : Type 0} (xs : List A) (x : A) → get_elem? (xs ++ [ x ]) (length (xs ++ [ x ]) - 1) ≡ Some x
+last-push xs x = at_back xs [ x ] (length (xs ++ [ x ]) - 1) 0 (grind (lengths))
+
+pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc, append-cancel, last-push)
 
 -- A list of length one is its element.
 pub one-elem : {A : Type 0} (xs : List A) (v : A) → length xs ≡ 1 → get_elem? xs 0 ≡ Some v → xs ≡ [ v ]
@@ -60,6 +70,16 @@ bootstrap-returns-2-clause-agree g known = λ r h.
   let cfg : Config = phase1 ApproveAll [] [] 0 in
   let st = known.bootstrap.ensures.value cfg in
   grind (h, known.in-Some-bootstrap.is, st, boot-serial cfg known.copy.result known.copy-2.result known.copy-3.result known.copy-4.result known.in-Some-bootstrap.field-0 (sym st ∙ known.in-Some-bootstrap.is), known.into_parts-p_root.ensures.value, known.bootstrap_prepare.ensures.ok known.in-Ok.field-0 known.in-Ok.is)
+
+-- A's bootstrap state, whenever there is one, has an empty signer history.
+pub boot-history : (cfg : Config) (a b c d : List ℕ) (st : State) → bootstrap cfg a b c d ≡ Some st → st.history ≡ []
+boot-history cfg a b c d st h = grind_qf only (h)
+
+pub bootstrap-returns-2-clause-history {𝓁} : ⦃the-State-read : State-read-Hidden {𝓁}⦄ → ⦃the-keys-TlsLeafKey-read : keys-TlsLeafKey-read-Hidden {𝓁}⦄ → ⦃the-keys-RootKey-read : keys-RootKey-read-Hidden {𝓁}⦄ → ⦃the-keys-IntermediateKey-read : keys-IntermediateKey-read-Hidden {𝓁}⦄ → ⦃the-sig-CryptoLog-read : sig-CryptoLog-read-Hidden {𝓁}⦄ → ⦃the-sig-LogIds-read : sig-LogIds-read-Hidden {𝓁}⦄ → ⦃the-issue-SerialCounter-read : issue-SerialCounter-read-Hidden {𝓁}⦄ → ⦃the-issue-IssuerIds-read : issue-IssuerIds-read-Hidden {𝓁}⦄ → ⦃the-issue-IssuerInfo-read : issue-IssuerInfo-read-Hidden {𝓁}⦄ → bootstrap-returns-2-clause-history-goal {𝓁}
+bootstrap-returns-2-clause-history g known = λ r h.
+  let cfg : Config = phase1 ApproveAll [] [] 0 in
+  let st = known.bootstrap.ensures.value cfg in
+  (grind (h), grind (h, known.in-Some-bootstrap.is, st, boot-history cfg known.copy.result known.copy-2.result known.copy-3.result known.copy-4.result known.in-Some-bootstrap.field-0 (sym st ∙ known.in-Some-bootstrap.is)))
 
 pub bootstrap-returns-2-clause-chain {𝓁} : ⦃the-State-read : State-read-Hidden {𝓁}⦄ → ⦃the-keys-TlsLeafKey-read : keys-TlsLeafKey-read-Hidden {𝓁}⦄ → ⦃the-keys-RootKey-read : keys-RootKey-read-Hidden {𝓁}⦄ → ⦃the-keys-IntermediateKey-read : keys-IntermediateKey-read-Hidden {𝓁}⦄ → ⦃the-sig-CryptoLog-read : sig-CryptoLog-read-Hidden {𝓁}⦄ → ⦃the-sig-LogIds-read : sig-LogIds-read-Hidden {𝓁}⦄ → ⦃the-issue-SerialCounter-read : issue-SerialCounter-read-Hidden {𝓁}⦄ → ⦃the-issue-IssuerIds-read : issue-IssuerIds-read-Hidden {𝓁}⦄ → ⦃the-issue-IssuerInfo-read : issue-IssuerInfo-read-Hidden {𝓁}⦄ → bootstrap-returns-2-clause-chain-goal {𝓁}
 bootstrap-returns-2-clause-chain g known = λ r h.

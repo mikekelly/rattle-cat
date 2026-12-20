@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The authority to record a signer execution in A's state (rattle-http INTERFACES.md I4 "The
+# signer"; CR-9, Astra final-composition finding 5). `cat_acme::signer::record_signer_run` and
+# `record_signer_drop` take a `&Recorder`, and only crates that Bazel lets depend on this one can
+# make a `Recorder`: A's model (which names the type), F's production signer, and the test-only
+# stand-in. The dispatcher, the `ca` and `enroll` drivers and every other crate cannot record a
+# signer execution; they go through `cat_signer::Signer`.
+rattle_library(
+    name = "cat_acme_recorder",
+    deps = ["@rattle//library/std"],
+    visibility = [
+        "//acme/model:__pkg__",
+        "//acme/standin:__pkg__",
+        "//app/signer:__pkg__",
+    ],
+)
