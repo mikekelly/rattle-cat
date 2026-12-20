@@ -1,0 +1,241 @@
+-- P's ACME client as contracts see it (rattle-cat docs/PLAN-F.md §2.6 and revision 2, rows B2
+-- and S5; rattle-http THEOREM.md "P's states", T5-lost, T5-deny, I-4, I-8, I-L; ACME.md
+-- "Required observable outcomes", "Nonces"; PROFILE.md "ACME profile").
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, not, true, ℕ, ◌&&◌, ◌||◌, ◌≡◌, ◌∷◌,
+    ◌++◌, ◌≤◌, ◌<◌, ⊤
+from Rattle.cat_client.types use
+    Phase, Start, Register, Ordering, Authorizing, Answering, AwaitingAuthz, Finalizing,
+    AwaitingOrder, Downloading, Recovering, Downloaded, Installed, Stopped,
+    Kind, NewNonce, NewAccount, NewOrder, GetAuthz, Respond, Finalize, GetOrder, GetCert,
+    Status, Problem, Halt, Failed
+from Rattle.pki_validate.specs use Peer, check
+from Rattle.fips180.specs.Sha2 use sha384
+
+-- "example.test" and "cat.test" in ASCII (PROFILE.md "ACME profile": phase 1 issues ACME
+-- certificates only for example.test; cat.test is the CA's reserved bootstrap name, H12).
+abbrev pub EXAMPLE_TEST : List ℕ
+EXAMPLE_TEST = [ 101, 120, 97, 109, 112, 108, 101, 46, 116, 101, 115, 116 ]
+
+abbrev pub CAT_TEST : List ℕ
+CAT_TEST = [ 99, 97, 116, 46, 116, 101, 115, 116 ]
+
+-- ---- Requests, replies and actions (the abstract messages that the wire layer encodes and
+-- decodes; rattle-cat PLAN.md §R and WIRE.md give their bytes)
+
+-- A request's payload: none (HEAD newNonce), newAccount, newOrder for one DNS name,
+-- POST-as-GET (exactly the empty payload), a challenge acknowledgement (`{}`), finalize with the
+-- CSR's DER.
+pub data Pay : Type 0 where
+  PNoBody : Pay
+  PAccount : Pay
+  POrder : List ℕ → Pay
+  PEmpty : Pay
+  PAck : Pay
+  PCsr : List ℕ → Pay
+
+pub record Req : Type 0 where
+  pub kind : Kind
+  pub url : List ℕ
+  pub nonce : List ℕ
+  pub payload : Pay
+
+abbrev pub req : Kind → List ℕ → List ℕ → Pay → Req
+req k u n p = record { kind = k; url = u; nonce = n; payload = p }
+
+-- What a reply's body says, as the wire layer decoded it: nothing the client reads; an order
+-- (status, its one authorization URL, its finalize URL, its certificate URL if any); an
+-- authorization (status, its http-01 challenge's URL if any); a challenge (status); or a
+-- certificate response's body (the PEM text, decoded by the client).
+pub data Obj : Type 0 where
+  ONothing : Obj
+  OOrder : Status → List ℕ → List ℕ → Option (List ℕ) → Obj
+  OAuthz : Status → Option (List ℕ) → Obj
+  OChallenge : Status → Obj
+  OChain : List ℕ → Obj
+
+-- `Downloaded(D, K, O)`'s record: the validated peer of the downloaded chain (B's
+-- `ValidatedPeer`: leaf DER D, intermediate DER, leaf key K, identity, anchor hash, ...) and O's
+-- URL.
+pub record Dl : Type 0 where
+  pub peer : Peer
+  pub order : List ℕ
+
+abbrev pub dl : Peer → List ℕ → Dl
+dl p o = record { peer = p; order = o }
+
+-- `Installed(D)`'s record: exactly the downloaded chain, K (contracts see a key as its public
+-- key; its seed moves with it) and O's URL.
+pub record Inst : Type 0 where
+  pub leaf : List ℕ
+  pub intermediate : List ℕ
+  pub key : List ℕ
+  pub order : List ℕ
+
+abbrev pub inst : List ℕ → List ℕ → List ℕ → List ℕ → Inst
+inst l i k o = record { leaf = l; intermediate = i; key = k; order = o }
+
+-- What `next` asks of the driver: send this request on a new pinned connection to the CA;
+-- install this credential and start the origin; wait for the reply to the request in flight;
+-- stop.
+pub data Act : Type 0 where
+  ASend : Req → Act
+  AInstall : Inst → Act
+  AWait : Act
+  AStop : Halt → Act
+
+-- ---- `Downloaded(D, K, O)` (THEOREM.md "P's states"; PLAN-F revision 2, B2 item 4)
+
+-- The downloaded record's facts, given the client's K, run anchor and order URL: the chain
+-- passed B's path check under the run's anchor for example.test (at some time t), the peer's
+-- anchor hash is the run anchor's, its leaf key is K, and it is O's.
+abbrev pub DlFacts : List ℕ → List ℕ × List ℕ × List ℕ → List ℕ → Dl → Type 0
+DlFacts k a o d =
+  (d.peer.2 ≡ k) × (d.peer.3 ≡ EXAMPLE_TEST) × (d.peer.4 ≡ sha384 a.2) × (d.order ≡ o)
+  × ((t : ℕ) × (check a [ d.peer.0, d.peer.1 ] EXAMPLE_TEST t ≡ None))
+
+-- The client's invariant on its downloaded record.
+abbrev pub DlOk : Option Dl → List ℕ → List ℕ × List ℕ × List ℕ → List ℕ → Type 0
+DlOk None k a o = ⊤
+DlOk (Some d) k a o = DlFacts k a o d
+
+-- ---- The client's state
+
+pub record C : Type 0 where
+  pub phase : Phase
+  pub inflight : Bool
+  pub fin : Bool
+  pub lost : Bool
+  pub retried : Bool
+  pub polls : ℕ
+  pub halt : Halt
+  pub nonce : List ℕ
+  pub dir_nonce : List ℕ
+  pub dir_account : List ℕ
+  pub dir_order : List ℕ
+  pub account_url : List ℕ
+  pub order : List ℕ
+  pub authz : List ℕ
+  pub chall : List ℕ
+  pub finalize : List ℕ
+  pub cert : List ℕ
+  pub csr : List ℕ
+  pub account_key : List ℕ
+  pub key : Option (List ℕ)
+  pub key_public : List ℕ
+  pub anchor : List ℕ × List ℕ × List ℕ
+  pub anchor_hash : List ℕ
+  pub pin_der : List ℕ
+  pub pin_public : List ℕ
+  pub downloaded : Option Dl
+
+abbrev pub mk : Phase → Bool → Bool → Bool → Bool → ℕ → Halt → List ℕ → List ℕ → List ℕ
+    → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ
+    → Option (List ℕ) → List ℕ → List ℕ × List ℕ × List ℕ → List ℕ → List ℕ → List ℕ
+    → Option Dl → C
+mk ph inf fi lo re po ha nc dn da dor au o az ch fz ce cs ak k kp an ah pd pp d = record {
+  phase = ph; inflight = inf; fin = fi; lost = lo; retried = re; polls = po; halt = ha;
+  nonce = nc; dir_nonce = dn; dir_account = da; dir_order = dor; account_url = au; order = o;
+  authz = az; chall = ch; finalize = fz; cert = ce; csr = cs; account_key = ak; key = k;
+  key_public = kp; anchor = an; anchor_hash = ah; pin_der = pd; pin_public = pp;
+  downloaded = d }
+
+-- ---- What each phase sends (ACME.md "Client's next step"; PROFILE.md "ACME profile")
+
+-- The request kind of a phase that sends one.
+abbrev pub kind_of : Phase → Option Kind
+kind_of Start = Some NewNonce
+kind_of Register = Some NewAccount
+kind_of Ordering = Some NewOrder
+kind_of Authorizing = Some GetAuthz
+kind_of Answering = Some Respond
+kind_of AwaitingAuthz = Some GetAuthz
+kind_of Finalizing = Some Finalize
+kind_of AwaitingOrder = Some GetOrder
+kind_of Downloading = Some GetCert
+kind_of Recovering = Some NewNonce
+kind_of Downloaded = None
+kind_of Installed = None
+kind_of Stopped = None
+
+-- The URL of the request a phase sends.
+abbrev pub url_of : C → List ℕ
+url_of c = elim c.phase [
+    Start ↦ c.dir_nonce | Register ↦ c.dir_account | Ordering ↦ c.dir_order
+  | Authorizing ↦ c.authz | Answering ↦ c.chall | AwaitingAuthz ↦ c.authz
+  | Finalizing ↦ c.finalize | AwaitingOrder ↦ c.order | Downloading ↦ c.cert
+  | Recovering ↦ c.dir_nonce | Downloaded ↦ [] | Installed ↦ [] | Stopped ↦ [] ]
+
+-- Its payload.
+abbrev pub payload_of : C → Pay
+payload_of c = elim c.phase [
+    Start ↦ PNoBody | Register ↦ PAccount | Ordering ↦ POrder EXAMPLE_TEST
+  | Authorizing ↦ PEmpty | Answering ↦ PAck | AwaitingAuthz ↦ PEmpty
+  | Finalizing ↦ PCsr c.csr | AwaitingOrder ↦ PEmpty | Downloading ↦ PEmpty
+  | Recovering ↦ PNoBody | Downloaded ↦ PNoBody | Installed ↦ PNoBody | Stopped ↦ PNoBody ]
+
+-- Its nonce: the latest `Replay-Nonce` (ACME.md "Nonces"), none for HEAD newNonce.
+abbrev pub nonce_of : C → List ℕ
+nonce_of c = elim c.phase [
+    Start ↦ [] | Register ↦ c.nonce | Ordering ↦ c.nonce
+  | Authorizing ↦ c.nonce | Answering ↦ c.nonce | AwaitingAuthz ↦ c.nonce
+  | Finalizing ↦ c.nonce | AwaitingOrder ↦ c.nonce | Downloading ↦ c.nonce
+  | Recovering ↦ [] | Downloaded ↦ [] | Installed ↦ [] | Stopped ↦ [] ]
+
+-- Whether a request kind is finalize.
+abbrev pub is_finalize : Kind → Bool
+is_finalize k = elim k [
+    NewNonce ↦ false | NewAccount ↦ false | NewOrder ↦ false | GetAuthz ↦ false
+  | Respond ↦ false | Finalize ↦ true | GetOrder ↦ false | GetCert ↦ false ]
+
+-- Whether an action is a finalize request.
+abbrev pub sends_finalize : Act → Bool
+sends_finalize a = elim a [
+    ASend q ↦ is_finalize q.kind | AInstall i ↦ false | AWait ↦ false | AStop h ↦ false ]
+
+abbrev pub is_finalizing : Phase → Bool
+is_finalizing p = elim p [
+    Start ↦ false | Register ↦ false | Ordering ↦ false | Authorizing ↦ false
+  | Answering ↦ false | AwaitingAuthz ↦ false | Finalizing ↦ true | AwaitingOrder ↦ false
+  | Downloading ↦ false | Recovering ↦ false | Downloaded ↦ false | Installed ↦ false
+  | Stopped ↦ false ]
+
+-- ---- A lost reply (a transport error, or a reply on a connection that failed the pin)
+
+-- The lost finalize reply starts the recovery sequence (T5-lost: HEAD newNonce, then
+-- POST-as-GET of the order while `processing`, then of its certificate); any other lost reply
+-- stops the client (fail closed: progress is not claimed). Nothing in flight: no change.
+abbrev pub lose : C → C
+lose c = cond c.inflight
+  (cond (is_finalizing c.phase)
+     (record c { phase = Recovering; inflight = false; lost = true; retried = false })
+     (record c { phase = Stopped; inflight = false; halt = Failed }))
+  c
+
+-- ---- The bootstrap pin (THEOREM.md "The run", I-8; PLAN-F revision 2, B2 item 3)
+
+-- A CA connection's validated peer is the pinned bootstrap leaf: its leaf DER and key are the
+-- bootstrap leaf's (`check_enrolled(peer, bootstrap_der, bootstrap_public)`), it was validated
+-- for `cat.test`, and under the run's anchor (SHA-384 of the anchor's SPKI).
+abbrev pub Pinned : C → Peer → Type 0
+Pinned c p = (p.0 ≡ c.pin_der) × (p.2 ≡ c.pin_public) × (p.3 ≡ CAT_TEST) × (p.4 ≡ c.anchor_hash)
+
+-- ---- The client's invariants
+
+-- K is held (until installed) and is the key the client was made with.
+abbrev pub KeyOk : Option (List ℕ) → List ℕ → Type 0
+KeyOk None k = ⊤
+KeyOk (Some x) k = x ≡ k
+
+-- A phase that sends nothing has nothing in flight.
+abbrev pub is_rest : Phase → Bool
+is_rest p = elim p [
+    Start ↦ false | Register ↦ false | Ordering ↦ false | Authorizing ↦ false
+  | Answering ↦ false | AwaitingAuthz ↦ false | Finalizing ↦ false | AwaitingOrder ↦ false
+  | Downloading ↦ false | Recovering ↦ false | Downloaded ↦ true | Installed ↦ true
+  | Stopped ↦ true ]
+
+abbrev pub Rest : Phase → Bool → Type 0
+Rest p b = is_rest p ≡ true → b ≡ false

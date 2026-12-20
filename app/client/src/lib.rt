@@ -1,0 +1,602 @@
+//! P's ACME client (rattle-cat docs/PLAN-F.md §2.6 and revision 2, rows B2 and S5): a sans-IO
+//! state machine, reused unchanged in memory (`memrun`, stage 3) and over HTTPS (`enroll`,
+//! stage 5).
+//!
+//! The driver loop:
+//!
+//! 1. `next()` says what to do: `Send(req)` on a **new** connection to the CA, `Install(i)` (start
+//!    the origin with exactly that chain and key), `Wait` (a request is in flight) or `Stop(h)`.
+//! 2. For `Send`, the driver opens the connection; once TLS reports `HandshakeComplete(f)`, it asks
+//!    `pinned(&f.peer)` and sends only on `true` (THEOREM.md "The run": every CA connection is
+//!    pinned to the exact bootstrap leaf). A POST's body is `sign(&f.peer, ...)`, which refuses an
+//!    unpinned peer too.
+//! 3. It reports the outcome: `on_reply(&f.peer, reply, ...)` with the decoded reply, or
+//!    `on_lost()` when no reply came (an I/O error, a closed connection, a failed pin).
+//!
+//! What is proved (each a clause below; the trace theorems over sequences of calls are in
+//! `specs/Trace.antt`):
+//!
+//! - **(1) One finalize.** `next` emits a finalize request only when none was emitted before
+//!   (`fin` false), and sets `fin`; nothing ever clears it.
+//! - **(2) T5-lost, I-L.** A lost finalize reply moves to `Recovering`; from there the client sends
+//!   HEAD newNonce, then POST-as-GET of the same order while it is `processing`, then POST-as-GET
+//!   of the certificate URL from that order, and nothing else; any other outcome stops it.
+//! - **(3) `Downloaded(D, K, O)`** is entered only from a 200 reply to the POST-as-GET of O's
+//!   certificate URL whose body decodes to exactly two certificates that B's `validate_server`
+//!   accepts under the run anchor for `example.test`, with leaf key K.
+//! - **(4) `Installed(D)`** only from `Downloaded(D, K, O)`, with that chain and K moved out.
+//! - **(5) T5-deny's origin guard.** `403 unauthorized` on finalize, or an `invalid` order or
+//!   authorization, stops the client; a stopped client never installs.
+//! - **(6) The pin.** A reply is acted on only if its connection's validated peer is the bootstrap
+//!   leaf (`check_enrolled(peer, bootstrap_der, bootstrap_public)`), validated for `cat.test`
+//!   under the run anchor; otherwise it is a lost reply.
+
+#![targets("x86_64-linux")]
+
+use core::marker::Model;
+use cat_jose_api::{Jose, SignJwsError, SignKey};
+use pki_validate::{TrustAnchor, ValidatedPeer};
+use rattle_http_shared::keys::{AccountKey, Public65, Rnd32, TlsLeafKey};
+use rattle_http_shared::sig::CryptoLog;
+
+ghost { use Rattle.pki_validate.specs as v };
+ghost { use Rattle.fips180.specs.Sha2 as fips };
+ghost { use Rattle.pki_decode.specs as dec };
+ghost { from native.List use get_or };
+
+/// "example.test": the one name P orders (PROFILE.md "ACME profile").
+pub const EXAMPLE_TEST: &[u8] = b"example.test";
+/// "cat.test": the CA's reserved name (H12); every CA connection is validated for it.
+pub const CAT_TEST: &[u8] = b"cat.test";
+/// The most polls of an authorization or an order in one polling phase.
+pub const MAX_POLLS: u32 = 64;
+
+/// Where the client is (THEOREM.md "P's states"; ACME.md "Client's next step").
+#[derive(Clone, Copy)]
+pub enum Phase {
+    /// HEAD newNonce, for the first nonce.
+    Start,
+    /// POST newAccount.
+    Register,
+    /// POST newOrder for example.test.
+    Ordering,
+    /// POST-as-GET of the order's authorization.
+    Authorizing,
+    /// POST `{}` to its http-01 challenge.
+    Answering,
+    /// POST-as-GET of the authorization while it is `pending`.
+    AwaitingAuthz,
+    /// POST finalize with the CSR.
+    Finalizing,
+    /// POST-as-GET of the order while it is `processing`.
+    AwaitingOrder,
+    /// POST-as-GET of the order's certificate.
+    Downloading,
+    /// After a lost finalize reply: HEAD newNonce (the recovery sequence's first request).
+    Recovering,
+    /// `Downloaded(D, K, O)`: the chain is held, validated.
+    Downloaded,
+    /// `Installed(D)`: the chain and K were handed to the origin.
+    Installed,
+    /// Stopped, for `halt`'s reason.
+    Stopped,
+}
+
+/// A request's kind.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    /// HEAD newNonce.
+    NewNonce,
+    /// POST newAccount (JWS with `jwk`).
+    NewAccount,
+    /// POST newOrder.
+    NewOrder,
+    /// POST-as-GET of the authorization.
+    GetAuthz,
+    /// POST `{}` to the challenge.
+    Respond,
+    /// POST finalize.
+    Finalize,
+    /// POST-as-GET of the order.
+    GetOrder,
+    /// POST-as-GET of the certificate.
+    GetCert,
+}
+
+/// An order's, authorization's or challenge's `status`, as the reply's body gave it.
+#[derive(Clone, Copy)]
+pub enum Status {
+    Pending,
+    Ready,
+    Processing,
+    Valid,
+    Invalid,
+}
+
+/// The reply's problem type (`urn:ietf:params:acme:error:*`), as far as the client reads it.
+#[derive(Clone, Copy)]
+pub enum Problem {
+    NoProblem,
+    BadNonce,
+    Unauthorized,
+    OtherProblem,
+}
+
+/// Why the client stopped.
+#[derive(Clone, Copy)]
+pub enum Halt {
+    /// The credential was installed.
+    Done,
+    /// `403 unauthorized` on finalize: the issuance policy denied (T5-deny).
+    Denied,
+    /// An order, authorization or challenge became `invalid`.
+    Rejected,
+    /// Any other reply, a lost reply outside finalize, a refused chain: fail closed.
+    Failed,
+    /// A polling phase used its `MAX_POLLS`.
+    Exhausted,
+}
+
+/// A request's payload, which the wire layer encodes (PROFILE.md "ACME profile").
+#[derive(Drop)]
+pub enum Payload {
+    /// HEAD newNonce: no body.
+    NoBody,
+    /// newAccount: `{"termsOfServiceAgreed":true}`.
+    AccountBody,
+    /// newOrder: exactly one `{"type":"dns","value":NAME}`.
+    OrderBody(Vec<u8>),
+    /// POST-as-GET: exactly the empty payload.
+    EmptyBody,
+    /// A challenge response: `{}`.
+    AckBody,
+    /// finalize: `{"csr": b64url(DER)}`.
+    CsrBody(Vec<u8>),
+}
+
+impl Model for Payload {
+    ghost Value = { specs.Pay };
+    ghost NoBody = { specs.PNoBody };
+    ghost AccountBody = { specs.PAccount };
+    ghost OrderBody = { λ n. specs.POrder n };
+    ghost EmptyBody = { specs.PEmpty };
+    ghost AckBody = { specs.PAck };
+    ghost CsrBody = { λ d. specs.PCsr d };
+}
+
+/// An abstract request: its kind (HEAD for `NewNonce`, POST otherwise), absolute URL, the nonce
+/// for its JWS (empty for HEAD), and payload. `Client::sign` makes a POST's JWS body.
+#[derive(Drop)]
+pub struct Request {
+    pub kind: Kind,
+    pub url: Vec<u8>,
+    pub nonce: Vec<u8>,
+    pub payload: Payload,
+}
+
+impl Model for Request {
+    ghost Value = { specs.Req };
+    ghost Request = { λ kind url nonce payload. specs.req kind url nonce payload };
+}
+
+/// What a reply's body said, decoded by the wire layer.
+#[derive(Drop)]
+pub enum Object {
+    /// Nothing the client reads (an account, a problem document, an empty body).
+    Nothing,
+    /// An order: status, its one authorization URL, its finalize URL, its certificate URL.
+    OrderObject(Status, Vec<u8>, Vec<u8>, Option<Vec<u8>>),
+    /// An authorization: status, its http-01 challenge's URL.
+    AuthzObject(Status, Option<Vec<u8>>),
+    /// A challenge: status.
+    ChallengeObject(Status),
+    /// A certificate response's body (`application/pem-certificate-chain`), decoded here.
+    ChainBody(Vec<u8>),
+}
+
+impl Model for Object {
+    ghost Value = { specs.Obj };
+    ghost Nothing = { specs.ONothing };
+    ghost OrderObject = { λ s a f c. specs.OOrder s a f c };
+    ghost AuthzObject = { λ s c. specs.OAuthz s c };
+    ghost ChallengeObject = { λ s. specs.OChallenge s };
+    ghost ChainBody = { λ b. specs.OChain b };
+}
+
+/// An abstract reply: status code, problem type, `Replay-Nonce`, `Location`, body.
+#[derive(Drop)]
+pub struct Reply {
+    pub status: u16,
+    pub problem: Problem,
+    pub nonce: Option<Vec<u8>>,
+    pub location: Option<Vec<u8>>,
+    pub object: Object,
+}
+
+/// The strict PEM decoder of a certificate response's body (C's, at F-M5; an instance of this
+/// trait until then): the certificates' DER, in order.
+pub trait PemChain {
+    ghost chain_of: { List ℕ → Option (List (List ℕ)) };
+
+    fn decode_chain(&self, body: &[u8]) -> Option<Vec<Vec<u8>>>
+        ensures { result ≡ chain_of body.now };
+}
+
+/// `Downloaded(D, K, O)`: the validated peer of the downloaded chain and O's URL. Made only by
+/// `Client::on_reply`.
+#[derive(Drop)]
+pub struct DownloadRecord {
+    peer: ValidatedPeer,
+    order: Vec<u8>,
+}
+
+impl Model for DownloadRecord {
+    ghost Value = { specs.Dl };
+    ghost DownloadRecord = { λ peer order. specs.dl peer order };
+}
+
+/// `Installed(D)`: exactly the downloaded chain, K (with its seed) and O's URL. Made only by
+/// `Client::next` from `Downloaded(D, K, O)`.
+#[derive(Drop)]
+pub struct Installation {
+    leaf: Vec<u8>,
+    intermediate: Vec<u8>,
+    key: TlsLeafKey,
+    order: Vec<u8>,
+}
+
+impl Model for Installation {
+    ghost Value = { specs.Inst };
+    ghost Installation = { λ leaf intermediate key order. specs.inst leaf intermediate key order };
+}
+
+impl Installation {
+    /// The chain and K, for the origin's TLS server.
+    pub fn into_parts(self) -> (Vec<u8>, Vec<u8>, TlsLeafKey)
+        ensures { (result.0 ≡ self.leaf) × (result.1 ≡ self.intermediate) × (result.2 ≡ self.key) }
+    {
+        let Installation { leaf, intermediate, key, order: _ } = self;
+        (leaf, intermediate, key)
+    }
+}
+
+/// What `next` asks of the driver.
+#[derive(Drop)]
+pub enum Action {
+    /// Send this request on a new connection to the CA, pinned.
+    Send(Request),
+    /// Configure the origin with exactly this chain and key, and start it.
+    Install(Installation),
+    /// A request is in flight: report its reply first.
+    Wait,
+    /// Stop, for this reason.
+    Stop(Halt),
+}
+
+impl Model for Action {
+    ghost Value = { specs.Act };
+    ghost Send = { λ r. specs.ASend r };
+    ghost Install = { λ i. specs.AInstall i };
+    ghost Wait = { specs.AWait };
+    ghost Stop = { λ h. specs.AStop h };
+}
+
+/// The CA's directory URLs (PROFILE.md "ACME profile": absolute, with the run's port).
+#[derive(Drop)]
+pub struct Directory {
+    pub new_nonce: Vec<u8>,
+    pub new_account: Vec<u8>,
+    pub new_order: Vec<u8>,
+}
+
+/// Why `Client::new` refused.
+#[derive(Clone, Copy)]
+pub enum NewError {
+    /// The root does not decode to an ML-DSA-87 trust anchor (B's `anchor_from_root`).
+    Root,
+    /// The bootstrap leaf does not decode with an ML-DSA-65 key.
+    Bootstrap,
+    /// K is the account key (RFC 8555 §11.1).
+    SameKey,
+    /// B's `build_csr` refused.
+    Csr,
+}
+
+/// The client.
+#[derive(Drop)]
+pub struct Client {
+    phase: Phase,
+    inflight: bool,
+    fin: bool,
+    lost: bool,
+    retried: bool,
+    polls: u32,
+    halt: Halt,
+    nonce: Vec<u8>,
+    dir_nonce: Vec<u8>,
+    dir_account: Vec<u8>,
+    dir_order: Vec<u8>,
+    account_url: Vec<u8>,
+    order: Vec<u8>,
+    authz: Vec<u8>,
+    chall: Vec<u8>,
+    finalize: Vec<u8>,
+    cert: Vec<u8>,
+    csr: Vec<u8>,
+    account_key: AccountKey,
+    key: Option<TlsLeafKey>,
+    key_public: Public65,
+    anchor: TrustAnchor,
+    anchor_hash: [u8; 48],
+    pin_der: Vec<u8>,
+    pin_public: Public65,
+    downloaded: Option<DownloadRecord>,
+    ghost hash: { anchor_hash ≡ fips.sha384 anchor.2 },
+    ghost ok: { specs.DlOk downloaded key_public anchor order },
+    ghost keyok: { specs.KeyOk key key_public },
+    ghost rest: { specs.Rest phase inflight },
+}
+
+impl Model for Client {
+    ghost Value = { specs.C };
+    ghost Client = {
+        λ phase inflight fin lost retried polls halt nonce dir_nonce dir_account dir_order
+          account_url order authz chall finalize cert csr account_key key key_public anchor
+          anchor_hash pin_der pin_public downloaded.
+        specs.mk phase inflight fin lost retried polls halt nonce dir_nonce dir_account dir_order
+          account_url order authz chall finalize cert csr account_key key key_public anchor
+          anchor_hash pin_der pin_public downloaded
+    };
+}
+
+/// A copy of `s`.
+#[total]
+fn copy(s: &[u8]) -> Vec<u8>
+    ensures { result ≡ s.now }
+{
+    let mut v = Vec::new();
+    v.extend_from_slice(s);
+    v
+}
+
+/// Whether `a` and `b` are the same octets.
+#[total]
+fn same(a: &[u8], b: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+impl Client {
+    /// A client for one enrollment: the CA's directory, the run's root and bootstrap leaf (as
+    /// `ca` wrote them, A-BOOT), the account key, K, and the CSR built now from K for
+    /// example.test (B's `build_csr`, in the caller's log with `rnd`). Refused unless the root
+    /// gives an anchor, the bootstrap leaf decodes with an ML-DSA-65 key, K is not the account key
+    /// (RFC 8555 §11.1) and the CSR is built.
+    #[partial]
+    pub fn new(dir: Directory, root_der: &[u8], bootstrap_der: &[u8], account_key: AccountKey, k: TlsLeafKey,
+               log: &mut CryptoLog, rnd: Rnd32) -> Result<Client, NewError>
+        ensures fresh {
+            (c : specs.C) → result ≡ Ok c
+            → (c.phase ≡ types.Start) × (c.inflight ≡ false) × (c.fin ≡ false) × (c.lost ≡ false)
+              × (c.downloaded ≡ None) × (c.key ≡ Some k) × (c.key_public ≡ k)
+              × ((c.key_public ≡ account_key) → ⊥) × (c.account_key ≡ account_key)
+              × (v.root_anchor root_der.now ≡ Some c.anchor) × (c.pin_der ≡ bootstrap_der.now)
+              × (c.dir_nonce ≡ dir.new_nonce) × (c.dir_account ≡ dir.new_account)
+              × (c.dir_order ≡ dir.new_order)
+        }
+    {
+        let anchor = match pki_validate::anchor_from_root(root_der) {
+            None => return Err(NewError::Root),
+            Some(a) => a,
+        };
+        let pin_public = match pki_decode::decode_cert(bootstrap_der) {
+            None => return Err(NewError::Bootstrap),
+            Some((m, _alg, _sig)) => {
+                let key: &[u8] = m.key();
+                if m.key_alg() != 65 || key.len() != 1952 {
+                    return Err(NewError::Bootstrap);
+                }
+                let mut out = [0u8; 1952];
+                out.clone_from_slice(key);
+                Public65::from_bytes(out)
+            }
+        };
+        let key_public = k.public_key();
+        let account_public = account_key.public_key();
+        if same(&key_public.to_bytes(), &account_public.to_bytes()) {
+            return Err(NewError::SameKey);
+        }
+        let csr = match pki_api::build_csr(log, &k, EXAMPLE_TEST, rnd) {
+            Ok(d) => d,
+            Err(_) => return Err(NewError::Csr),
+        };
+        let mut anchor_hash = [0u8; 48];
+        sha2::sha384(anchor.spki(), &mut anchor_hash);
+        let Directory { new_nonce, new_account, new_order } = dir;
+        Ok(Client {
+            phase: Phase::Start,
+            inflight: false,
+            fin: false,
+            lost: false,
+            retried: false,
+            polls: 0,
+            halt: Halt::Failed,
+            nonce: Vec::new(),
+            dir_nonce: new_nonce,
+            dir_account: new_account,
+            dir_order: new_order,
+            account_url: Vec::new(),
+            order: Vec::new(),
+            authz: Vec::new(),
+            chall: Vec::new(),
+            finalize: Vec::new(),
+            cert: Vec::new(),
+            csr,
+            account_key,
+            key: Some(k),
+            key_public,
+            anchor,
+            anchor_hash,
+            pin_der: copy(bootstrap_der),
+            pin_public,
+            downloaded: None,
+        })
+    }
+
+    /// The pin check for one CA connection (THEOREM.md "The run"; I-8): the connection's validated
+    /// peer is exactly the bootstrap leaf (B's `check_enrolled` with its DER and key), validated
+    /// for `cat.test`, under the run's anchor. The driver sends a request only on `true`.
+    #[partial]
+    pub fn pinned(&self, peer: &ValidatedPeer) -> bool
+        ensures { (result ≡ true) ↔ specs.Pinned self.now peer.now }
+    {
+        pki_validate::check_enrolled(peer, &self.pin_der, &self.pin_public)
+            && same(peer.identity(), CAT_TEST)
+            && same(peer.anchor(), &self.anchor_hash)
+    }
+
+    /// What to do next.
+    #[partial]
+    pub fn next(&mut self) -> Action
+        // A request in flight: wait, no change.
+        ensures wait { self.old.inflight ≡ true → (result ≡ specs.AWait) × (self.new ≡ self.old) }
+        // A request is exactly what its phase sends: kind, URL, the latest nonce, payload.
+        ensures send {
+            (q : specs.Req) → result ≡ specs.ASend q
+            → (self.old.inflight ≡ false) × (self.new.inflight ≡ true)
+              × (specs.kind_of self.old.phase ≡ Some q.kind) × (q.url ≡ specs.url_of self.old)
+              × (q.nonce ≡ specs.nonce_of self.old) × (q.payload ≡ specs.payload_of self.old)
+              × (self.new.phase ≡ self.old.phase)
+        }
+        // (1) A finalize request only when none was sent before; `fin` records it, and is never
+        // cleared.
+        ensures once {
+            (specs.sends_finalize result ≡ true → (self.old.fin ≡ false) × (self.new.fin ≡ true))
+            × (specs.sends_finalize result ≡ false → self.new.fin ≡ self.old.fin)
+        }
+        // (4) `Installed(D)` only from `Downloaded(D, K, O)`: exactly that chain, and K moved out.
+        ensures install {
+            (i : specs.Inst) → result ≡ specs.AInstall i
+            → (self.old.phase ≡ types.Downloaded) × (self.new.phase ≡ types.Installed)
+              × (d : specs.Dl) × (self.old.downloaded ≡ Some d)
+              × specs.DlFacts self.old.key_public self.old.anchor self.old.order d
+              × (i.leaf ≡ d.peer.0) × (i.intermediate ≡ d.peer.1) × (i.key ≡ d.peer.2)
+              × (i.order ≡ d.order) × (self.old.key ≡ Some i.key) × (self.new.key ≡ None)
+              × (self.new.downloaded ≡ None)
+        }
+        // (5) Stopped is final.
+        ensures stopped {
+            self.old.phase ≡ types.Stopped → (result ≡ specs.AStop self.old.halt) × (self.new ≡ self.old)
+        }
+        // What never changes in `next`.
+        ensures kept {
+            (self.new.lost ≡ self.old.lost) × (self.new.order ≡ self.old.order)
+            × (self.new.cert ≡ self.old.cert) × (self.new.retried ≡ self.old.retried)
+        }
+        // The phase changes only from `Downloaded` (to `Installed`, or `Stopped` without a
+        // record), or from `Finalizing` once `fin` (to `Stopped`).
+        ensures moved {
+            (self.new.phase ≡ self.old.phase)
+            ⊎ ((self.old.phase ≡ types.Downloaded) × (self.new.phase ≡ types.Installed))
+            ⊎ (self.new.phase ≡ types.Stopped)
+        }
+    {
+        if self.inflight {
+            return Action::Wait;
+        }
+        match self.phase {
+            Phase::Start => self.send(Kind::NewNonce, copy(&self.dir_nonce), Vec::new(), Payload::NoBody),
+            Phase::Register => self.send(Kind::NewAccount, copy(&self.dir_account), copy(&self.nonce), Payload::AccountBody),
+            Phase::Ordering => self.send(Kind::NewOrder, copy(&self.dir_order), copy(&self.nonce), Payload::OrderBody(copy(EXAMPLE_TEST))),
+            Phase::Authorizing => self.send(Kind::GetAuthz, copy(&self.authz), copy(&self.nonce), Payload::EmptyBody),
+            Phase::Answering => self.send(Kind::Respond, copy(&self.chall), copy(&self.nonce), Payload::AckBody),
+            Phase::AwaitingAuthz => self.send(Kind::GetAuthz, copy(&self.authz), copy(&self.nonce), Payload::EmptyBody),
+            Phase::Finalizing => {
+                if self.fin {
+                    self.phase = Phase::Stopped;
+                    self.halt = Halt::Failed;
+                    return Action::Stop(Halt::Failed);
+                }
+                self.fin = true;
+                self.send(Kind::Finalize, copy(&self.finalize), copy(&self.nonce), Payload::CsrBody(copy(&self.csr)))
+            }
+            Phase::AwaitingOrder => self.send(Kind::GetOrder, copy(&self.order), copy(&self.nonce), Payload::EmptyBody),
+            Phase::Downloading => self.send(Kind::GetCert, copy(&self.cert), copy(&self.nonce), Payload::EmptyBody),
+            Phase::Recovering => self.send(Kind::NewNonce, copy(&self.dir_nonce), Vec::new(), Payload::NoBody),
+            Phase::Downloaded => {
+                let d = core::mem::replace(&mut self.downloaded, None);
+                let k = core::mem::replace(&mut self.key, None);
+                match (d, k) {
+                    (Some(d), Some(k)) => {
+                        let DownloadRecord { peer, order } = d;
+                        let leaf = copy(peer.leaf_der());
+                        let intermediate = copy(peer.intermediate_der());
+                        self.phase = Phase::Installed;
+                        Action::Install(Installation { leaf, intermediate, key: k, order })
+                    }
+                    (d, k) => {
+                        self.downloaded = d;
+                        self.key = k;
+                        self.phase = Phase::Stopped;
+                        self.halt = Halt::Failed;
+                        Action::Stop(Halt::Failed)
+                    }
+                }
+            }
+            Phase::Installed => {
+                self.phase = Phase::Stopped;
+                self.halt = Halt::Done;
+                Action::Stop(Halt::Done)
+            }
+            Phase::Stopped => Action::Stop(self.halt),
+        }
+    }
+
+    /// Marks the request in flight and returns it.
+    #[total]
+    fn send(&mut self, kind: Kind, url: Vec<u8>, nonce: Vec<u8>, payload: Payload) -> Action
+        requires { (self.old.inflight ≡ false) × (specs.is_rest self.old.phase ≡ false) }
+        ensures {
+            (result ≡ specs.ASend (specs.req kind url nonce payload))
+            × (self.new ≡ record self.old { inflight = true })
+        }
+    {
+        self.inflight = true;
+        Action::Send(Request { kind, url, nonce, payload })
+    }
+
+    /// No reply came for the request in flight: an I/O error, a closed connection, or a
+    /// connection that failed the pin. The lost finalize reply starts the recovery sequence
+    /// (T5-lost); any other stops the client.
+    #[total]
+    pub fn on_lost(&mut self)
+        ensures { self.new ≡ specs.lose self.old }
+    {
+        if !self.inflight {
+            return;
+        }
+        self.inflight = false;
+        match self.phase {
+            Phase::Finalizing => {
+                self.phase = Phase::Recovering;
+                self.lost = true;
+                self.retried = false;
+            }
+            _ => {
+                self.phase = Phase::Stopped;
+                self.halt = Halt::Failed;
+            }
+        }
+    }
+}

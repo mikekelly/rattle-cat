@@ -1,0 +1,22 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# F's ACME client of `enroll` (rattle-cat docs/PLAN-F.md §2.6 and revision 2, rows B2 and S5):
+# a transport-independent (sans-IO) state machine, proved for request sequencing, the single
+# finalize, the recovery sequence after a lost finalize reply (T5-lost, I-L), the denial
+# terminal state (T5-deny), the installation guards (I-4: `Downloaded`, `Installed`) and the
+# bootstrap pin on every CA connection (I-8). Reused unchanged in memory (stage 3) and over
+# HTTPS (stage 5).
+rattle_library(
+    name = "cat_client",
+    deps = [
+        "//app/jose_api:cat_jose_api",
+        "@rattle//library/std",
+        "@rattle_http_shared//rattle_http_shared",
+        "@rattle_pki//decode:pki_decode",
+        "@rattle_pki//pki:pki_api",
+        "@rattle_pki//validate:pki_validate",
+        "@rattle_sha2//fips180",
+        "@rattle_sha2//sha2",
+    ],
+    visibility = ["//visibility:public"],
+)

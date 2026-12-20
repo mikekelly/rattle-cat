@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cat_client.crate.given use same-given
+from RattleGenerated.Prelude use List, length, take, ℕ, ◌-◌, ◌≡◌, ◌≤◌
+
+abbrev pub same {𝓁} : same-given {𝓁, _}
+same = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now)
+                  × (take now.i now.a.now ≡ take now.i now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}

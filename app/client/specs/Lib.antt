@@ -1,0 +1,5 @@
+-- The vocabulary of cat_client's contracts.
+
+pub mod Model
+
+pub from Rattle.cat_client.specs.Model use *

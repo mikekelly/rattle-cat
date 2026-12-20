@@ -1,0 +1,29 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from native.List use take_of_length-le
+from Rattle.cat_client.crate.needs use same-loop-i-preserved-goal, same-returns-goal
+from RattleGenerated.Prelude use List, length, take, ℕ, ◌≡◌, ◌≤◌, ◌++◌, ◌↔◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+pub same-loop-i-preserved {𝓁} : same-loop-i-preserved-goal {𝓁}
+same-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let ta = take_next known.args.a.now known.loop-i.i known.element-a.is in
+  let tb = take_next known.args.b.now known.loop-i.i known.element-b.is in
+  (omega (inv.0, known.loop-i-test.is, known.len-3.ensures.value, known.i.is),
+   inv.1,
+   grind (ta, tb, inv.2, known.if-a-b.is, known.i.is))
+
+pub same-returns {𝓁} : same-returns-goal {𝓁}
+same-returns known =
+  let inv = known.loop-i.invariant in
+  let la : length known.args.a.now ≤ known.loop-i.i = omega (known.loop-i-test.is, known.len-3.ensures.value) in
+  let lb : length known.args.b.now ≤ known.loop-i.i = omega (la, inv.1) in
+  let e : known.args.a.now ≡ known.args.b.now =
+    sym (take_of_length-le known.args.a.now la) ∙ inv.2 ∙ take_of_length-le known.args.b.now lb in
+  (λ _. e, λ _. refl)
