@@ -1,0 +1,211 @@
+-- H11: the staged key sets. Account keys are pairwise distinct and apart from the issuer, leaf and
+-- CSR keys; every CSR key accepted at finalize is apart from the account, issuer and leaf keys
+-- (I2's `prohibited`, re-checked against the state at that finalize).
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.Bool use eqb-eq-true_iff
+from native.List use get_elem?, get_elem?-eq-none, set, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other
+from Rattle.cat_acme_twin.specs.State use Account, Config, Csr, CsrError, State, bytes_eqb, key_in
+from Rattle.cat_acme_twin.specs.Op use SignerInput, op_step, signer_step, OpInput
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, account_keys,
+    account_of_key, bootstrap, bootstrap_state, challenge_result, dispatch, expire, known_keys,
+    request, run, step
+
+-- ---- Lists
+
+pub last-any : {A : Type 0} → (l : List A) (x : A) (i : ℕ) (p : A) → length l ≤ i
+  → get_elem? (l ++ [ x ]) i ≡ Some p → (i ≡ length l) × (x ≡ p)
+last-any [] x zero p h e = (refl, grind only e)
+last-any [] x (suc i) p h e = absurd (grind only e)
+last-any (y ∷ l) x zero p h e = absurd (omega only h)
+last-any (y ∷ l) x (suc i) p h e =
+  let r = last-any l x i p (omega only h) e in (ap suc r.0, r.1)
+
+pub none-any : {A : Type 0} → (l : List A) (i : ℕ) (p : A) → length l ≤ i → get_elem? l i ≡ Some p → ⊥
+none-any l i p h e = grind only (get_elem?-eq-none l h, e)
+
+pub bytes_eqb-sym : (a b : List ℕ) → bytes_eqb a b ≡ bytes_eqb b a
+bytes_eqb-sym [] [] = refl
+bytes_eqb-sym [] (y ∷ ys) = refl
+bytes_eqb-sym (x ∷ xs) [] = refl
+bytes_eqb-sym (x ∷ xs) (y ∷ ys) = grind (bytes_eqb-sym xs ys)
+
+pub key_in-append : (k : List ℕ) (l m : List (List ℕ)) → key_in k (l ++ m) ≡ (key_in k l || key_in k m)
+key_in-append k [] m = refl
+key_in-append k (x ∷ l) m = grind (key_in-append k l m)
+
+pub key_in-at : (k : List ℕ) (l : List (List ℕ)) (i : ℕ) (x : List ℕ)
+  → key_in k l ≡ false → get_elem? l i ≡ Some x → bytes_eqb k x ≡ false
+key_in-at k [] i x h e = absurd (grind only e)
+key_in-at k (y ∷ l) zero x h e = grind only (h, e)
+key_in-at k (y ∷ l) (suc i) x h e = key_in-at k l i x (grind only h) e
+
+pub account_keys-append : (l : List Account) (a : Account) → account_keys (l ++ [ a ]) ≡ account_keys l ++ [ a.key ]
+account_keys-append [] a = refl
+account_keys-append (x ∷ l) a = ap (λ r. x.key ∷ r) (account_keys-append l a)
+
+pub account_keys-at : (l : List Account) (i : ℕ) (a : Account) → get_elem? l i ≡ Some a
+  → get_elem? (account_keys l) i ≡ Some a.key
+account_keys-at [] i a e = absurd (grind only e)
+account_keys-at (x ∷ l) zero a e = grind only e
+account_keys-at (x ∷ l) (suc i) a e = account_keys-at l i a e
+
+pub account_of_key-none : (k : List ℕ) (n : ℕ) (l : List Account) (i : ℕ) (a : Account)
+  → account_of_key k n l ≡ None → get_elem? l i ≡ Some a → bytes_eqb a.key k ≡ false
+account_of_key-none k n [] i a h e = absurd (grind only e)
+account_of_key-none k n (x ∷ l) zero a h e = grind only (h, e)
+account_of_key-none k n (x ∷ l) (suc i) a h e = account_of_key-none k (suc n) l i a (grind only h) e
+
+pub key_in-all : (k : List ℕ) (l : List (List ℕ))
+  → ((i : ℕ) (x : List ℕ) → get_elem? l i ≡ Some x → bytes_eqb k x ≡ false) → key_in k l ≡ false
+key_in-all k [] f = refl
+key_in-all k (y ∷ l) f =
+  let here : bytes_eqb k y ≡ false = f zero y refl in
+  let rest : key_in k l ≡ false = key_in-all k l (λ i x e. f (suc i) x e) in
+  grind only (here, rest)
+
+-- ---- The invariant
+
+abbrev pub issuer_leaf : State → List (List ℕ)
+issuer_leaf s = s.issuer_keys.root ∷ (s.issuer_keys.intermediate ∷ s.leaf_keys)
+
+abbrev pub Inv11 : State → Type 0
+Inv11 s =
+  ((i : ℕ) (a : Account) → get_elem? s.accounts i ≡ Some a → key_in a.key (issuer_leaf s) ≡ false)
+  × ((i j : ℕ) (a b : Account) → get_elem? s.accounts i ≡ Some a → get_elem? s.accounts j ≡ Some b
+     → bytes_eqb a.key b.key ≡ true → i ≡ j)
+  × ((i : ℕ) (k : List ℕ) → get_elem? s.csr_keys i ≡ Some k → key_in k (issuer_leaf s) ≡ false)
+  × ((i j : ℕ) (a : Account) (k : List ℕ) → get_elem? s.accounts i ≡ Some a → get_elem? s.csr_keys j ≡ Some k
+     → bytes_eqb a.key k ≡ false)
+
+-- ---- What a request does to the key sets
+
+pub rq-ik : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → (request cfg s q c now).0.issuer_keys ≡ s.issuer_keys
+rq-ik cfg s q c now = grind_qf
+
+pub rq-lk : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → (request cfg s q c now).0.leaf_keys ≡ s.leaf_keys
+rq-lk cfg s q c now = grind_qf
+
+pub rq-acc-old : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (i : ℕ) → i < length s.accounts → get_elem? (request cfg s q c now).0.accounts i ≡ get_elem? s.accounts i
+rq-acc-old cfg s q c now i h = grind (at_front)
+
+pub rq-csr-old : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (i : ℕ) → i < length s.csr_keys → get_elem? (request cfg s q c now).0.csr_keys i ≡ get_elem? s.csr_keys i
+rq-csr-old cfg s q c now i h = grind (at_front)
+
+pub rq-acc-new : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (i : ℕ) (a : Account) → length s.accounts ≤ i → get_elem? (request cfg s q c now).0.accounts i ≡ Some a
+  → (i ≡ length s.accounts) × ((request cfg s q c now).0.csr_keys ≡ s.csr_keys)
+    × (key_in a.key (issuer_leaf s ++ s.csr_keys) ≡ false) × (account_of_key a.key 0 s.accounts ≡ None)
+rq-acc-new cfg s q c now i a h e =
+  (grind (last-any, none-any), grind (last-any, none-any), grind (last-any, none-any), grind (last-any, none-any))
+
+pub rq-csr-new : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (i : ℕ) (k : List ℕ) → length s.csr_keys ≤ i → get_elem? (request cfg s q c now).0.csr_keys i ≡ Some k
+  → ((request cfg s q c now).0.accounts ≡ s.accounts) × (key_in k (known_keys s) ≡ false)
+rq-csr-new cfg s q c now i k h e = (grind (last-any, none-any), grind (last-any, none-any))
+
+pub inv11-request : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → Inv11 s → Inv11 (request cfg s q c now).0
+inv11-request cfg s q c now inv = (pa, pb, pc, pd)
+  where
+    pa : (i : ℕ) (a : Account) → get_elem? (request cfg s q c now).0.accounts i ≡ Some a
+      → key_in a.key (issuer_leaf (request cfg s q c now).0) ≡ false
+    pa i a e =
+      let cases : (i < length s.accounts) ⊎ (length s.accounts ≤ i) = omega in
+      rw (rq-ik cfg s q c now, rq-lk cfg s q c now) (elim cases [
+          inl lt ↦ inv.0 i a (sym (rq-acc-old cfg s q c now i lt) ∙ e)
+        | inr ge ↦
+            let n = rq-acc-new cfg s q c now i a ge e in
+            grind only (n.2, key_in-append a.key (issuer_leaf s) s.csr_keys) ])
+    pc : (i : ℕ) (k : List ℕ) → get_elem? (request cfg s q c now).0.csr_keys i ≡ Some k
+      → key_in k (issuer_leaf (request cfg s q c now).0) ≡ false
+    pc i k e =
+      let cases : (i < length s.csr_keys) ⊎ (length s.csr_keys ≤ i) = omega in
+      rw (rq-ik cfg s q c now, rq-lk cfg s q c now) (elim cases [
+          inl lt ↦ inv.2 i k (sym (rq-csr-old cfg s q c now i lt) ∙ e)
+        | inr ge ↦
+            let n = rq-csr-new cfg s q c now i k ge e in
+            grind only (n.1, key_in-append k (account_keys s.accounts) (issuer_leaf s)) ])
+    pb : (i j : ℕ) (a b : Account) → get_elem? (request cfg s q c now).0.accounts i ≡ Some a
+      → get_elem? (request cfg s q c now).0.accounts j ≡ Some b → bytes_eqb a.key b.key ≡ true → i ≡ j
+    pb i j a b ea eb eq =
+      let ci : (i < length s.accounts) ⊎ (length s.accounts ≤ i) = omega in
+      let cj : (j < length s.accounts) ⊎ (length s.accounts ≤ j) = omega in
+      elim ci [
+          inl li ↦ elim cj [
+              inl lj ↦ inv.1 i j a b (sym (rq-acc-old cfg s q c now i li) ∙ ea) (sym (rq-acc-old cfg s q c now j lj) ∙ eb) eq
+            | inr gj ↦
+                let n = rq-acc-new cfg s q c now j b gj eb in
+                let d : bytes_eqb a.key b.key ≡ false =
+                      account_of_key-none b.key 0 s.accounts i a n.3 (sym (rq-acc-old cfg s q c now i li) ∙ ea) in
+                absurd (grind only (d, eq)) ]
+        | inr gi ↦ elim cj [
+              inl lj ↦
+                let n = rq-acc-new cfg s q c now i a gi ea in
+                let d : bytes_eqb b.key a.key ≡ false =
+                      account_of_key-none a.key 0 s.accounts j b n.3 (sym (rq-acc-old cfg s q c now j lj) ∙ eb) in
+                absurd (grind only (d, eq, bytes_eqb-sym a.key b.key))
+            | inr gj ↦ (rq-acc-new cfg s q c now i a gi ea).0 ∙ sym (rq-acc-new cfg s q c now j b gj eb).0 ] ]
+    pd : (i j : ℕ) (a : Account) (k : List ℕ) → get_elem? (request cfg s q c now).0.accounts i ≡ Some a
+      → get_elem? (request cfg s q c now).0.csr_keys j ≡ Some k → bytes_eqb a.key k ≡ false
+    pd i j a k ea ek =
+      let ci : (i < length s.accounts) ⊎ (length s.accounts ≤ i) = omega in
+      let cj : (j < length s.csr_keys) ⊎ (length s.csr_keys ≤ j) = omega in
+      elim ci [
+          inl li ↦
+            let ea0 : get_elem? s.accounts i ≡ Some a = sym (rq-acc-old cfg s q c now i li) ∙ ea in
+            elim cj [
+              inl lj ↦ inv.3 i j a k ea0 (sym (rq-csr-old cfg s q c now j lj) ∙ ek)
+            | inr gj ↦
+                let n = rq-csr-new cfg s q c now j k gj ek in
+                let off : key_in k (account_keys s.accounts) ≡ false =
+                      grind only (n.1, key_in-append k (account_keys s.accounts) (issuer_leaf s)) in
+                let d : bytes_eqb k a.key ≡ false =
+                      key_in-at k (account_keys s.accounts) i a.key off (account_keys-at s.accounts i a ea0) in
+                grind only (d, bytes_eqb-sym a.key k) ]
+        | inr gi ↦
+            let n = rq-acc-new cfg s q c now i a gi ea in
+            let ek0 : get_elem? s.csr_keys j ≡ Some k = rw (← n.1) ek in
+            let off : key_in a.key s.csr_keys ≡ false =
+                  grind only (n.2, key_in-append a.key (issuer_leaf s) s.csr_keys) in
+            key_in-at a.key s.csr_keys j k off ek0 ]
+
+pub inv11-frame : (s s' : State) → s'.accounts ≡ s.accounts → s'.csr_keys ≡ s.csr_keys
+  → s'.issuer_keys ≡ s.issuer_keys → s'.leaf_keys ≡ s.leaf_keys → Inv11 s → Inv11 s'
+inv11-frame s s' a b c d inv = rw (a, b, c, d) inv
+
+pub inv11-dispatch : (cfg : Config) (s : State) (i : Input) (now : ℕ) → Inv11 s → Inv11 (dispatch cfg s i now).0
+inv11-dispatch cfg s (Request q c) now inv = inv11-request cfg s q c now inv
+inv11-dispatch cfg s (ChallengeResult c n v) now inv =
+  inv11-frame s (challenge_result s c n v now).0 grind_qf grind_qf grind_qf grind_qf inv
+inv11-dispatch cfg s (OpIn i) now inv = inv11-frame s (op_step cfg s i now).0 grind_qf grind_qf grind_qf grind_qf inv
+inv11-dispatch cfg s (SignerIn i) now inv = inv11-frame s (signer_step s i).0 grind_qf grind_qf grind_qf grind_qf inv
+
+pub inv11-all : (cfg : Config) (s : State) (es : List Event) → Inv11 s → Inv11 (run cfg s es)
+inv11-all cfg s [] inv = inv
+inv11-all cfg s (e ∷ es) inv = inv11-all cfg (step cfg s e.input e.now).0 es (inv11-dispatch cfg (expire e.now s) e.input e.now inv)
+
+-- The issuer and leaf keys never change.
+pub keys-fixed : (cfg : Config) (s : State) (es : List Event)
+  → ((run cfg s es).issuer_keys ≡ s.issuer_keys) × ((run cfg s es).leaf_keys ≡ s.leaf_keys)
+keys-fixed cfg s [] = (refl, refl)
+keys-fixed cfg s (e ∷ es) =
+  let r = keys-fixed cfg (step cfg s e.input e.now).0 es in
+  let ik : (step cfg s e.input e.now).0.issuer_keys ≡ s.issuer_keys = grind_qf in
+  let lk : (step cfg s e.input e.now).0.leaf_keys ≡ s.leaf_keys = grind_qf in
+  (r.0 ∙ ik, r.1 ∙ lk)
+
+pub inv11-bootstrap : (root inter leaf : List ℕ) → Inv11 (bootstrap_state root inter leaf)
+inv11-bootstrap root inter leaf =
+  (λ i a e. absurd (grind only e), λ i j a b e f g. absurd (grind only e), λ i k e. absurd (grind only e),
+   λ i j a k e f. absurd (grind only e))
