@@ -9,7 +9,7 @@ from RattleGenerated.Prelude use
     ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?
-from Rattle.cat_acme_twin.specs.State use Fail, OrderInvalid, NoReply, PolicyPending, SignRecord, OrderProcessing, Tbs, Committed
+from Rattle.cat_acme_twin.specs.State use CertId, Fail, OrderInvalid, NoReply, PolicyPending, SignRecord, OrderProcessing, Tbs, Committed
 from Rattle.cat_acme_twin.specs.State use
     Account, Config, DenyAll, Ok200, Op, OpId, Order, OrderId, OrderR, Reply, State, Uncertain, bytes_eqb,
     Approve, ApprovedLeafProfile, Authz, Reservation, names_eqb, tbs_eqb, Decision, Deny, unauthorized, key_in, order_at, stage_is, Issued, Intermediate, Token, Acme, issuer_eqb, IssuerId, Root
@@ -17,7 +17,7 @@ from Rattle.cat_acme_twin.specs.Op use
     reservation_of, ok_record, entry_matches, FoundSignature, PolicyResult, PolicyLost, SignExecuted,
     SignNotExecuted, SignCompleted,
     NotSigned, OpInput, Reconcile, Sign, actions, invoked, not_invoked, op_step, successes
-from Rattle.cat_acme_twin.specs.Acme use ByAccount, Finalize, order_is_ready, same_account, ChallengeResult, Request, SignerIn, Counters, counts, counters, all_authzs_valid, known_keys, Event, Input, OpIn, bootstrap, bootstrap_state, dispatch, expire, prepare, run, step
+from Rattle.cat_acme_twin.specs.Acme use chain, ByAccount, Finalize, order_is_ready, same_account, ChallengeResult, Request, SignerIn, Counters, counts, counters, all_authzs_valid, known_keys, Event, Input, OpIn, bootstrap, bootstrap_state, dispatch, expire, prepare, run, step
 from Rattle.cat_acme_laws.specs.Link use eqb_cert-eq, links, InvL, invl-all, invl-bootstrap, invl-expire, invl-op, is_valid, reply-valid
 from Rattle.cat_acme_laws.specs.Sound use Committed5, valid_ok-sound
 from Rattle.cat_acme_laws.specs.Ops use AllOps, allops-reached, q4, q4-new, q4-self
@@ -778,3 +778,20 @@ H9-deferred-owner cfg root inter leaf ider s0 es b i now j h =
 pub H11-append-only : (cfg : Config) (s : State) (i : Input) (now : ℕ) (k : ℕ) → k < length s.csr_keys
   → get_elem? (step cfg s i now).0.csr_keys k ≡ get_elem? s.csr_keys k
 H11-append-only cfg s i now k h = csr-keep cfg (prepare now s i) i now k (rw (csr-prepare now s i) h) ∙ ap (λ l. get_elem? l k) (csr-prepare now s i)
+
+-- The intermediate's DER never changes, so a committed certificate's chain never changes.
+pub chain-stable : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (i : Input) (now : ℕ) (k : CertId) → k.ix < length (run cfg s0 es).store
+  → ((step cfg (run cfg s0 es) i now).0.intermediate_der ≡ (run cfg s0 es).intermediate_der)
+    × (chain (step cfg (run cfg s0 es) i now).0 k ≡ chain (run cfg s0 es) k)
+chain-stable cfg root inter leaf ider s0 es b i now k h =
+  let d : (step cfg (run cfg s0 es) i now).0.intermediate_der ≡ (run cfg s0 es).intermediate_der = grind_qf in
+  let st = (H6 cfg root inter leaf ider s0 es b i now).0 k.ix h in
+  (d, grind only (d, st))
+
+pub ider-fixed : (cfg : Config) (s : State) (es : List Event) → (run cfg s es).intermediate_der ≡ s.intermediate_der
+ider-fixed cfg s [] = refl
+ider-fixed cfg s (e ∷ es) =
+  let d : (step cfg s e.input e.now).0.intermediate_der ≡ s.intermediate_der = grind_qf in
+  ider-fixed cfg (step cfg s e.input e.now).0 es ∙ d
