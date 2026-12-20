@@ -170,3 +170,38 @@ refused the same way, C's included. The plants that this run does not cover are 
 - "a refused request reaching `transition`" and "`Replay-Nonce` missing", which are F-M3's
   dispatcher plants;
 - the `SignAuthorization` and `CryptoLog` plants, which are F-M1's and I1's.
+
+#### F.1, second round: the dispatcher plants (`tests/mutations.py` f10–f16, f12b, f14b)
+
+These ran from 21:02 to 21:10 UTC, at `d4e802f`, in the disposable worktree
+`/home/ubuntu/code/rattle-cat-fplants2`. The worktree has since been expunged and removed. Each
+plant was built alone, as `//app/dispatch:cat_dispatch` through `slice-lock 16-23`, and before any
+plant ran, the same build at `d4e802f` passed unchanged. The patches match the text of
+`app/dispatch/src/lib.rt` at that commit.
+
+| Id | Bug | Where | First refused goal | Intended property |
+|---|---|---|---|---|
+| f10 | A refused request reaches `transition`: on an `authenticate` refusal, the dispatcher still steps A (an `OtherOperation` request) and then answers the refusal | `dispatch` | `returns-in-Err-clause-refused` | (a) a refusal leaves the core and the call counter unchanged (F-R2 B6) |
+| f11 | `Replay-Nonce` is missing on an error response: `finish` adds it only below status 400 | `finish` | `returns-clause-one` (`nonce_count ≡ 1`) | (b) exactly one `Replay-Nonce` on every response but the directory's |
+| f12 | A `SignAuthorization` is copied (`auth.clone()`) and executed twice | `execute` | Compiler: "`SignAuthorization` has no method `clone`" | Linearity: each token is consumed at most once (H2) |
+| f12b | The signer is called twice with the same token | `execute` | Compiler: "this value may have been moved" (`auth`) | The same |
+| f13 | The finalize input carries the payload's DER with one byte appended, so the CSR given to A is not the authenticated payload's | `dispatch` | `finalize_input-i-requires-clause-payload` (`v.0 ≡ der`) | (c) verified-input provenance (F-R2 B7) |
+| f14 | The dispatcher builds `PolicyResult(op, Approve)` itself and bypasses `policy_input` | `resolve` | **None: the build passes** (see the finding below) | (d) the configured policy is the only source of a `PolicyResult` |
+| f14b | The same, inside the one builder `policy_input` | `policy_input` | `returns` | (d), at the builder |
+| f15 | P1b's serial is not taken: B's counter does not advance when A allocates without a `Sign` | `step` | `invariant_of-result-2`, the `Pair` serial invariant (`signer.4.1 ≡ acme.next_serial.intermediate.value`). The hand answer for `step` also no longer elaborates. | (e) B's counter is A's (F-R2 B5) |
+| f16 | `cert_der` reads the issued list at the certificate id, not at the record that the certificate was committed from | `cert_der` | The hand answer `cert_der-returns` no longer elaborates (proofs/Lib.antt:178). With that answer removed, the tactic leaves `returns` open, and that clause is false when a failed record precedes the committed one. | (f) rendered certificate bytes come only from the DER store's committed certificate (I-5) |
+
+**Finding (f14): clause (d) is local to `policy_input`.** `dispatch` and `resolve` state nothing
+that ties the `PolicyResult` they step to `cfg.policy`. A dispatcher that steps any decision
+therefore proves, f14 among them, and under `DenyAll` it would approve. The fix belongs to the
+dispatcher's owner. Some options:
+
+- a `dispatch` clause stating that every `PolicyResult` stepped is `decide cfg.policy`, for
+  instance through `step`'s input relation;
+- the H8 consequence at the dispatcher level: under `DenyAll`, `sign_effects_emitted` is
+  unchanged by every dispatch.
+
+Until one of those exists, f14 stays open.
+
+Everything else is refused at the function that contains it: by proof for f10, f11, f13, f14b, f15
+and f16, and by the compiler for f12 and f12b.

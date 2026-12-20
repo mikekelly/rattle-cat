@@ -6,7 +6,8 @@ implementation (acme/model, crate `cat_acme`), whose `transition` is proved equa
 reachable and effect-level counterparts, after Astra's A-R3 B2).
 
     python3 -I tests/mutations.py ID          # plant bug ID (1–12: twin; m1–m9, m2b, m4b: implementation;
-                                              # f1–f9: F-M2's nonce store, authenticate and JOSE instance)
+                                              # f1–f9: F-M2's nonce store, authenticate and JOSE instance;
+                                              # f10–f16: F-M3's dispatcher, at the commit they name)
     python3 -I tests/mutations.py --check     # every patch matches exactly once, nothing written
 
 Plant only in a disposable checkout (CONVENTIONS.md, "Twins, mutation and planted bugs"; Astra
@@ -222,6 +223,60 @@ F_BUGS = {
 }
 
 BUGS.update(F_BUGS)
+
+# F-M3's mandatory dispatcher plants (PLAN-F §4; CONVENTIONS.md), in `cat_dispatch`
+# (build //app/dispatch:cat_dispatch).
+F_DISP = "app/dispatch/src/lib.rt"
+
+F_BUGS_DISPATCH = {
+    "f10": ("A refused request reaching `transition`: on an `authenticate` refusal the dispatcher "
+            "still steps A (an `OtherOperation` request) before it answers the refusal",
+            [(F_DISP, "        Err(r) => return respond(&mut ca.nonces, ca.base.as_slice(), src, render::refusal(r), date, Path::Refused(r)),\n",
+                      "        Err(r) => {\n"
+                      "            if let Some(core) = ca.core.take() {\n"
+                      "                let (core, _, _) = step_plain(core, &mut ca.transitions, "
+                      "plain(APrincipal::ByAccount(AccountId { ix: 0 }), Operation::OtherOperation), clock);\n"
+                      "                ca.core = Some(core);\n"
+                      "            }\n"
+                      "            return respond(&mut ca.nonces, ca.base.as_slice(), src, render::refusal(r), date, Path::Refused(r));\n"
+                      "        }\n")]),
+    "f11": ("`Replay-Nonce` missing on an error response: the finalization path adds it only below 400",
+            [(F_DISP, "    fs.push(field(b\"Replay-Nonce\", cat_wire::text::b64url(&n).as_slice()));\n",
+                      "    if head.status < 400 {\n"
+                      "        fs.push(field(b\"Replay-Nonce\", cat_wire::text::b64url(&n).as_slice()));\n"
+                      "    }\n")]),
+    "f12": ("A `SignAuthorization` executed twice, by copying the token (it is linear: no `Clone`)",
+            [(F_DISP, "    let (_ran, _log, executed) = signer.execute(ids, &mut acme, auth, prepared, e);\n",
+                      "    let again = auth.clone();\n"
+                      "    let (_ran, _log, executed) = signer.execute(ids, &mut acme, auth, prepared, e);\n"
+                      "    let _ = signer.execute(ids, &mut acme, again, prepared, e);\n")]),
+    "f12b": ("A `SignAuthorization` executed twice, by calling the signer twice with the same token",
+             [(F_DISP, "    let (_ran, _log, executed) = signer.execute(ids, &mut acme, auth, prepared, e);\n",
+                       "    let (_ran, _log, executed) = signer.execute(ids, &mut acme, auth, prepared, e);\n"
+                       "    let _ = signer.execute(ids, &mut acme, auth, prepared, e);\n")]),
+    "f13": ("`transition` given a CSR whose DER differs from the authenticated payload: the finalize "
+            "input carries the payload's DER with a byte appended",
+            [(F_DISP, "                            let i = finalize_input(&log, who, o, der, &v);\n",
+                      "                            let mut der = der;\n"
+                      "                            der.push(0);\n"
+                      "                            let i = finalize_input(&log, who, o, der, &v);\n")]),
+    "f14": ("A `PolicyResult` not from the configured policy: the dispatcher builds Approve itself "
+            "(as from a request), bypassing `policy_input`",
+            [(F_DISP, "    let pin = policy_input(&core.pair.cfg, op);\n",
+                      "    let pin = Input::OpIn(OpInput::PolicyResult(op, Decision::Approve(Profile::ApprovedLeafProfile)));\n")]),
+    "f14b": ("A `PolicyResult` not from the configured policy, inside the one builder `policy_input`",
+             [(F_DISP, "    Input::OpIn(OpInput::PolicyResult(op, decide(cfg.policy)))\n",
+                       "    Input::OpIn(OpInput::PolicyResult(op, Decision::Approve(Profile::ApprovedLeafProfile)))\n")]),
+    "f15": ("The serial invariant broken on P1b: A allocates a serial with no `Sign`, and B's counter "
+            "is not advanced (no serial taken, none burned)",
+            [(F_DISP, "    let alloc = if after == before { None } else { signer.take_serial() };\n",
+                      "    let alloc = if after == before || effects.len() == 0 { None } else { signer.take_serial() };\n")]),
+    "f16": ("A certificate rendered from bytes that are not the committed certificate's: `cert_der` "
+            "reads the issued list at the certificate id instead of the committed record",
+            [(F_DISP, "    let e = core.certs[k];\n", "    let e = k;\n")]),
+}
+
+BUGS.update(F_BUGS_DISPATCH)
 
 
 def patched(n):
