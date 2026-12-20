@@ -38,7 +38,7 @@ The other checks at the same revision:
 |---|---|
 | `tests/memrun.py` (C's instance) | 23 scenarios, 523 checks |
 | `tests/acme_traces.py` | 34 traces, 497 checks |
-| `tests/test_harness.py` | 160 tests |
+| `tests/test_harness.py` | 160 tests, OK after a fixture fix (see below) |
 | `tests/mutations.py --check` | 45 plant patches, each matching exactly once |
 | `tests/confinement.py` | PASS |
 | `prove!` in rattle-cat's sources | none |
@@ -54,9 +54,20 @@ The other checks at the same revision:
 The archive is git-ignored, so it exists on this host only. The kept run directories
 (`/tmp/cat-success-tr9kk9o5`, `/tmp/cat-deny-t0qvhm5w`, `/tmp/cat-lost_reply-b_f2aix1`) are temporary.
 
-This file and the README's stale-row corrections that land with it (four rows: A's §R row, and F's
-adapter, SHA-256, client and stage-3 rows) are a docs-only commit made after the gate. No built
-input changed.
+**One harness test failed at the gate's revision.** `BuildManifest.test_confinement_gates_the_manifest`
+failed on two assertions. The cause was in the fixture, not in production:
+
+- the generator imports `tests/confinement.py`, which writes a bytecode cache into the workspace it
+  then attests;
+- the fixture workspace's `.gitignore` lacked rattle-cat's own `__pycache__/` and `*.pyc` rules, so
+  the fixture tree read as dirty.
+
+The real gate's manifest attests rattle-cat clean. The fix is test-only and lands after the gate,
+with this file. With it, all 160 tests pass.
+
+This file and the README's stale-row corrections that land with it (five rows: A's §R row, and F's
+adapter, SHA-256, client and stage-3 rows) are commits made after the gate. They change no driver,
+no build input and no launcher code.
 
 ### Pins (the manifest's revisions, all clean, untracked files included)
 

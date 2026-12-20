@@ -925,7 +925,9 @@ class BuildManifest(unittest.TestCase):
         write(os.path.join(self.ws, "MODULE.bazel"), STAND_IN_MODULE)
         write(os.path.join(self.ws, "app", "BUILD.bazel"), STAND_IN_APP_BUILD)
         write(os.path.join(self.ws, "app", "lib", "BUILD.bazel"), STAND_IN_LIB_BUILD.format(name="lib"))
-        write(os.path.join(self.ws, ".gitignore"), "/bazel-*\n")
+        # As rattle-cat's own .gitignore: the generator imports tests/confinement.py, which leaves
+        # a bytecode cache in the workspace it then attests.
+        write(os.path.join(self.ws, ".gitignore"), "/bazel-*\n__pycache__/\n*.pyc\n")
         write(os.path.join(self.sib, "lib", "BUILD.bazel"), STAND_IN_LIB_BUILD.format(name="sib"))
         write(os.path.join(self.rattle, "rattle", "build", "rattle"), "a stand-in compiler\n")
         write(os.path.join(self.rattle, ".gitignore"), "/rattle/build/\n")
