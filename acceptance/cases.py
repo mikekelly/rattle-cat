@@ -72,9 +72,39 @@ ALLOWED_TRANSITIONS = {
               ("ready", "invalid"), ("processing", "valid"), ("processing", "invalid")},
     "authz": {("none", "pending"), ("pending", "valid"), ("pending", "invalid")},
     "challenge": {("none", "pending"), ("pending", "processing"), ("processing", "valid"),
-                  ("processing", "invalid")},
+                  ("processing", "invalid"), ("pending", "invalid")},
     "reservation": {("none", "signing"), ("signing", "committed"), ("signing", "failed"),
                     ("signing", "uncertain"), ("uncertain", "committed"), ("uncertain", "failed")},
+}
+# Steps whose cause is fixed (A-R3 S5). Expiry invalidates a pending challenge without an
+# acknowledgement. The reconcile path commits from `uncertain`; a direct commit is `commit`.
+REQUIRED_CAUSES = {
+    ("challenge", "pending", "invalid"): {"expiry"},
+    ("reservation", "uncertain", "committed"): {"reconcile"},
+    ("reservation", "signing", "committed"): {"commit"},
+}
+# Each case's issued-order transitions, in order, as (resource, from, to, cause) (A-R3 S5). The
+# only other transitions a run may have are SETUP_TRANSITIONS, once each, before the challenge is
+# acknowledged.
+SETUP_TRANSITIONS = [("account", "none", "valid", "new_account"), ("authz", "none", "pending", "new_order"),
+                     ("challenge", "none", "pending", "new_order")]
+_TO_FINALIZE = [
+    ("order", "none", "pending", "new_order"),
+    ("challenge", "pending", "processing", "challenge_ack"),
+    ("challenge", "processing", "valid", "challenge_valid"),
+    ("authz", "pending", "valid", "authz_valid"),
+    ("order", "pending", "ready", "authz_valid"),
+    ("order", "ready", "processing", "finalize"),
+]
+_ISSUED = _TO_FINALIZE + [
+    ("reservation", "none", "signing", "reserve"),
+    ("reservation", "signing", "committed", "commit"),
+    ("order", "processing", "valid", "commit"),
+]
+TRANSITION_SEQUENCES = {
+    "success": _ISSUED,
+    "deny": _TO_FINALIZE + [("order", "processing", "invalid", "policy_deny")],
+    "lost_reply": _ISSUED,
 }
 
 
@@ -151,7 +181,20 @@ def _common(ev, case, f):
         prev = state.get(key, "none")
         f.require(t["from"] == prev and (t["from"], t["to"]) in ALLOWED_TRANSITIONS[t["resource"]],
                   "transition_does_not_chain", f"{t['resource']} {t['id']} {t['from']}->{t['to']}")
+        causes = REQUIRED_CAUSES.get((t["resource"], t["from"], t["to"]))
+        f.require(causes is None or t["cause"] in causes, "transition_cause_wrong",
+                  f"{t['resource']} {t['id']} {t['from']}->{t['to']} {t['cause']}")
         state[key] = t["to"]
+    # The ordered sequence: exactly the case's issued-order steps, and the setup steps once each
+    # before the challenge is acknowledged.
+    steps = [(t["resource"], t["from"], t["to"], t["cause"])
+             for t in sorted(ev["acme"]["transitions"], key=lambda t: t["seq"])]
+    main = [s for s in steps if s not in SETUP_TRANSITIONS]
+    f.require(main == TRANSITION_SEQUENCES[case], "issued_order_transition_sequence_wrong")
+    setup_at = [i for i, s in enumerate(steps) if s in SETUP_TRANSITIONS]
+    ack = next((i for i, s in enumerate(steps) if s[3] == "challenge_ack"), len(steps))
+    f.require(sorted(steps[i] for i in setup_at) == sorted(SETUP_TRANSITIONS) and all(i < ack for i in setup_at),
+              "setup_transitions_wrong")
     for o in ev["acme"]["orders"]:
         f.require(state.get(("order", o["id"])) == o["final_status"], "order_status_disagrees_with_transitions", o["id"])
         c = _counters(o)

@@ -878,6 +878,117 @@ class ExactRecovery(unittest.TestCase):
         self.assertIn(self.ONE_ORDER, self.failures(self.with_http(ev, http)))
 
 
+class TransitionSequences(unittest.TestCase):
+    """A-R3 S5: each case's issued-order transitions, in order, with their causes; the expiry and
+    reconcile steps with their fixed causes."""
+
+    SEQ = "issued_order_transition_sequence_wrong"
+
+    def failures(self, case, ev):
+        r = evaluate(case, ev)
+        self.assertIsNone(r.error, r.error)
+        return [x.split(":", 1)[0] for x in r.trace.failures]
+
+    @staticmethod
+    def renumber(ev, transitions):
+        for i, t in enumerate(transitions, 1):
+            t["seq"] = i
+        ev["acme"]["transitions"] = transitions
+        return ev
+
+    @staticmethod
+    def find(ev, resource, frm, to):
+        return next(i for i, t in enumerate(ev["acme"]["transitions"])
+                    if (t["resource"], t["from"], t["to"]) == (resource, frm, to))
+
+    def test_the_fixtures_follow_the_sequences(self):
+        for case in cases.CASES:
+            ev = load(case)
+            self.assertEqual(self.failures(case, ev), [])
+            steps = [(t["resource"], t["from"], t["to"], t["cause"]) for t in ev["acme"]["transitions"]]
+            self.assertEqual([x for x in steps if x not in cases.SETUP_TRANSITIONS], cases.TRANSITION_SEQUENCES[case])
+
+    def test_a_missing_transition(self):
+        for case, drop in [("success", ("reservation", "signing", "committed")),
+                           ("deny", ("authz", "pending", "valid")),
+                           ("lost_reply", ("reservation", "none", "signing"))]:
+            with self.subTest(case=case, drop=drop):
+                ev = load(case)
+                ts = ev["acme"]["transitions"]
+                ts.pop(self.find(ev, *drop))
+                self.assertIn(self.SEQ, self.failures(case, self.renumber(ev, ts)))
+
+    def test_an_extra_transition(self):
+        for case in cases.CASES:
+            with self.subTest(case=case):
+                ev = load(case)
+                ts = ev["acme"]["transitions"]
+                ts.append({"seq": 0, "resource": "reservation", "id": "r9", "from": "none", "to": "signing",
+                           "cause": "reserve"})
+                self.assertIn(self.SEQ, self.failures(case, self.renumber(ev, ts)))
+                ev = load(case)
+                ts = ev["acme"]["transitions"]
+                ts.insert(1, {"seq": 0, "resource": "authz", "id": "z2", "from": "none", "to": "pending",
+                              "cause": "new_order"})
+                self.assertIn("setup_transitions_wrong", self.failures(case, self.renumber(ev, ts)))
+
+    def test_a_reordered_transition(self):
+        # Swapping the challenge's validation with the authorization's keeps each resource's chain
+        # intact, so only the ordered sequence can refuse it.
+        for case in cases.CASES:
+            with self.subTest(case=case):
+                ev = load(case)
+                ts = ev["acme"]["transitions"]
+                i, j = self.find(ev, "challenge", "processing", "valid"), self.find(ev, "authz", "pending", "valid")
+                ts[i], ts[j] = ts[j], ts[i]
+                found = self.failures(case, self.renumber(ev, ts))
+                self.assertIn(self.SEQ, found)
+                self.assertNotIn("transition_does_not_chain", found)
+        ev = load("success")
+        ts = ev["acme"]["transitions"]
+        i, j = self.find(ev, "reservation", "none", "signing"), self.find(ev, "order", "ready", "processing")
+        ts[i], ts[j] = ts[j], ts[i]
+        self.assertIn(self.SEQ, self.failures("success", self.renumber(ev, ts)))
+
+    def test_a_wrong_cause(self):
+        ev = load("success")
+        ev["acme"]["transitions"][self.find(ev, "order", "ready", "processing")]["cause"] = "policy_approve"
+        self.assertIn(self.SEQ, self.failures("success", ev))
+
+    def test_challenge_expiry_from_pending(self):
+        ev = load("deny")
+        ts = ev["acme"]["transitions"]
+        ts.append({"seq": 0, "resource": "challenge", "id": "h2", "from": "none", "to": "pending",
+                   "cause": "new_order"})
+        ts.append({"seq": 0, "resource": "challenge", "id": "h2", "from": "pending", "to": "invalid",
+                   "cause": "expiry"})
+        found = self.failures("deny", self.renumber(ev, ts))
+        self.assertNotIn("transition_does_not_chain", found)
+        self.assertNotIn("transition_cause_wrong", found)
+        ts[-1]["cause"] = "challenge_invalid"
+        self.assertIn("transition_cause_wrong", self.failures("deny", ev))
+
+    def test_reconcile_commits_from_uncertain_only(self):
+        ev = load("lost_reply")
+        ts = ev["acme"]["transitions"]
+        k = self.find(ev, "reservation", "signing", "committed")
+        ts[k]["cause"] = "reconcile"
+        found = self.failures("lost_reply", ev)
+        self.assertIn("transition_cause_wrong", found)
+        ev = load("lost_reply")
+        ts = ev["acme"]["transitions"]
+        k = self.find(ev, "reservation", "signing", "committed")
+        ts[k].update({"to": "uncertain", "cause": "sign_uncertain"})
+        ts.insert(k + 1, {"seq": 0, "resource": "reservation", "id": ts[k]["id"], "from": "uncertain",
+                          "to": "committed", "cause": "reconcile"})
+        found = self.failures("lost_reply", self.renumber(ev, ts))
+        self.assertNotIn("transition_does_not_chain", found)
+        self.assertNotIn("transition_cause_wrong", found)
+        self.assertIn(self.SEQ, found)           # T5-lost commits directly: the reconcile path is not this case
+        ts[k + 1]["cause"] = "commit"
+        self.assertIn("transition_cause_wrong", self.failures("lost_reply", ev))
+
+
 class Pin(unittest.TestCase):
     def test_the_pin_is_rattles(self):
         pinned = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
