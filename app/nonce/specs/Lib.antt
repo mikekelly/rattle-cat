@@ -3,5 +3,6 @@
 
 pub mod Model
 pub mod Lemmas
+pub mod Trace
 
 pub from Rattle.cat_nonce.specs.Model use *

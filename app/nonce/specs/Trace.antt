@@ -1,0 +1,85 @@
+-- Sequences of store steps (PLAN-F §2.1): "no sequence of `consume` calls returns `Consumed`
+-- twice for one value unless `issue` returned it again in between". A step is exactly what the
+-- contracts of `NonceStore::issue` (clauses `issued`, `none`) and `NonceStore::consume`
+-- (`consumed`, `unknown`, `gone`, `shrinks`) state, so every run of calls is a `Steps`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, inl, inr, true, ℕ, ◌∷◌, ◌≡◌, ◌⊎◌, ⊤
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.cat_nonce.specs.Model use
+    Store, mem, without, push_bounded, MAX_OUTSTANDING, MAX_INVALIDATED
+from Rattle.cat_nonce.specs.Lemmas use mem-push_bounded, bcases
+
+-- An event: `issue` returned this; `consume n` found it outstanding (true) or not (false).
+pub data Ev : Type 0 where
+  Issued : Option (List ℕ) → Ev
+  Used : List ℕ → Bool → Ev
+
+-- `issue`'s clauses `issued` and `none`.
+abbrev pub IssueStep : Store → Option (List ℕ) → Store → Type 0
+IssueStep s r s2 =
+  ((r ≡ None) → s2 ≡ s)
+  × ((x : List ℕ) → r ≡ Some x
+     → (mem x s.outstanding ≡ false) × (mem x s.invalidated ≡ false)
+       × (s2.outstanding ≡ push_bounded MAX_OUTSTANDING s.outstanding x) × (s2.invalidated ≡ s.invalidated))
+
+-- `consume`'s clauses `consumed`, `unknown`, `gone` and `shrinks` (true is `Consumed`).
+abbrev pub ConsumeStep : Store → List ℕ → Bool → Store → Type 0
+ConsumeStep s n c s2 =
+  ((c ≡ true) → (mem n s.outstanding ≡ true) × (s2.outstanding ≡ without n s.outstanding)
+                 × (s2.invalidated ≡ push_bounded MAX_INVALIDATED s.invalidated n))
+  × ((c ≡ false) → (mem n s.outstanding ≡ false) × (s2 ≡ s))
+  × (mem n s2.outstanding ≡ false)
+  × ((x : List ℕ) → mem x s2.outstanding ≡ true → mem x s.outstanding ≡ true)
+
+abbrev pub Step : Store → Ev → Store → Type 0
+Step s (Issued r) s2 = IssueStep s r s2
+Step s (Used n c) s2 = ConsumeStep s n c s2
+
+abbrev pub Steps : Store → List Ev → Store → Type 0
+Steps s [] s2 = s ≡ s2
+Steps s (e ∷ es) s2 = (m : Store) × Step s e m × Steps m es s2
+
+-- No `issue` in the events returned n.
+abbrev pub NoReissue : List ℕ → List Ev → Type 0
+NoReissue n [] = ⊤
+NoReissue n (Issued None ∷ es) = NoReissue n es
+NoReissue n (Issued (Some x) ∷ es) = ((n ≡ x) → ⊥) × NoReissue n es
+NoReissue n (Used m c ∷ es) = NoReissue n es
+
+-- A nonce that is not outstanding stays so while no `issue` returns it.
+pub stays-out : (n : List ℕ) (es : List Ev) (s s2 : Store)
+  → mem n s.outstanding ≡ false → NoReissue n es → Steps s es s2 → mem n s2.outstanding ≡ false
+stays-out n [] s s2 out nr st = ap (λ (z : Store). mem n z.outstanding) (sym st) ∙ out
+stays-out n (Issued None ∷ es) s s2 out nr st =
+  let m = st.0 in
+  let same : m ≡ s = st.1.0 refl in
+  stays-out n es m s2 (ap (λ (z : Store). mem n z.outstanding) same ∙ out) nr st.2
+stays-out n (Issued (Some x) ∷ es) s s2 out nr st =
+  let m = st.0 in
+  let step = st.1.1 x refl in
+  let out_m : mem n m.outstanding ≡ false = elim (bcases (mem n m.outstanding)) [
+      inl t ↦ elim (mem-push_bounded MAX_OUTSTANDING s.outstanding x n (rw step.2 at t)) [
+          inl was ↦ absurd (cc (was, out))
+        | inr e ↦ absurd (nr.0 e) ]
+    | inr f ↦ f ] in
+  stays-out n es m s2 out_m nr.1 st.2
+stays-out n (Used k c ∷ es) s s2 out nr st =
+  let m = st.0 in
+  let out_m : mem n m.outstanding ≡ false = elim (bcases (mem n m.outstanding)) [
+      inl t ↦ absurd (cc (st.1.3 n t, out))
+    | inr f ↦ f ] in
+  stays-out n es m s2 out_m nr st.2
+
+-- PLAN-F §2.1: once `consume n` returned `Consumed`, no later `consume n` returns `Consumed`
+-- unless an `issue` in between returned n.
+pub consumed-once : (n : List ℕ) (es : List Ev) (s m s2 : Store) (c : Bool)
+  → Steps s (Used n true ∷ es) m → NoReissue n es → ConsumeStep m n c s2 → c ≡ false
+consumed-once n es s m s2 c st nr last =
+  let after = st.0 in
+  let gone : mem n after.outstanding ≡ false = st.1.2 in
+  let out : mem n m.outstanding ≡ false = stays-out n es after m gone nr st.2 in
+  elim (bcases c) [
+    inl t ↦ absurd (cc ((last.0 t).0, out))
+  | inr f ↦ f ]
