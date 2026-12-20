@@ -187,6 +187,8 @@ pub struct Core {
     certs: Vec<usize>,
     trail: Vec<Transition>,
     overflow: bool,
+    csr_errs: Vec<(usize, u8)>,
+    notes_full: bool,
     ghost der: { specs.DerInv pair.acme pair.signer.3 issued certs },
 }
 
@@ -394,7 +396,7 @@ impl Ca {
         let (state, leaf_key, root_der, inter_der, leaf_der, _log) = boot.into_parts();
         let cfg = cat_acme::production::production_config(policy, signer.int_info().not_after());
         let pair = Pair { acme: state, signer, cfg };
-        let core = Core { pair, issued: Vec::new(), certs: Vec::new(), trail: Vec::new(), overflow: false };
+        let core = Core { pair, issued: Vec::new(), certs: Vec::new(), trail: Vec::new(), overflow: false, csr_errs: Vec::new(), notes_full: false };
         let ca = Ca {
             nonces: NonceStore::new(),
             core: Some(core),
@@ -437,10 +439,10 @@ impl Ca {
     /// The order observations (schema v2 `acme.orders`): every order of A's state, in order,
     /// read from it by `obs::orders_of` (`specs.orders_obs`).
     pub fn acme_orders(&self) -> Vec<OrderObservation>
-        ensures { elim self.now.core [ None ↦ result ≡ [] | Some c ↦ result ≡ specs.orders_obs c.pair.acme ] }
+        ensures { elim self.now.core [ None ↦ result ≡ [] | Some c ↦ result ≡ specs.orders_obs c.pair.acme c.csr_errs ] }
     {
         match &self.core {
-            Some(c) => obs::orders_of(&c.pair.acme),
+            Some(c) => obs::orders_of(&c.pair.acme, c.csr_errs.as_slice()),
             None => Vec::new(),
         }
     }
@@ -470,10 +472,10 @@ impl Ca {
     /// evidence emitter must fail the run (`aborted`, PROFILE.md "Size limits") instead of
     /// writing it. The flag never clears (`step`'s `trail` clause, `specs.Recorded`).
     pub fn trail_overflowed(&self) -> bool
-        ensures { elim self.now.core [ None ↦ result ≡ false | Some c ↦ result ≡ c.overflow ] }
+        ensures { elim self.now.core [ None ↦ result ≡ false | Some c ↦ result ≡ (c.overflow || c.notes_full) ] }
     {
         match &self.core {
-            Some(c) => c.overflow,
+            Some(c) => c.overflow || c.notes_full,
             None => false,
         }
     }
@@ -536,13 +538,19 @@ fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C
         → specs.Recorded core.trail core.overflow (specs.transitions_of core.pair.acme input result.3 result.0.pair.acme)
             result.0.trail result.0.overflow
     }
+    // csr_error (schema v2 orders): a finalize answered badCSR notes its order and kind.
+    ensures csr {
+        transitions.new ≡ transitions.old + 1
+        → specs.Noted core.csr_errs core.notes_full (specs.csr_note input result.2) result.0.csr_errs result.0.notes_full
+    }
 {
     let now = clock.now();
     let kind = kind_of(&input);
     let ph = pre(&core.pair.acme, now);
+    let fin = obs::fin_order(&input);
     let t0 = *transitions;
     let (core, effects, out, at, alloc) = step_at(core, transitions, input, now);
-    let core = if *transitions == t0 { core } else { recorded(core, kind, ph) };
+    let core = if *transitions == t0 { core } else { noted(recorded(core, kind, ph), obs::note_of(fin, &out)) };
     (core, effects, out, at, alloc)
 }
 
@@ -550,16 +558,32 @@ fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C
 /// flag change.
 fn recorded(core: Core, k: u8, ph: Pre) -> Core
     ensures { (result.pair ≡ core.pair) × (result.issued ≡ core.issued) × (result.certs ≡ core.certs) }
+    ensures notes { (result.csr_errs ≡ core.csr_errs) × (result.notes_full ≡ core.notes_full) }
     ensures trail {
         specs.Recorded core.trail core.overflow
           (specs.segp 7 ph.0 ph.1 ++ specs.segp k ph.1 (specs.phases_of core.pair.acme)) result.trail result.overflow
     }
 {
-    let Core { pair, issued, certs, trail, overflow } = core;
+    let Core { pair, issued, certs, trail, overflow, csr_errs, notes_full } = core;
     let mut trail = trail;
     let mut overflow = overflow;
     post(&mut trail, &mut overflow, k, ph, &pair.acme);
-    Core { pair, issued, certs, trail, overflow }
+    Core { pair, issued, certs, trail, overflow, csr_errs, notes_full }
+}
+
+/// The core with one call's CSR note recorded (`obs::note`): only the notes change.
+fn noted(core: Core, n: Option<(usize, u8)>) -> Core
+    ensures {
+        (result.pair ≡ core.pair) × (result.issued ≡ core.issued) × (result.certs ≡ core.certs)
+        × (result.trail ≡ core.trail) × (result.overflow ≡ core.overflow)
+    }
+    ensures notes { specs.Noted core.csr_errs core.notes_full n result.csr_errs result.notes_full }
+{
+    let Core { pair, issued, certs, trail, overflow, csr_errs, notes_full } = core;
+    let mut csr_errs = csr_errs;
+    let mut notes_full = notes_full;
+    obs::note(&mut csr_errs, &mut notes_full, n);
+    Core { pair, issued, certs, trail, overflow, csr_errs, notes_full }
 }
 
 fn step_at(core: Core, transitions: &mut u64, input: Input, now: u64)
@@ -581,13 +605,16 @@ fn step_at(core: Core, transitions: &mut u64, input: Input, now: u64)
     ensures saturated { (transitions.new ≡ transitions.old + 1 → ⊥) → (transitions.new ≡ transitions.old) × (result.0 ≡ core) }
     ensures config { result.0.pair.cfg ≡ core.pair.cfg }
     ensures at { result.3 ≡ now }
-    ensures kept { (result.0.trail ≡ core.trail) × (result.0.overflow ≡ core.overflow) }
+    ensures kept {
+        (result.0.trail ≡ core.trail) × (result.0.overflow ≡ core.overflow)
+        × (result.0.csr_errs ≡ core.csr_errs) × (result.0.notes_full ≡ core.notes_full)
+    }
 {
     if *transitions == u64::MAX {
         return (core, Vec::new(), Outcome::Reply(HttpReply::Fail(500, Problem::ServerInternal)), now, None);
     }
     *transitions += 1;
-    let Core { pair, issued, certs, trail, overflow } = core;
+    let Core { pair, issued, certs, trail, overflow, csr_errs, notes_full } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let mut signer = signer;
@@ -606,7 +633,7 @@ fn step_at(core: Core, transitions: &mut u64, input: Input, now: u64)
             None => {}
         }
     }
-    (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }, effects, out, now, alloc)
+    (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow, csr_errs, notes_full }, effects, out, now, alloc)
 }
 
 /// The effects of a step: at most one of each kind (A's rows emit at most one effect).
@@ -646,18 +673,18 @@ fn sort(s: &mut State, signer: &mut Signer, mut effects: Vec<Effect>, pending: P
 
 /// A step's effects on the core: the pending work and any authorization.
 fn sorted(core: Core, effects: Vec<Effect>) -> (Core, Pending, Option<SignAuthorization>) {
-    let Core { pair, issued, certs, trail, overflow } = core;
+    let Core { pair, issued, certs, trail, overflow, csr_errs, notes_full } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let mut signer = signer;
     let (p, a) = sort(&mut acme, &mut signer, effects, Pending::Nothing, None);
-    (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }, p, a)
+    (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow, csr_errs, notes_full }, p, a)
 }
 
 /// An authorization dropped unexecuted (`SignerDrop`), and a serial that no preparation took
 /// (never: every allocation here is P1's or P1b's) consumed on a refused preparation.
 fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc>) -> Core {
-    let Core { pair, issued, certs, trail, overflow } = core;
+    let Core { pair, issued, certs, trail, overflow, csr_errs, notes_full } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let mut signer = signer;
@@ -667,7 +694,7 @@ fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc
     if let Some(a) = alloc {
         burn(signer.int_info(), a);
     }
-    Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }
+    Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow, csr_errs, notes_full }
 }
 
 /// A step whose only expected result is its outcome (no `Sign`, no allocation).
@@ -789,7 +816,7 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
 fn execute<E: Entropy>(core: Core, ids: &mut LogIds, auth: SignAuthorization, prepared: PreparedCertificate, e: &mut E)
     -> (Core, Ran)
 {
-    let Core { pair, issued, certs, trail, overflow } = core;
+    let Core { pair, issued, certs, trail, overflow, csr_errs, notes_full } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
     let mut signer = signer;
@@ -798,18 +825,18 @@ fn execute<E: Entropy>(core: Core, ids: &mut LogIds, auth: SignAuthorization, pr
     match executed {
         Executed::Produced(sig, entry, cert) => {
             issued.push(Some(cert));
-            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }, Ran::Produced(sig, entry))
+            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow, csr_errs, notes_full }, Ran::Produced(sig, entry))
         }
         Executed::Failed(_) => {
             issued.push(None);
-            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }, Ran::Failed)
+            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow, csr_errs, notes_full }, Ran::Failed)
         }
         Executed::Unsigned(_) => {
             // B refused before signing, after `Invoked`: A holds a failed record (no signature).
             issued.push(None);
-            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }, Ran::Failed)
+            (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow, csr_errs, notes_full }, Ran::Failed)
         }
-        Executed::Dropped(_) => (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow }, Ran::Dropped),
+        Executed::Dropped(_) => (Core { pair: Pair { acme, signer, cfg }, issued, certs, trail, overflow, csr_errs, notes_full }, Ran::Dropped),
     }
 }
 

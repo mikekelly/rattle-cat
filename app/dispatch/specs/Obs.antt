@@ -16,6 +16,21 @@ from RattleGenerated.Prelude use length, ◌≤◌, drop, ◌++◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
 from std.Path use refl
 
+from Rattle.cat_acme_twin.specs.State use
+    CsrError, CsrMalformed, CsrUnsupportedProfile, CsrNameMismatch, CsrKeyProhibited, CsrBadSignature,
+    CsrLogFull, CsrFault, Kind, DerMismatch, Problem, malformed, badPublicKey, serverInternal,
+    accountDoesNotExist, rejectedIdentifier, unauthorized, orderNotReady, badCSR, HttpReply, Ok200,
+    Created201, Fail, Outcome, Reply, NoReply, Applied, Stale
+from Rattle.cat_acme_twin.specs.Acme use
+    Input, Request, ChallengeResult, OpIn, SignerIn, Operation, NewAccount, NewOrder, GetAccount,
+    GetOrders, GetOrder, GetAuthz, GetChallenge, RespondChallenge, GetCert, Finalize, OtherOperation
+from RattleGenerated.Prelude use eqb, ◌<◌
+
+-- The last kind noted for order o (0 none).
+abbrev pub lastf : ℕ → List (ℕ × ℕ) → ℕ → ℕ
+lastf acc [] o = acc
+lastf acc (e ∷ es) o = lastf (cond (eqb e.0 o) e.1 acc) es o
+
 pub record OrderObs : Type 0 where
   pub id : ℕ
   pub names : List (List ℕ)
@@ -27,11 +42,12 @@ pub record OrderObs : Type 0 where
   pub challenge : Option ℕ
   pub reservation : Option ℕ
   pub cert : Option ℕ
+  pub csr_error : ℕ
 
-abbrev pub order_obs : ℕ → List (List ℕ) → ℕ → ℕ → Counters → ℕ → Option ℕ → Option ℕ → Option ℕ → Option ℕ → OrderObs
-order_obs i n st p c a z h r k = record {
+abbrev pub order_obs : ℕ → List (List ℕ) → ℕ → ℕ → Counters → ℕ → Option ℕ → Option ℕ → Option ℕ → Option ℕ → ℕ → OrderObs
+order_obs i n st p c a z h r k e = record {
   id = i; names = n; status = st; policy = p; counters = c; account = a; authz = z; challenge = h;
-  reservation = r; cert = k }
+  reservation = r; cert = k; csr_error = e }
 
 abbrev pub zero_counters : Counters
 zero_counters = record { emitted = 0; actions = 0; successes = 0; signatures = 0; commits = 0; acks = 0 }
@@ -65,17 +81,17 @@ obs_reservation s o = elim o.op [
 abbrev pub obs_cert : Order → Option ℕ
 obs_cert o = elim o.cert [ None ↦ None | Some k ↦ Some k.ix ]
 
-abbrev pub obs : State → ℕ → Order → OrderObs
-obs s i o = order_obs i o.names (ophase o.status) (obs_policy s o) (obs_counters s o) o.account.ix
-  (obs_authz o) (obs_challenge s o) (obs_reservation s o) (obs_cert o)
+abbrev pub obs : State → List (ℕ × ℕ) → ℕ → Order → OrderObs
+obs s errs i o = order_obs i o.names (ophase o.status) (obs_policy s o) (obs_counters s o) o.account.ix
+  (obs_authz o) (obs_challenge s o) (obs_reservation s o) (obs_cert o) (lastf 0 errs i)
 
-abbrev pub obs_from : State → List Order → ℕ → List OrderObs
-obs_from s [] i = []
-obs_from s (o ∷ os) i = obs s i o ∷ obs_from s os (suc i)
+abbrev pub obs_from : State → List (ℕ × ℕ) → List Order → ℕ → List OrderObs
+obs_from s errs [] i = []
+obs_from s errs (o ∷ os) i = obs s errs i o ∷ obs_from s errs os (suc i)
 
--- The orders of s, in order.
-abbrev pub orders_obs : State → List OrderObs
-orders_obs s = obs_from s s.orders 0
+-- The orders of s, in order, with the CSR refusals noted by order (`errs`).
+abbrev pub orders_obs : State → List (ℕ × ℕ) → List OrderObs
+orders_obs s errs = obs_from s errs s.orders 0
 
 -- ---- Issuers
 
@@ -127,9 +143,9 @@ count_invoked-le [] = omega
 count_invoked-le (Invoked o ∷ hs) = grind (count_invoked-le hs)
 count_invoked-le (NotInvoked o ∷ hs) = grind (count_invoked-le hs)
 
-pub obs_from-step : (s : State) (xs : List Order) (i : ℕ) (o : Order)
-  → get_elem? xs i ≡ Some o → obs_from s (drop i xs) i ≡ obs s i o ∷ obs_from s (drop (i + 1) xs) (i + 1)
-obs_from-step s xs i o h =
+pub obs_from-step : (s : State) (errs : List (ℕ × ℕ)) (xs : List Order) (i : ℕ) (o : Order)
+  → get_elem? xs i ≡ Some o → obs_from s errs (drop i xs) i ≡ obs s errs i o ∷ obs_from s errs (drop (i + 1) xs) (i + 1)
+obs_from-step s errs xs i o h =
   let a : drop i xs ≡ o ∷ drop (i + 1) xs = drop_next xs i h in
   let c : suc i ≡ i + 1 = omega in
   rw (a, c) refl
@@ -141,3 +157,78 @@ count_ok (r ∷ rs) = cond r.ok (suc (count_ok rs)) (count_ok rs)
 pub count_ok-le : (rs : List SignRecord) → count_ok rs ≤ length rs
 count_ok-le [] = omega
 count_ok-le (r ∷ rs) = grind (count_ok-le rs)
+
+-- ---- csr_error (schema v2 `acme.orders[].csr_error`; ACME.md row "badCSR"): the badCSR kind of
+-- a finalize's transition, by order: 1 malformed, 2 unsupported_profile, 3 name_mismatch,
+-- 4 key_prohibited, 5 bad_signature, 6 der_mismatch (A's own DER binding); 0 none. A full log is
+-- 500 serverInternal, not badCSR (0).
+
+
+abbrev pub csr_kind : CsrError → ℕ
+csr_kind CsrMalformed = 1
+csr_kind CsrUnsupportedProfile = 2
+csr_kind CsrNameMismatch = 3
+csr_kind CsrKeyProhibited = 4
+csr_kind CsrBadSignature = 5
+csr_kind CsrLogFull = 0
+
+abbrev pub csr_fault : CsrFault → ℕ
+csr_fault (Kind k) = csr_kind k
+csr_fault DerMismatch = 6
+
+abbrev pub csr_problem : Problem → ℕ
+csr_problem malformed = 0
+csr_problem badPublicKey = 0
+csr_problem serverInternal = 0
+csr_problem accountDoesNotExist = 0
+csr_problem rejectedIdentifier = 0
+csr_problem unauthorized = 0
+csr_problem orderNotReady = 0
+csr_problem (badCSR f) = csr_fault f
+
+abbrev pub csr_reply : HttpReply → ℕ
+csr_reply (Ok200 r) = 0
+csr_reply (Created201 r) = 0
+csr_reply (Fail n p) = csr_problem p
+
+abbrev pub csr_outcome : Outcome → ℕ
+csr_outcome (Reply r) = csr_reply r
+csr_outcome NoReply = 0
+csr_outcome Applied = 0
+csr_outcome (Stale x) = 0
+
+abbrev pub fin_op : Operation → Option ℕ
+fin_op NewAccount = None
+fin_op (NewOrder ns t) = None
+fin_op (GetAccount a) = None
+fin_op (GetOrders a) = None
+fin_op (GetOrder o) = None
+fin_op (GetAuthz z) = None
+fin_op (GetChallenge c) = None
+fin_op (RespondChallenge c) = None
+fin_op (GetCert k) = None
+fin_op (Finalize o d) = Some o.ix
+fin_op OtherOperation = None
+
+abbrev pub fin_order : Input → Option ℕ
+fin_order (Request q c) = fin_op q.operation
+fin_order (ChallengeResult c n v) = None
+fin_order (OpIn i) = None
+fin_order (SignerIn i) = None
+
+-- What one transition says of a CSR: a finalize of order o answered badCSR of kind k.
+abbrev pub note_of : Option ℕ → Outcome → Option (ℕ × ℕ)
+note_of f out = elim f [
+    None ↦ None
+  | Some o ↦ cond (eqb (csr_outcome out) 0) None (Some (o, csr_outcome out)) ]
+
+abbrev pub csr_note : Input → Outcome → Option (ℕ × ℕ)
+csr_note i out = note_of (fin_order i) out
+
+-- The notes after one call: the call's note appended while there is room (256), else the notes
+-- kept and the full flag set (the evidence is then incomplete: the run fails closed).
+abbrev pub Noted : List (ℕ × ℕ) → Bool → Option (ℕ × ℕ) → List (ℕ × ℕ) → Bool → Type 0
+Noted es f n es2 f2 = elim n [
+    None ↦ (es2 ≡ es) × (f2 ≡ f)
+  | Some x ↦ ((length es < 256) → (es2 ≡ es ++ [ x ]) × (f2 ≡ f)) × ((256 ≤ length es) → (es2 ≡ es) × (f2 ≡ true)) ]
+

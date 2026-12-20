@@ -26,13 +26,16 @@ pub struct OrderObservation {
     pub challenge: Option<usize>,
     pub reservation: Option<usize>,
     pub cert: Option<usize>,
+    /// The last badCSR kind of a finalize of this order: 1 malformed, 2 unsupported_profile,
+    /// 3 name_mismatch, 4 key_prohibited, 5 bad_signature, 6 der_mismatch; 0 none.
+    pub csr_error: u8,
 }
 
 impl Model for OrderObservation {
     ghost Value = { specs.OrderObs };
     ghost OrderObservation = {
-        λ id names status policy counters account authz challenge reservation cert.
-          specs.order_obs id names status policy counters account authz challenge reservation cert
+        λ id names status policy counters account authz challenge reservation cert csr_error.
+          specs.order_obs id names status policy counters account authz challenge reservation cert csr_error
     };
 }
 
@@ -176,9 +179,23 @@ fn ophase_of(o: &Order) -> u8
     }
 }
 
+/// The last kind noted for order o (0 none).
 #[total]
-fn observe(s: &State, i: usize, o: &Order) -> OrderObservation
-    ensures { result ≡ specs.obs s.now i o.now }
+fn last_err(errs: &[(usize, u8)], o: usize) -> u8
+    ensures { result ≡ specs.lastf 0 errs.now o }
+{
+    let mut k: u8 = 0;
+    for e in errs {
+        if e.0 == o {
+            k = e.1;
+        }
+    }
+    k
+}
+
+#[total]
+fn observe(s: &State, errs: &[(usize, u8)], i: usize, o: &Order) -> OrderObservation
+    ensures { result ≡ specs.obs s.now errs.now i o.now }
 {
     OrderObservation {
         id: i,
@@ -191,19 +208,20 @@ fn observe(s: &State, i: usize, o: &Order) -> OrderObservation
         challenge: obs_challenge(s, o),
         reservation: obs_reservation(s, o),
         cert: obs_cert(o),
+        csr_error: last_err(errs, i),
     }
 }
 
 /// `specs.orders_obs s`: every order of s, in order.
 #[total]
-pub fn orders_of(s: &State) -> Vec<OrderObservation>
-    ensures { result ≡ specs.orders_obs s.now }
+pub fn orders_of(s: &State, errs: &[(usize, u8)]) -> Vec<OrderObservation>
+    ensures { result ≡ specs.orders_obs s.now errs.now }
 {
     let xs = cat_acme::view::orders(s);
     let mut out = Vec::new();
     let mut i = 0;
     while i < xs.len() {
-        out.push(observe(s, i, &xs[i]));
+        out.push(observe(s, errs, i, &xs[i]));
         i += 1;
     }
     out
@@ -320,4 +338,74 @@ pub fn ok_in(s: &State) -> u64
     ensures { result ≡ specs.count_ok s.now.records }
 {
     count_ok(cat_acme::view::records(s)) as u64
+}
+
+/// The order that a finalize input names (`specs.fin_order`).
+#[total]
+pub fn fin_order(i: &cat_acme::acme::Input) -> Option<usize>
+    ensures { result ≡ specs.fin_order i.now }
+{
+    match i {
+        cat_acme::acme::Input::Request(q, _) => match &q.operation {
+            cat_acme::acme::Operation::Finalize(o, _) => Some(o.ix),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[total]
+fn csr_kind(k: cat_acme::CsrError) -> u8
+    ensures { result ≡ specs.csr_kind k }
+{
+    match k {
+        cat_acme::CsrError::Malformed => 1,
+        cat_acme::CsrError::UnsupportedProfile => 2,
+        cat_acme::CsrError::NameMismatch => 3,
+        cat_acme::CsrError::KeyProhibited => 4,
+        cat_acme::CsrError::BadSignature => 5,
+        cat_acme::CsrError::LogFull => 0,
+    }
+}
+
+#[total]
+fn csr_outcome(out: &cat_acme::Outcome) -> u8
+    ensures { result ≡ specs.csr_outcome out.now }
+{
+    match out {
+        cat_acme::Outcome::Reply(cat_acme::HttpReply::Fail(_, cat_acme::Problem::BadCsr(cat_acme::CsrFault::Kind(k)))) => csr_kind(*k),
+        cat_acme::Outcome::Reply(cat_acme::HttpReply::Fail(_, cat_acme::Problem::BadCsr(cat_acme::CsrFault::DerMismatch))) => 6,
+        _ => 0,
+    }
+}
+
+/// What one transition says of a CSR (`specs.note_of`).
+#[total]
+pub fn note_of(fin: Option<usize>, out: &cat_acme::Outcome) -> Option<(usize, u8)>
+    ensures { result ≡ specs.note_of fin out.now }
+{
+    match fin {
+        None => None,
+        Some(o) => {
+            let k = csr_outcome(out);
+            if k == 0 { None } else { Some((o, k)) }
+        }
+    }
+}
+
+/// One call's note into the notes (`specs.Noted`).
+#[total]
+pub fn note(errs: &mut Vec<(usize, u8)>, full: &mut bool, n: Option<(usize, u8)>)
+    ensures { specs.Noted errs.old full.old n errs.new full.new }
+{
+    match n {
+        None => {}
+        Some(x) => {
+            if errs.len() < 256 {
+                errs.push(x);
+            } else {
+                *full = true;
+            }
+        }
+    }
 }

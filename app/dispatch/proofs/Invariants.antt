@@ -5,8 +5,8 @@ from Rattle.cat_dispatch.crate.given use
     impl-KeyLookup-for-Keys-account-given, impl-KeyLookup-for-Keys-known_key-given,
     trail-acct_ph-given, trail-ord_ph-given, trail-authz_ph-given, trail-chal_ph-given, trail-res_ph-given,
     trail-diff-given, trail-concat-given, trail-record-given,
-    obs-names_of-given, obs-orders_of-given, obs-count_issued-given, obs-count_boot-given, obs-count_invoked-given, obs-count_ok-given
-from Rattle.cat_dispatch.specs.Obs use obs_from, count_issued, count_boot, count_invoked, count_ok
+    obs-names_of-given, obs-orders_of-given, obs-count_issued-given, obs-count_boot-given, obs-count_invoked-given, obs-count_ok-given, obs-last_err-given
+from Rattle.cat_dispatch.specs.Obs use obs_from, count_issued, count_boot, count_invoked, count_ok, lastf
 from Rattle.cat_dispatch.specs.Trail use acct_ph, ord_ph, authz_ph, chal_ph, res_ph, dl, TRAIL_MAX
 from RattleGenerated.Prelude use take, ◌++◌, ◌+◌
 from Rattle.cat_dispatch.specs.Dispatch use find_kid, known_in
@@ -61,7 +61,7 @@ obs-names_of = record { loop-n = λ now. now.out ++ now.n-iterator ≡ now.xs.no
 abbrev pub obs-orders_of {𝓁} : obs-orders_of-given {𝓁, _}
 obs-orders_of = record {
   loop-i = λ now. (now.i ≤ length now.xs.now)
-    × (now.out ++ obs_from now.s.now (drop now.i now.xs.now) now.i ≡ obs_from now.s.now now.xs.now 0);
+    × (now.out ++ obs_from now.s.now now.errs.now (drop now.i now.xs.now) now.i ≡ obs_from now.s.now now.errs.now now.xs.now 0);
   loop-i-measure = λ now. length now.xs - now.i;
 }
 
@@ -87,3 +87,6 @@ abbrev pub obs-count_ok {𝓁} : obs-count_ok-given {𝓁, _}
 obs-count_ok = record {
   loop-r = λ now. (now.n + count_ok now.r-iterator ≡ count_ok now.rs.now) × (count_ok now.rs.now ≤ length now.rs.now);
 }
+
+abbrev pub obs-last_err {𝓁} : obs-last_err-given {𝓁, _}
+obs-last_err = record { loop-e = λ now. lastf now.k now.e-iterator now.o ≡ lastf 0 now.errs.now now.o; }

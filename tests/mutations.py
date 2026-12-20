@@ -290,8 +290,8 @@ F_BUGS_TRAIL = {
     "f17": ("A transition omitted from the evidence record: `step` records a call's entries only "
             "when its input decides no cause (kind 0), so a denial, a challenge failure or a "
             "reconcile leaves no entry",
-            [(F_DISP, "    let core = if *transitions == t0 { core } else { recorded(core, kind, ph) };\n",
-                      "    let core = if *transitions == t0 || kind != 0 { core } else { recorded(core, kind, ph) };\n")]),
+            [(F_DISP, "    let core = if *transitions == t0 { core } else { noted(recorded(core, kind, ph), obs::note_of(fin, &out)) };\n",
+                      "    let core = if *transitions == t0 { core } else if kind != 0 { noted(core, obs::note_of(fin, &out)) } else { noted(recorded(core, kind, ph), obs::note_of(fin, &out)) };\n")]),
 }
 
 BUGS.update(F_BUGS_TRAIL)

@@ -239,6 +239,6 @@ obs-op_at-returns known =
 pub obs-orders_of-loop-i-preserved {𝓁} : obs-orders_of-loop-i-preserved-goal {𝓁}
 obs-orders_of-loop-i-preserved known =
   let inv = known.loop-i.invariant in
-  let st = obs_from-step known.args.s.now known.orders-xs.result.now known.loop-i.i known.element-xs.value known.element-xs.is in
+  let st = obs_from-step known.args.s.now known.args.errs.now known.orders-xs.result.now known.loop-i.i known.element-xs.value known.element-xs.is in
   (omega (known.i.is, known.loop-i-test.is, known.len.ensures.value),
    grind (inv.1, st, known.push.ensures.value, known.observe.ensures.value, known.i.is, append_assoc))
