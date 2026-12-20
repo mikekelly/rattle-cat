@@ -5,7 +5,8 @@ implementation (acme/model, crate `cat_acme`), whose `transition` is proved equa
 `step` (m2 and m4 are the arbitrary-state binding and accounting-only plants; m2b and m4b their
 reachable and effect-level counterparts, after Astra's A-R3 B2).
 
-    python3 -I tests/mutations.py ID          # plant bug ID (1–12: twin; m1–m9, m2b, m4b: implementation)
+    python3 -I tests/mutations.py ID          # plant bug ID (1–12: twin; m1–m9, m2b, m4b: implementation;
+                                              # f1–f9: F-M2's nonce store, authenticate and JOSE instance)
     python3 -I tests/mutations.py --check     # every patch matches exactly once, nothing written
 
 Plant only in a disposable checkout (CONVENTIONS.md, "Twins, mutation and planted bugs"; Astra
@@ -165,6 +166,62 @@ BUGS.update({
 })
 
 BUGS.update(MODEL_BUGS)
+
+# F-M2's plants (rattle-cat docs/PLAN-F.md §4; CONVENTIONS.md mandatory F plants; Astra F-R2 S6):
+# the NonceStore (`cat_nonce`), `authenticate` (`cat_auth`) and the test JOSE instance
+# (`cat_jose_fixture`, built against the `Jose` trait's clauses). Build the named crate.
+F_NONCE = "app/nonce/src/lib.rt"
+F_AUTH = "app/auth/src/lib.rt"
+F_FIX = "app/jose_fixture/src/lib.rt"
+F_VERIFY = ("    let j = match jose.verify_jws(log, body, route.url.as_slice(), keys) {\n"
+            "        Err(e) => return Err(from_jws(e)),\n        Ok(j) => j,\n    };\n")
+F_CONSUME = ("    // Row 5: the nonce is invalidated now, before any later check.\n"
+             "    match store.consume(&n) {\n        Consume::Unknown => return Err(Refusal::BadNonce),\n"
+             "        Consume::Consumed => {}\n    }\n")
+
+F_BUGS = {
+    "f1": ("A nonce consumable twice: `consume` returns Consumed but leaves the nonce outstanding "
+           "(build //app/nonce:cat_nonce)",
+           [(F_NONCE, "        self.outstanding = outstanding;\n        self.invalidated = invalidated;\n",
+                      "        let _ = outstanding;\n        self.invalidated = invalidated;\n")]),
+    "f2": ("A nonce left valid after a request that fails its signature: `authenticate` consumes the "
+           "nonce only after `verify_jws` succeeds (build //app/auth:cat_auth)",
+           [(F_AUTH, F_CONSUME + "    // Rows 6–11: C, in this dispatch's log.\n" + F_VERIFY,
+                     "    // Rows 6–11: C, in this dispatch's log.\n" + F_VERIFY + F_CONSUME)]),
+    "f3": ("`authenticate` accepting without its ok entry: the request carries an entry index past the "
+           "end of the log (build //app/auth:cat_auth)",
+           [(F_AUTH, F_VERIFY, F_VERIFY + "    let JwsVerified { header, payload, entry: _ } = j;\n"
+                               "    let j = JwsVerified { header, payload, entry: log.len() };\n")]),
+    "f4": ("`authenticate` accepting with an entry for another message: it verifies the first half of "
+           "the body, not the body received (build //app/auth:cat_auth)",
+           [(F_AUTH, "    let j = match jose.verify_jws(log, body, route.url.as_slice(), keys) {\n",
+                     "    let (half, _) = body.split_at(body.len() / 2);\n"
+                     "    let j = match jose.verify_jws(log, half, route.url.as_slice(), keys) {\n")]),
+    "f5": ("An entry for another key: the instance looks the kid's key up under the header's url, not "
+           "its kid (build //app/jose_fixture:cat_jose_fixture, proved against the Jose trait)",
+           [(F_FIX, "            KeyRef::Kid(kid) => match keys.account(kid.as_slice()) {\n",
+                    "            KeyRef::Kid(_kid) => match keys.account(h.url.as_slice()) {\n")]),
+    "f6": ("An entry for another purpose: the instance verifies the signature as a CSR self-signature "
+           "(CsrSelf) of P, not as a JWS (build //app/jose_fixture:cat_jose_fixture)",
+           [(F_FIX, "        if !sig::verify_jws(log, &pk, p.as_slice(), q.as_slice(), &Sig65::from_bytes(sig_bytes)) {\n",
+                    "        if !sig::verify_csr_sig(log, &pk, p.as_slice(), &Sig65::from_bytes(sig_bytes)) {\n")]),
+    "f7": ("`authenticate` accepting with an entry from before the call: the request points at the "
+           "log's first entry (build //app/auth:cat_auth)",
+           [(F_AUTH, F_VERIFY, F_VERIFY + "    let JwsVerified { header, payload, entry: _ } = j;\n"
+                               "    let j = JwsVerified { header, payload, entry: 0 };\n")]),
+    "f8": ("A substituted signature (Astra F-R2 S6): the instance verifies another signature than the "
+           "body's (build //app/jose_fixture:cat_jose_fixture)",
+           [(F_FIX, "&Sig65::from_bytes(sig_bytes)) {\n            return Err(JwsError::BadSignature);",
+                    "&Sig65::from_bytes([0u8; 3309])) {\n            return Err(JwsError::BadSignature);")]),
+    "f9": ("An entry from another operation's log (Astra F-R2 S6): `authenticate` verifies in a second "
+           "log that the caller passes, not the dispatch's (build //app/auth:cat_auth)",
+           [(F_AUTH, "    log: &mut CryptoLog,\n    keys: &K,\n",
+                     "    log: &mut CryptoLog,\n    other_log: &mut CryptoLog,\n    keys: &K,\n"),
+            (F_AUTH, "    let j = match jose.verify_jws(log, body, route.url.as_slice(), keys) {\n",
+                     "    let j = match jose.verify_jws(other_log, body, route.url.as_slice(), keys) {\n")]),
+}
+
+BUGS.update(F_BUGS)
 
 
 def patched(n):

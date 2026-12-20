@@ -130,3 +130,43 @@ either way.)
 Finding: none. Every mandatory A plant is refused by the refinement proof, at the function that
 contains it. The laws need no rerun for these, because they are theorems about the twin, and the
 implementation is proved equal to it.
+
+## F. CAT integration (workstream F)
+
+### F.1 F-M2 planted bugs: nonces, `authenticate` and the JOSE instance (`tests/mutations.py` f1–f9)
+
+Run 20:54–21:00 UTC on 20 December 2026, at `1633144`, in the disposable worktree
+`/home/ubuntu/code/rattle-cat-fplants`. Each plant was built alone through `slice-lock 16-23`, and
+the worktree was reset with `git checkout -- .` between plants. The worktree was then expunged and
+removed. f1–f7 are the plants of PLAN-F §4 for F-M2. f8 and f9 come from Astra F-R2 S6.
+
+The crates: `cat_nonce` is `app/nonce`, `cat_auth` is `app/auth`, and `cat_jose_fixture` is
+`app/jose_fixture`, which the build proves against the `Jose` trait's clauses (`app/jose_api`).
+
+Every plant is refused by proof. None reached a verdict.
+
+| Id | Bug | Where | First refused goal | Intended property |
+|---|---|---|---|---|
+| f1 | A nonce consumable twice: `consume` returns Consumed but leaves the nonce outstanding | `cat_nonce`, `NonceStore::consume` | First refused: the answer `impl-NonceStore-consume-returns-clause-shrinks` (proofs/Lib.antt:33). Then `invariant_of-self` (the store is no longer disjoint), `returns-clause-consumed` and `returns-clause-gone` | Consumed iff outstanding before; afterwards not outstanding (`gone`); `consumed-once` |
+| f2 | A nonce left valid after a request that fails its signature: the nonce is consumed only after `verify_jws` succeeds | `cat_auth`, `authenticate` | `returns-in-Err-clause-row5_unknown`, `-consumed` and `-gone`, on the `verify_jws` refusal path | Nonce on receipt: invalidated before any later check, whatever the outcome (RFC 8555 §6.5) |
+| f3 | Accepting without its ok entry: the request's entry index is the log's length, past its end | `cat_auth`, `authenticate` | `returns-clause-ok` | `Ok` implies an ok `(Verify, Jws, key, signing_input body, sig body)` entry at `r.jws.entry` in this log (I1 O2) |
+| f4 | An entry for another message: `verify_jws` gets the first half of the body | `cat_auth`, `authenticate` | `returns-clause-ok` | The entry's message is `signing_input` of the body received |
+| f5 | An entry for another key: the instance looks up the key under the header's `url`, not its `kid` | `cat_jose_fixture`, `Jose::verify_jws` | First refused: the step `kk` (`key_of header … ≡ Some pk`, `kid` arm, proofs/Lib.antt:57), which answers the trait's `ok` clause | The entry's key is `key_of j.header keys` (frozen "C's result") |
+| f6 | An entry for another purpose: the signature is checked as a `CsrSelf` self-signature of P | `cat_jose_fixture`, `Jose::verify_jws` | `returns-then-not-verify_csr_sig`, the trait's `id`, `ok`, `appended` and `kept` clauses. The answers for the `verify_jws` path no longer exist. | The entry is a `Jws` Verify entry (I1's purpose table) |
+| f7 | An entry from before the call: the request points at the log's first entry | `cat_auth`, `authenticate` | `returns-clause-ok`, through its `length log.old.entries ≤ r.jws.entry` conjunct | The entry was appended during this call |
+| f8 | A substituted signature: the instance verifies an all-zero signature, not the body's | `cat_jose_fixture`, `Jose::verify_jws` | First refused: the step `sg` (`from_bytes.result ≡ S`, proofs/Lib.antt:59), which answers the trait's `ok` clause | The entry's signature is `sig body` |
+| f9 | An entry from another operation's log: `authenticate` verifies in a second log that the caller passes | `cat_auth`, `authenticate` | `returns-clause-ok`, because the entry is not in `log.new`. `log_id` and `log_kept` still hold. | The decision rests on the dispatch's own log, the one whose length was recorded at the call (I1 "Per-operation logs") |
+
+**Finding: none.** Each plant is refused at the function that contains it, by the clause that
+states the property.
+
+For f1, f5 and f8, the first error is the hand-written step that answers that clause:
+- f1 fails at the `shrinks` answer, and the tactic then leaves `consumed`, `gone` and the invariant open.
+- f5 fails at the `kk` step of the fixture's `ok` answer.
+- f8 fails at the `sg` step of the fixture's `ok` answer.
+
+In the fixture plants, the property is the trait's, so any instance with the same fault would be
+refused the same way, C's included. The plants that this run does not cover are these:
+- "a refused request reaching `transition`" and "`Replay-Nonce` missing", which are F-M3's
+  dispatcher plants;
+- the `SignAuthorization` and `CryptoLog` plants, which are F-M1's and I1's.
