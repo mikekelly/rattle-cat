@@ -94,11 +94,13 @@ pub struct Link {
     pub id: u32,
     pub net_eof: bool,
     pub started: u64,
+    /// The connection's IMF-fixdate (E's `Server::open` date), for the server's responses.
+    pub date: Vec<u8>,
 }
 
 impl Link {
     pub fn new(sock: TcpStream, conn: Conn, id: u32, now: u64) -> Link {
-        Link { sock, conn, id, net_eof: false, started: now }
+        Link { sock, conn, id, net_eof: false, started: now, date: cat_https::conn::imf_date(now) }
     }
 
     /// One round of the transport: write what TLS exposes (a short write is
@@ -176,11 +178,25 @@ pub fn server_link(sock: TcpStream, cred: &mut ServerCredential, ids: &mut rattl
         None => return Err("entropy"),
     };
     let log = rattle_http_shared::sig::new_log(ids);
-    let date = cat_https::conn::imf_date(now);
-    match Conn::server(cfg, log, e, auth, date.as_slice(), now) {
+    let link_date = cat_https::conn::imf_date(now);
+    match Conn::server(cfg, log, e, auth, link_date.as_slice(), now) {
         Some(c) => Ok(Link::new(sock, c, id, now)),
         None => Err("http_open"),
     }
+}
+
+/// A client connection to 127.0.0.1:port for one request, if entropy is available.
+pub fn client_link(port: u16, cfg: tls_engine::ClientConfig, ids: &mut rattle_http_shared::sig::LogIds, auth: &[u8], req: http1_types::Request, id: u32, now: u64) -> Result<Link, &'static str> {
+    let sock = match connect_loopback(port) {
+        Ok(s) => s,
+        Err(_) => return Err("connect"),
+    };
+    let e = match client_entropy() {
+        Some(e) => e,
+        None => return Err("entropy"),
+    };
+    let log = rattle_http_shared::sig::new_log(ids);
+    Ok(Link::new(sock, Conn::client(cfg, log, e, auth, req, now), id, now))
 }
 
 // ---- Files
