@@ -32,7 +32,7 @@ use cat_nonce::OsNonces;
 use cat_wire::payloads::JsonPayloads;
 use cat_https_net::{
     accept_one, classify, credential_record, fingerprint_record, header, http_record, jws_payload_empty, listen_loopback,
-    now_secs, parse_args, path, problem_of, server_link, sleep_ms, write_atomic, write_list, Json, Link, TlsRecords,
+    now_secs, parse_args, path, problem_of, server_link, sha256_hex, sleep_ms, write_atomic, write_list, Json, Link, TlsRecords,
 };
 use http1_types::Method;
 use pki_x509::issue::IssuerIds;
@@ -394,10 +394,63 @@ fn main() -> u8 {
         tj.raw("}");
         transitions.push(tj.out);
     }
+    // acme.orders and acme.issuers: the dispatcher's proved observations of A's state (S2,
+    // `Ca::acme_orders`, `Ca::acme_issuers`).
+    let mut orders: Vec<String> = Vec::new();
+    for o in ca.acme_orders().iter() {
+        let mut oj = Json::new();
+        oj.raw("{");
+        oj.key("id"); oj.str(&format!("o{}", o.id)); oj.raw(",");
+        oj.key("identifiers"); oj.raw("[");
+        for (i, n) in o.names.iter().enumerate() {
+            if i > 0 {
+                oj.raw(",");
+            }
+            oj.str(&String::from_utf8_lossy(n.as_slice()));
+        }
+        oj.raw("],");
+        oj.key("final_status"); oj.str(&String::from_utf8_lossy(phase_name(o.status))); oj.raw(",");
+        oj.key("policy"); oj.str(match o.policy { 1 => "approve", 2 => "deny", _ => "none" }); oj.raw(",");
+        oj.key("sign_effects_emitted"); oj.num(o.counters.emitted); oj.raw(",");
+        oj.key("sign_actions"); oj.num(o.counters.actions); oj.raw(",");
+        oj.key("sign_successes"); oj.num(o.counters.successes); oj.raw(",");
+        oj.key("signatures"); oj.num(o.counters.signatures); oj.raw(",");
+        oj.key("commits"); oj.num(o.counters.commits); oj.raw(",");
+        oj.key("account_id"); oj.str(&format!("a{}", o.account));
+        if let Some(z) = o.authz {
+            oj.raw(","); oj.key("authz_id"); oj.str(&format!("z{}", z));
+        }
+        if let Some(h) = o.challenge {
+            oj.raw(","); oj.key("challenge_id"); oj.str(&format!("h{}", h));
+        }
+        if let Some(r) = o.reservation {
+            oj.raw(","); oj.key("reservation_id"); oj.str(&format!("r{}", r));
+        }
+        if let Some(k) = o.cert {
+            if let Some(der) = ca.der(k) {
+                oj.raw(","); oj.key("cert_id"); oj.str(&format!("k{}", k));
+                oj.raw(","); oj.key("cert_der_sha256"); oj.str(&sha256_hex(der));
+            }
+        }
+        oj.raw("}");
+        orders.push(oj.out);
+    }
+    let mut issuers: Vec<String> = Vec::new();
+    for i in ca.acme_issuers().iter() {
+        issuers.push(format!(
+            "{{\"role\":\"{}\",\"serials_allocated\":{},\"bootstrap_sign_actions\":{},\"acme_sign_actions\":{}}}",
+            if i.root { "root" } else { "intermediate" },
+            i.serials_allocated, i.bootstrap_sign_actions, i.acme_sign_actions
+        ));
+    }
     j.key("acme");
     j.raw("{");
     write_list(&mut j, "transitions", transitions.as_slice());
-    j.raw(",\"orders\":[],\"issuers\":[],");
+    j.raw(",");
+    write_list(&mut j, "orders", orders.as_slice());
+    j.raw(",");
+    write_list(&mut j, "issuers", issuers.as_slice());
+    j.raw(",");
     write_list(&mut j, "injections", injections.as_slice());
     j.raw("}");
     j.raw("}");
