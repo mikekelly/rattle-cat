@@ -11,7 +11,7 @@
 --   cause:    0 new_account, 1 new_order, 2 challenge_ack, 3 challenge_valid, 4 challenge_invalid,
 --             5 authz_valid, 6 authz_invalid, 7 finalize, 8 policy_approve, 9 policy_deny,
 --             10 reserve, 11 sign_completed, 12 sign_failed, 13 sign_uncertain, 14 commit,
---             15 expiry, 16 reconcile
+--             15 expiry, 16 reconcile, 17 policy_lost, 18 sign_not_executed
 --   input kind (what decides an ambiguous cause): 0 other, 1 a challenge result Invalid,
 --             2 Reconcile, 3 PolicyResult Deny, 4 PolicyLost, 5 SignCompleted Failed,
 --             6 SignNotExecuted
@@ -100,8 +100,8 @@ kind_of (OpIn i) = kind_of_op i
 kind_of (SignerIn i) = 0
 
 -- A reservation's cause, from its phases.
-abbrev pub rcause : ℕ → ℕ → ℕ
-rcause f t = cond (eqb t 7) (cond (eqb f 9) 16 14) (cond (eqb t 9) 13 (cond (eqb t 8) (cond (eqb f 9) 16 12) 10))
+abbrev pub rcause : ℕ → ℕ → ℕ → ℕ
+rcause f t k = cond (eqb t 7) (cond (eqb f 9) 16 14) (cond (eqb t 9) 13 (cond (eqb t 8) (cond (eqb f 9) 16 (cond (eqb k 6) 18 12)) 10))
 
 -- To invalid: a challenge by its result (or expiry while pending); an authorization by the
 -- challenge result or expiry; an order in processing by the policy or the signer, otherwise by
@@ -110,12 +110,12 @@ abbrev pub icause : ℕ → ℕ → ℕ → ℕ
 icause r f k =
   cond (eqb r 3) (cond (eqb f 3) (cond (eqb k 1) 4 15) 15)
   (cond (eqb r 2) (cond (eqb k 1) 6 15)
-  (cond (eqb f 3) (cond (eqb k 3) 9 (cond (eqb k 4) 9 (cond (eqb k 2) 16 12))) (cond (eqb k 1) 6 15)))
+  (cond (eqb f 3) (cond (eqb k 3) 9 (cond (eqb k 4) 17 (cond (eqb k 6) 18 (cond (eqb k 2) 16 12)))) (cond (eqb k 1) 6 15)))
 
 abbrev pub cause : ℕ → ℕ → ℕ → ℕ → ℕ
 cause r f t k =
   cond (eqb f 0) (cond (eqb r 0) 0 (cond (eqb r 4) 10 1))
-  (cond (eqb r 4) (rcause f t)
+  (cond (eqb r 4) (rcause f t k)
   (cond (eqb t 3) (cond (eqb r 3) 2 7)
   (cond (eqb t 2) 5
   (cond (eqb t 4) (cond (eqb r 3) 3 (cond (eqb r 2) 5 (cond (eqb k 2) 16 14)))
