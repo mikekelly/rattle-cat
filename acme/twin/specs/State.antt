@@ -203,6 +203,8 @@ pub data Stage : Type 0 where
   NotExecuted : Stage
   Failed : Stage
   NoSerial : Stage
+  -- P1b: approved, serial burned, `prepare_leaf` failed (no window): no reservation, no token
+  PrepFailed : Stage
 
 -- Status in phase 1 is always valid.
 pub record Account : Type 0 where
@@ -230,6 +232,8 @@ pub record Authz : Type 0 where
 
 pub record Challenge : Type 0 where
   pub authz : AuthzId
+  -- the challenge token that F supplied with newOrder (F's obligation: 32 random bytes)
+  pub token : List ℕ
   pub status : ChallengeStatus
   pub attempt : ℕ
   pub validated : Option ℕ
@@ -324,6 +328,9 @@ pub record State : Type 0 where
   pub tokens : List Token
   pub history : List HistEntry
   pub records : List SignRecord
+  -- the bootstrap intermediate certificate's DER, immutable: a `Cert k` reply is the chain
+  -- [store[k], intermediate] (Acme.chain)
+  pub intermediate_der : List ℕ
 
 -- ---- Decidable equalities
 
@@ -367,6 +374,7 @@ stage_code Lost = 6
 stage_code NotExecuted = 7
 stage_code Failed = 8
 stage_code NoSerial = 9
+stage_code PrepFailed = 10
 
 abbrev pub stage_is : Stage → Stage → Bool
 stage_is a b = eqb (stage_code a) (stage_code b)

@@ -15,7 +15,8 @@ from Rattle.cat_acme_twin.specs.State use
     AuthzStatus, CertId, CertR, ChallengeId, ChallengeR, Config, Created201, Csr, CsrBadSignature,
     CsrKeyProhibited, CsrNameMismatch, DenyAll, Deny, DerMismatch, EntryId, Fail, Kind, Mismatch,
     NoReply, NoSuchId, NoToken, Ok200, OpId, OrderId, OrderInvalid, OrderPending, OrderProcessing, OrderR, OrderReady,
-    OrderStatus, OrderValid, Outcome, Problem, Reply, Stale, State, WrongStage, accountDoesNotExist,
+    OrderStatus, OrderValid, Outcome, Problem, Reply, Stage, PrepFailed, NoSerial, ChallengeStatus,
+    ChallengeProcessing, ChallengeInvalid, Stale, State, WrongStage, accountDoesNotExist,
     badCSR, badPublicKey, malformed, orderNotReady, phase1, rejectedIdentifier, serverInternal,
     unauthorized
 from Rattle.cat_acme_twin.specs.Op use
@@ -26,7 +27,7 @@ from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ByAccount, ChallengeResult, Counters, Event, Finalize, GetAccount, GetAuthz,
     GetCert, GetChallenge, GetOrder, Input, Invalid, NewAccount, NewAccountKey, NewOrder, OpIn,
     Operation, Request, RespondChallenge, SignerIn, Valid, bootstrap, bootstrap_state, counters,
-    counts, run, step
+    counts, run, step, chain, Leaf, IssuerDer
 
 -- ---- Fixtures
 
@@ -43,7 +44,7 @@ abbrev deny_cfg : Config
 deny_cfg = phase1 DenyAll example_test cat_test 100000000
 
 abbrev s0 : State
-s0 = bootstrap_state [ 1 ] [ 2 ] [ 3 ]
+s0 = bootstrap_state [ 1 ] [ 2 ] [ 3 ] [ 4 ]
 
 abbrev a0 : AccountId
 a0 = record { ix = 0 }
@@ -75,6 +76,10 @@ req q = Request q None
 abbrev by : AccountId → Operation → AcmeRequest
 by a op = record { principal = ByAccount a; operation = op }
 
+-- the challenge token F generated
+abbrev tok : List ℕ
+tok = [ 77 ]
+
 abbrev good_csr : Csr
 good_csr = record { der = [ 7 ]; public = [ 9 ]; names = [ example_test ] }
 
@@ -85,7 +90,7 @@ finalize_with c = Request (by a0 (Finalize o0 [ 7 ])) (Some (Ok c))
 abbrev to_ready : List Event
 to_ready = [
   at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
-  at (req (by a0 (NewOrder [ example_test ]))) 1000,
+  at (req (by a0 (NewOrder [ example_test ] tok))) 1000,
   at (req (by a0 (RespondChallenge c0))) 1001,
   at (ChallengeResult c0 1 Valid) 1002 ]
 
@@ -131,10 +136,10 @@ issued_after cfg es = length (run cfg s0 es).issued
 
 -- ---- Bootstrap
 
-pub bootstrap_distinct : bootstrap approve_cfg [ 1 ] [ 2 ] [ 3 ] ≡ Some s0
+pub bootstrap_distinct : bootstrap approve_cfg [ 1 ] [ 2 ] [ 3 ] [ 4 ] ≡ Some s0
 bootstrap_distinct = refl
 
-pub bootstrap_refuses_shared_key : bootstrap approve_cfg [ 1 ] [ 2 ] [ 1 ] ≡ None
+pub bootstrap_refuses_shared_key : bootstrap approve_cfg [ 1 ] [ 2 ] [ 1 ] [ 4 ] ≡ None
 bootstrap_refuses_shared_key = refl
 
 -- ---- success
@@ -145,7 +150,8 @@ success_ready = refl
 pub success_finalize_defers : outcome approve_cfg to_ready (finalize_with good_csr) 1003 ≡ NoReply
 success_finalize_defers = refl
 
-pub success_finalize_evaluates : effects approve_cfg to_ready (finalize_with good_csr) 1003 ≡ [ EvaluatePolicy op0 ]
+pub success_finalize_evaluates : effects approve_cfg to_ready (finalize_with good_csr) 1003
+  ≡ [ EvaluatePolicy (record { op = op0; account = a0; order = o0; csr = good_csr; profile = ApprovedLeafProfile }) ]
 success_finalize_evaluates = refl
 
 pub success_policy_defers :
@@ -281,9 +287,9 @@ uncertain_wrong_sig = refl
 
 abbrev ordered : List Event
 ordered = [
-  at (req (record { principal = NewAccountKey [ 5 ]; operation = NewOrder [] })) 1000,
+  at (req (record { principal = NewAccountKey [ 5 ]; operation = NewOrder [] tok })) 1000,
   at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
-  at (req (by a0 (NewOrder [ example_test ]))) 1000 ]
+  at (req (by a0 (NewOrder [ example_test ] tok))) 1000 ]
 
 pub expiry_before : status approve_cfg (ordered ++ [ at (req (by a0 (GetOrder o0))) 4599 ]) ≡ Some OrderPending
 expiry_before = refl
@@ -353,7 +359,7 @@ after_reservation_executed_stale = refl
 abbrev challenge_failed : List Event
 challenge_failed = [
   at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
-  at (req (by a0 (NewOrder [ example_test ]))) 1000,
+  at (req (by a0 (NewOrder [ example_test ] tok))) 1000,
   at (req (by a0 (RespondChallenge c0))) 1001,
   at (ChallengeResult c0 1 Invalid) 1002 ]
 
@@ -365,8 +371,8 @@ challenge_validation_authz = refl
 
 pub challenge_effect : effects approve_cfg [
   at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
-  at (req (by a0 (NewOrder [ example_test ]))) 1000 ] (req (by a0 (RespondChallenge c0))) 1001
-  ≡ [ ValidateChallenge c0 1 ]
+  at (req (by a0 (NewOrder [ example_test ] tok))) 1000 ] (req (by a0 (RespondChallenge c0))) 1001
+  ≡ [ ValidateChallenge c0 1 tok [ 5 ] ]
 challenge_effect = refl
 
 pub challenge_stale_attempt : outcome approve_cfg to_ready (ChallengeResult c0 1 Invalid) 1003 ≡ Stale WrongStage
@@ -375,14 +381,14 @@ challenge_stale_attempt = refl
 -- ---- refusals
 
 pub refuse_reserved : outcome approve_cfg [ at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000 ]
-  (req (by a0 (NewOrder [ cat_test ]))) 1000 ≡ Reply (Fail 400 rejectedIdentifier)
+  (req (by a0 (NewOrder [ cat_test ] tok))) 1000 ≡ Reply (Fail 400 rejectedIdentifier)
 refuse_reserved = refl
 
 pub refuse_two_names : outcome approve_cfg [ at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000 ]
-  (req (by a0 (NewOrder [ example_test, example_test ]))) 1000 ≡ Reply (Fail 400 malformed)
+  (req (by a0 (NewOrder [ example_test, example_test ] tok))) 1000 ≡ Reply (Fail 400 malformed)
 refuse_two_names = refl
 
-pub refuse_unknown_account : outcome approve_cfg [] (req (by a0 (NewOrder [ example_test ]))) 1000
+pub refuse_unknown_account : outcome approve_cfg [] (req (by a0 (NewOrder [ example_test ] tok))) 1000
   ≡ Reply (Fail 400 accountDoesNotExist)
 refuse_unknown_account = refl
 
@@ -566,10 +572,81 @@ sign_failed_no_signed = refl
 abbrev pending_order : List Event
 pending_order = [
   at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
-  at (req (by a0 (NewOrder [ example_test ]))) 1000 ]
+  at (req (by a0 (NewOrder [ example_test ] tok))) 1000 ]
 
 pub finalize_pending : outcome approve_cfg pending_order (finalize_with good_csr) 1001 ≡ Reply (Fail 403 orderNotReady)
 finalize_pending = refl
 
 pub finalize_pending_stays : status approve_cfg (pending_order ++ [ at (finalize_with good_csr) 1001 ]) ≡ Some OrderPending
 finalize_pending_stays = refl
+
+-- ---- B1: no false uncertainty after a definite signing failure
+
+abbrev failed_executed : List Event
+failed_executed = to_signing ++ [ at (SignerIn (SignerRun op0 SignerError)) 1003, at (OpIn (SignExecuted op0)) 1003 ]
+
+pub b1_uncertain_stale : outcome approve_cfg failed_executed (OpIn (SignCompleted op0 SignUncertain)) 1003 ≡ Stale Mismatch
+b1_uncertain_stale = refl
+
+abbrev b1 : List Event
+b1 = failed_executed ++ [
+  at (OpIn (SignCompleted op0 SignUncertain)) 1003,
+  at (OpIn (SignCompleted op0 (SignFailed (record { code = 1 })))) 1003 ]
+
+pub b1_invalid : status approve_cfg b1 ≡ Some OrderInvalid
+b1_invalid = refl
+
+pub b1_counters : counters_after approve_cfg b1 ≡ counts 1 1 0 0 0 1
+b1_counters = refl
+
+-- ---- P1b records its own stage
+
+abbrev stage_after : Config → List Event → Option Stage
+stage_after cfg es = elim (get_elem? (run cfg s0 es).ops 0) [ None ↦ None | Some p ↦ Some p.stage ]
+
+pub p1b_stage : stage_after windowless_cfg no_serial ≡ Some PrepFailed
+p1b_stage = refl
+
+pub p1a_stage : stage_after exhausted_cfg no_serial ≡ Some NoSerial
+p1a_stage = refl
+
+-- ---- Deadline equality: the challenge is answered just before the authorization's deadline
+-- (4600) and its result arrives at it: the result is stale and the challenge is invalid.
+
+abbrev answered_late : List Event
+answered_late = [
+  at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
+  at (req (by a0 (NewOrder [ example_test ] tok))) 1000,
+  at (req (by a0 (RespondChallenge c0))) 4599 ]
+
+pub deadline_result_stale : outcome approve_cfg answered_late (ChallengeResult c0 1 Valid) 4600 ≡ Stale WrongStage
+deadline_result_stale = refl
+
+abbrev chal_status : Config → List Event → Option ChallengeStatus
+chal_status cfg es = elim (get_elem? (run cfg s0 es).challenges 0) [ None ↦ None | Some x ↦ Some x.status ]
+
+pub deadline_processing : chal_status approve_cfg answered_late ≡ Some ChallengeProcessing
+deadline_processing = refl
+
+pub deadline_challenge_invalid :
+  chal_status approve_cfg (answered_late ++ [ at (ChallengeResult c0 1 Valid) 4600 ]) ≡ Some ChallengeInvalid
+deadline_challenge_invalid = refl
+
+pub deadline_order_invalid :
+  status approve_cfg (answered_late ++ [ at (ChallengeResult c0 1 Valid) 4600 ]) ≡ Some OrderInvalid
+deadline_order_invalid = refl
+
+-- ---- Signer inputs are not timed: a disabled SignerDrop at a pending order's deadline changes
+-- nothing (no expiry)
+
+pub signer_untimed : status approve_cfg (ordered ++ [ at (SignerIn (SignerDrop op0)) 4600 ]) ≡ Some OrderPending
+signer_untimed = refl
+
+-- ---- The chain of a `Cert k` reply: the leaf, then the intermediate's DER
+
+pub success_chain : chain (run approve_cfg s0 to_valid) k0 ≡ [
+  Leaf (record { tbs = record { issuer = Intermediate; serial = record { value = 2 }; public = [ 9 ];
+                                names = [ example_test ]; not_before = 943; not_after = 87403 };
+                 sig = [ 42 ] }),
+  IssuerDer [ 4 ] ]
+success_chain = refl

@@ -44,7 +44,7 @@ s0 = record {
   ops = [ op0 ]; store = []; issued = [];
   next_serial = record { root = record { value = 3 }; intermediate = record { value = 2 } };
   issuer_keys = record { root = [ 1 ]; intermediate = [ 2 ] }; leaf_keys = [ [ 3 ] ];
-  csr_keys = [ [ 9 ] ]; tokens = []; history = []; records = [] }
+  csr_keys = [ [ 9 ] ]; tokens = []; history = []; records = []; intermediate_der = [ 4 ] }
 
 abbrev s1 : State
 s1 = (op_step cfg s0 (PolicyResult o0 (Approve ApprovedLeafProfile)) 1000).0

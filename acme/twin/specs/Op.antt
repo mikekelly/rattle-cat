@@ -14,7 +14,7 @@ from native.List use get_elem?, set
 from Rattle.cat_acme_twin.specs.State use
     AccountId, ApproveAll, Approve, ApprovedLeafProfile, Applied, CertId, Committed, Config, Csr,
     Decision, Deny, DenyAll, Denied, EntryId, Executed, Fail, Failed, HistEntry, Intermediate,
-    Invoked, Issued, Lost, Mismatch, NoReply, NoSerial, NoSuchId, NoToken, NotExecuted, NotInvoked,
+    Invoked, Issued, Lost, Mismatch, NoReply, NoSerial, PrepFailed, NoSuchId, NoToken, NotExecuted, NotInvoked,
     Ok200, Op, OpId, Order, OrderId, OrderInvalid, OrderR, OrderValid, Outcome, PolicyPending,
     Problem, Reply, Reservation, Serial, SignRecord, Signing, Stage, Stale, StaleReason, State,
     Stored, Tbs, Token, Uncertain, WrongStage, Acme, bytes_eqb, decide, op_at, order_at, put_op,
@@ -23,10 +23,11 @@ from Rattle.cat_acme_twin.specs.State use
 -- ---- Effects
 
 pub data Effect : Type 0 where
-  -- the challenge and the attempt to validate
-  ValidateChallenge : Rattle.cat_acme_twin.specs.State.ChallengeId → ℕ → Effect
-  -- the stored `PolicyRequest` of this operation
-  EvaluatePolicy : OpId → Effect
+  -- the challenge, the attempt to validate, the challenge's token and the account's key: what F
+  -- needs to compute the key authorization (RFC 8555 §8.1)
+  ValidateChallenge : Rattle.cat_acme_twin.specs.State.ChallengeId → ℕ → List ℕ → List ℕ → Effect
+  -- the stored, immutable `PolicyRequest` itself
+  EvaluatePolicy : Rattle.cat_acme_twin.specs.State.PolicyRequest → Effect
   -- `Sign(SignAuthorization)`
   Sign : Token → Effect
 
@@ -98,6 +99,11 @@ not_invoked o (h ∷ hs) = not_invoked_of o h || not_invoked o hs
 abbrev pub failed_record : OpId → List SignRecord → Bool
 failed_record o [] = false
 failed_record o (r ∷ rs) = (eqb r.op.ix o.ix && not r.ok) || failed_record o rs
+
+-- A production record of op with `ok = true` and this TBS (P8: the signature was produced).
+abbrev pub ok_record : OpId → Tbs → List SignRecord → Bool
+ok_record o t [] = false
+ok_record o t (r ∷ rs) = (eqb r.op.ix o.ix && (r.ok && tbs_eqb r.tbs t)) || ok_record o t rs
 
 -- Record e is op's `ok` production record, with this TBS and this signature (P6, P9).
 abbrev pub record_matches : OpId → Tbs → List ℕ → SignRecord → Bool
@@ -186,7 +192,7 @@ approve cfg s o d now p =
     (elim (tbs_window cfg now) [
       None ↦
         -- P1b: the serial is allocated and burned
-        (fail_order (put_op (allocate s o) o (record p { stage = NoSerial; decision = Some d }))
+        (fail_order (put_op (allocate s o) o (record p { stage = PrepFailed; decision = Some d }))
             p.order serverInternal, [], internal)
     | Some w ↦
         (p1_state s o p d (reservation_of p (fresh_serial s) w),
@@ -256,7 +262,12 @@ sign_completed s o c = with_op s o Executed λ p. elim c [
     cond (failed_record o s.records)
       (fail_order (put_op s o (record p { stage = Failed })) p.order serverInternal, [], internal)
       (stale s Mismatch)
-  | SignUncertain ↦ (put_op s o (record p { stage = Uncertain }), [], internal) ]
+  | SignUncertain ↦ elim p.reservation [
+      None ↦ stale s Mismatch
+    | Some r ↦
+        cond (ok_record o r.tbs s.records)
+          (put_op s o (record p { stage = Uncertain }), [], internal)
+          (stale s Mismatch) ] ]
 
 -- ---- P9, P10: `Reconcile`
 
