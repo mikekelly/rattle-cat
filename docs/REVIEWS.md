@@ -146,3 +146,24 @@ legitimate orphan orders (S6); cross-state signer association remains a producti
 
 **Disposition.** Per the orchestrator's instruction for this session, no further round was
 started: these three items are the work that releases A0.
+
+## A-R5: Astra 6.3 (high), narrow re-review of A-R4's release conditions and the orphan-order fix
+
+**What was reviewed.** `rattle-cat@00efd36` against `rattle-http@565de72`, scoped to A-R4's three
+release conditions and its S6. **The run:** `/home/ubuntu/code/rattle/logs/astra-cat-plan-r5/`,
+read-only, 18:19–18:21 UTC. The lead's rebuild at `4814782` (the code reviewed): build exit 0,
+`acmecli` `4268b4d276adb7fc1ad4c7c5ba2cbb9ebd99e93c4d75b6c1fb07e51bfc6d3df0`, 34 traces / 497
+checks, 82 harness tests, 23 plant patches, no proof escapes.
+
+**Verdict: "A0 released with conditions."** Authentication obligations and read-loss coverage pass;
+the specification synchronization and the claims pass with minor corrections; the orphan-order cases
+pass with one gap. "Proceed with A0 subject to those three focused corrections." Applied, without a
+further Astra round (the orchestrator's instruction):
+
+| Condition | Applied |
+|---|---|
+| 1. Wording: R4 returns `OrderListR a` (F filters and paginates); `tbs_window cfg now`; "the five `badCSR`-producing `CsrError` kinds" | `0b5125c` |
+| 2. Residual claims: signer association is exact operation and abstract TBS only, F keeps state and issuer association; `esum-step` raises the sum by at least one (exact correspondence Open); deferred replies name the op's order only if they name a resource | `0b5125c` |
+| 3. Launcher: the orders with a policy decision equal the orders with a `finalize` transition; orphan records have zero counters and no certificate; regressions | `fda4642` (84 harness tests) |
+
+**A0 is released** on that verdict, with these conditions applied at `fda4642`.

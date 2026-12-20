@@ -15,7 +15,7 @@ WORKSTREAMS.md (§5).
 | # | Milestone | Owner | Gate |
 |---|---|---|---|
 | F1 | `rattle-http/shared`: I0 types, I1 `CryptoLog` and wrappers, the I1 demonstrator | F (worker) | **Passed** at 15:23 UTC, rebuilt and retested by the lead at 15:46 (rattle-http `e8a359b`; WORKSTREAMS.md "F-I1-GATE") |
-| A0 | **The complete transition table (§A.4)**, reviewed by Astra with this plan | A (lead) | A-R1 "revise first", A-R2 and A-R3 "not released"; revision 4 answers A-R3 and goes to A-R4 |
+| A0 | **The complete transition table (§A.4)**, reviewed by Astra with this plan | A (lead) | **released** at A-R5 ("released with conditions"; conditions applied in `0b5125c`, `fda4642`), after A-R1 "revise first" and A-R2–A-R4 "not released" |
 | A1 | The AnTT twin `cat_acme_twin`: state, inputs, `step`, `run`, the bootstrap state | A (worker T) | **done**: twin revision 3 (`f748bec`, exact-token signer inputs, B-CR1 preparation domain, `CsrLogFull`) |
 | A2 | The laws crate `cat_acme_laws`: H1, H5, H8, H11 first, then H2, H3, H4, H6, H7, H9, H10, H12 and `badNonce` retry equivalence, each over every finite input sequence | A (worker T) | **done**: every law of §A.5 revision 2 proved (`3aa5c5a`), no axiom, `prove!` or open goal |
 | A3 | The Rattle transition `cat_acme::transition`, proved to refine `step` (§A.6), first for the operation sub-machine (policy, signing, reconcile, commit), then for the whole table | A (worker R) | **done**: the whole `step`, unconditionally (`2976028`) |

@@ -18,7 +18,8 @@ CA Testing: the tracer bullet of the [rattle-http](../rattle-http) programme, wr
   build manifest (B4). No `ca` or `enroll` driver exists yet, so **no fixture can satisfy an
   integration case.**
 - The plan is `docs/PLAN.md` (revision 3); Astra's reviews and their dispositions are in
-  `docs/REVIEWS.md`. **A0 (the transition table) is not yet released by Astra.**
+  `docs/REVIEWS.md`. **A0 (the transition table) is released** (Astra A-R5, "released with
+  conditions"; the three conditions were applied in `0b5125c` and `fda4642`).
 - Not pushed.
 
 The frozen design is in rattle-http's `docs/`. The theorem these cases test is
