@@ -9,7 +9,7 @@ from RattleGenerated.Prelude use
     ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?
-from Rattle.cat_acme_twin.specs.State use CertId, Fail, OrderInvalid, NoReply, PolicyPending, SignRecord, OrderProcessing, Tbs, Committed
+from Rattle.cat_acme_twin.specs.State use Policy, phase1, HttpReply, CertId, Fail, OrderInvalid, NoReply, PolicyPending, SignRecord, OrderProcessing, Tbs, Committed
 from Rattle.cat_acme_twin.specs.State use
     Account, Config, DenyAll, Ok200, Op, OpId, Order, OrderId, OrderR, Reply, State, Uncertain, bytes_eqb,
     Approve, ApprovedLeafProfile, Authz, Reservation, names_eqb, tbs_eqb, Decision, Deny, unauthorized, key_in, order_at, stage_is, Issued, Intermediate, Token, Acme, issuer_eqb, IssuerId, Root
@@ -28,8 +28,10 @@ from Rattle.cat_acme_laws.specs.Steps use is_stale
 from Rattle.cat_acme_laws.specs.Serials use sign-none, InvS, invs-all, invs-bootstrap, next_of, sign-step, sign_of
 from Rattle.cat_acme_laws.specs.Denial use InvD2, deny_ok, deny-is, invalid-is, unauth-is, invd2-run, is_deny, InvD, denied-sound, invd-run, q8
 from Rattle.cat_acme_laws.specs.Prep use prepare-cases
+from Rattle.cat_acme_laws.specs.Sums use gsum, gsum-le, gsum-bound
+from native.Nat use zero-add
 from Rattle.cat_acme_laws.specs.Rev3 use Emits, emits, denyall-no-sign
-from Rattle.cat_acme_laws.specs.History use InvR, invr-run, Same, step-same, approved, created, decided, deny-step, prefix-mono, run-frozen, run-split
+from Rattle.cat_acme_laws.specs.History use run-append, run-not-pp, InvR, invr-run, Same, step-same, approved, created, decided, deny-step, prefix-mono, run-frozen, run-split
 from Rattle.cat_acme_laws.specs.Accept use accepted-finalize, H9-deferred
 from Rattle.cat_acme_laws.specs.Uncertain use InvU, invu-run, q9, q9-new, q9-self, uok
 from Rattle.cat_acme_laws.specs.Invalid use InvI, invi-run, status-processing
@@ -846,3 +848,130 @@ H7-from-sign cfg root inter leaf ider s0 es b inp now t h =
   let acc = accepted-finalize cfg (run cfg s0 (take c.0 es)) em.4.request.account em.4.order em.4.payload_der em.4.request.csr c.1.now
               (subst (λ i. (step cfg (run cfg s0 (take c.0 es)) i c.1.now).2 ≡ NoReply) c.3 c.4) in
   (em.0, em.4, em.5, c.0, c.1, c.2, c.3, c.4, (acc.0, acc.1, acc.2, acc.3, acc.4, acc.5, acc.6, acc.7))
+
+-- H9 (A-R2 S1): every deferred reply (200, 403 or 500) from an operation step at a state reached
+-- belongs to that operation: it names, if anything, the operation's order; that order exists and
+-- belongs, in the state the reply is rendered from, to the account of the operation's stored
+-- request; and a position k of es holds the accepted finalize, by that account, that created the
+-- operation.
+pub H9-deferred-all : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (i : OpInput) (now : ℕ) (r : HttpReply) → (step cfg (run cfg s0 es) (OpIn i) now).2 ≡ Reply r
+  → (p : Op) × (get_elem? (run cfg s0 es).ops (input_op i).ix ≡ Some p)
+    × ((j : OrderId) → r ≡ Ok200 (OrderR j) → j ≡ p.order)
+    × (x : Order) × (order_at (step cfg (run cfg s0 es) (OpIn i) now).0 p.order ≡ Some x)
+    × (x.account.ix ≡ p.request.account.ix)
+    × (k : ℕ) × (ev : Event) × (get_elem? es k ≡ Some ev)
+    × (ev.input ≡ Request (record { principal = ByAccount p.request.account; operation = Finalize p.order p.payload_der })
+                         (Some (Ok p.request.csr)))
+    × ((step cfg (run cfg s0 (take k es)) ev.input ev.now).2 ≡ NoReply)
+H9-deferred-all cfg root inter leaf ider s0 es b i now r h =
+  let d = H9-deferred cfg (run cfg s0 es) i now r h in
+  let e0 = bootstrap-is cfg root inter leaf ider s0 b in
+  let io : InvO (run cfg s0 es) = invo-run cfg s0 es (λ k y f. absurd (grind only (e0, f))) in
+  let io' : InvO (step cfg (run cfg s0 es) (OpIn i) now).0 =
+        invo-dispatch cfg (expire now (run cfg s0 es)) (OpIn i) now (invo-expire now (run cfg s0 es) io) in
+  let w = step-same cfg (run cfg s0 es) (OpIn i) now (input_op i).ix d.0 d.1 in
+  let of : order_facts (step cfg (run cfg s0 es) (OpIn i) now).0 w.0 ≡ true = io' (input_op i).ix w.0 w.1 in
+  let c = created cfg s0 es (input_op i).ix d.0 d.1 (grind only (e0)) in
+  fin d.0 d.1 d.2 w.0 w.2 of c.0 c.1 c.2 c.3 c.4 (order_at (step cfg (run cfg s0 es) (OpIn i) now).0 d.0.order) refl
+  where
+    fin : (p : Op) → get_elem? (run cfg s0 es).ops (input_op i).ix ≡ Some p
+      → ((j : OrderId) → r ≡ Ok200 (OrderR j) → j ≡ p.order)
+      → (p' : Op) → Same p p' → order_facts (step cfg (run cfg s0 es) (OpIn i) now).0 p' ≡ true
+      → (k : ℕ) (ev : Event) → get_elem? es k ≡ Some ev
+      → ev.input ≡ Request (record { principal = ByAccount p.request.account; operation = Finalize p.order p.payload_der })
+                           (Some (Ok p.request.csr))
+      → (step cfg (run cfg s0 (take k es)) ev.input ev.now).2 ≡ NoReply
+      → (y : Option Order) → order_at (step cfg (run cfg s0 es) (OpIn i) now).0 p.order ≡ y
+      → (p : Op) × (get_elem? (run cfg s0 es).ops (input_op i).ix ≡ Some p)
+        × ((j : OrderId) → r ≡ Ok200 (OrderR j) → j ≡ p.order)
+        × (x : Order) × (order_at (step cfg (run cfg s0 es) (OpIn i) now).0 p.order ≡ Some x)
+        × (x.account.ix ≡ p.request.account.ix)
+        × (k : ℕ) × (ev : Event) × (get_elem? es k ≡ Some ev)
+        × (ev.input ≡ Request (record { principal = ByAccount p.request.account; operation = Finalize p.order p.payload_der })
+                             (Some (Ok p.request.csr)))
+        × ((step cfg (run cfg s0 (take k es)) ev.input ev.now).2 ≡ NoReply)
+    fin p e cl p' sm of k ev ek ei en None r = absurd (grind only (r, sm, of))
+    fin p e cl p' sm of k ev ek ei en (Some x) r = (p, e, cl, x, r, grind only (r, sm, of), k, ev, ek, ei, en)
+
+-- H4 over any suffix (A-R2 S1): once an operation has left `PolicyPending` (it is signing,
+-- executed, uncertain, reconciled or otherwise resolved), no later step, after any further inputs
+-- es', emits a `Sign` for its order.
+pub H4-suffix : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → stage_is p.stage PolicyPending ≡ false
+  → (es' : List Event) (inp : Input) (now : ℕ) (t : Token)
+  → sign_of (step cfg (run cfg s0 (es ++ es')) inp now).1 ≡ Some t
+  → (q p' : Op) → get_elem? (run cfg s0 (es ++ es')).ops t.op.ix ≡ Some q
+  → get_elem? (run cfg s0 (es ++ es')).ops i ≡ Some p' → q.order ≡ p'.order → ⊥
+H4-suffix cfg root inter leaf ider s0 es b i p e n es' inp now t h q p' eq ep same =
+  let em = emits cfg (run cfg s0 (es ++ es')) inp now t h in
+  let ti : t.op.ix ≡ i = op-unique cfg root inter leaf ider s0 (es ++ es') b t.op.ix i q p' eq ep same in
+  let n' : stage_is p'.stage PolicyPending ≡ false =
+        run-not-pp cfg (run cfg s0 es) es' i p e n p' (rw (← run-append cfg s0 es es') ep) in
+  absurd (grind only (em.5, em.6, eq, ep, ti, n'))
+
+-- ---- Global accounting (A-R2 B3, INTERFACES I4 "per operation, per order and globally")
+
+abbrev pub g_emitted : State → ℕ
+g_emitted s = gsum (λ i p. p.emitted) 0 s.ops
+
+abbrev pub g_actions : State → ℕ
+g_actions s = gsum (λ i p. actions (oid i) s.history) 0 s.ops
+
+abbrev pub g_successes : State → ℕ
+g_successes s = gsum (λ i p. successes (oid i) s.records) 0 s.ops
+
+abbrev pub g_signatures : State → ℕ
+g_signatures s = gsum (λ i p. p.signatures) 0 s.ops
+
+abbrev pub g_commits : State → ℕ
+g_commits s = gsum (λ i p. p.commits) 0 s.ops
+
+abbrev pub g_acks : State → ℕ
+g_acks s = gsum (λ i p. p.acks) 0 s.ops
+
+-- H1 globally: the sums over all operations satisfy the chain, and at most one Sign per
+-- operation was ever emitted (per order likewise, by op-unique and H1-order).
+pub H1-global : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (g_commits (run cfg s0 es) ≤ g_signatures (run cfg s0 es))
+    × (g_signatures (run cfg s0 es) ≤ g_successes (run cfg s0 es))
+    × (g_successes (run cfg s0 es) ≤ g_actions (run cfg s0 es))
+    × (g_actions (run cfg s0 es) ≤ g_emitted (run cfg s0 es))
+    × (g_emitted (run cfg s0 es) ≤ length (run cfg s0 es).ops)
+    × (g_acks (run cfg s0 es) ≤ g_actions (run cfg s0 es))
+H1-global cfg root inter leaf ider s0 es b =
+  let h = λ (k : ℕ) (p : Op) (e : get_elem? (run cfg s0 es).ops k ≡ Some p). H1 cfg root inter leaf ider s0 es b k p e in
+  (gsum-le (λ i p. p.commits) (λ i p. p.signatures) 0 (run cfg s0 es).ops (λ k p e. (h k p e).0),
+   gsum-le (λ i p. p.signatures) (λ i p. successes (oid i) (run cfg s0 es).records) 0 (run cfg s0 es).ops (λ k p e. rw (zero-add k) ((h k p e).1)),
+   gsum-le (λ i p. successes (oid i) (run cfg s0 es).records) (λ i p. actions (oid i) (run cfg s0 es).history) 0 (run cfg s0 es).ops (λ k p e. rw (zero-add k) ((h k p e).2)),
+   gsum-le (λ i p. actions (oid i) (run cfg s0 es).history) (λ i p. p.emitted) 0 (run cfg s0 es).ops (λ k p e. rw (zero-add k) ((h k p e).3)),
+   gsum-bound (λ i p. p.emitted) 0 (run cfg s0 es).ops (λ k p e. (h k p e).4),
+   gsum-le (λ i p. p.acks) (λ i p. actions (oid i) (run cfg s0 es).history) 0 (run cfg s0 es).ops (λ k p e. rw (zero-add k) ((h k p e).5)))
+
+-- ---- The production configuration (A-R2 S1, H12 for the closed phase-1 names)
+
+abbrev pub example_test : List ℕ
+example_test = [ 101, 120, 97, 109, 112, 108, 101, 46, 116, 101, 115, 116 ]
+
+abbrev pub cat_test : List ℕ
+cat_test = [ 99, 97, 116, 46, 116, 101, 115, 116 ]
+
+-- Phase 1: `example.test` allowed, `cat.test` reserved; either policy; the intermediate's notAfter.
+abbrev pub production : Policy → ℕ → Config
+production pol na = phase1 pol example_test cat_test na
+
+pub H12-production : (pol : Policy) (na : ℕ) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap (production pol na) root inter leaf ider ≡ Some s0
+  → (bytes_eqb example_test cat_test ≡ false)
+    × ((j : ℕ) (x : Order) → get_elem? (run (production pol na) s0 es).orders j ≡ Some x → x.names ≡ [ example_test ])
+    × ((k : ℕ) (z : Authz) → get_elem? (run (production pol na) s0 es).authzs k ≡ Some z → z.name ≡ example_test)
+    × ((i : ℕ) (p : Op) → get_elem? (run (production pol na) s0 es).ops i ≡ Some p
+       → (p.request.csr.names ≡ [ example_test ])
+         × ((r : Reservation) → p.reservation ≡ Some r → (r.csr.names ≡ [ example_test ]) × (r.tbs.names ≡ [ example_test ])))
+    × ((k : ℕ) (t : Token) → get_elem? (run (production pol na) s0 es).tokens k ≡ Some t → t.tbs.names ≡ [ example_test ])
+H12-production pol na root inter leaf ider s0 es b =
+  let h = H12 (production pol na) root inter leaf ider s0 es b in
+  (refl, λ j x e. (h.0 j x e).0, λ k z e. (h.1 k z e).0, λ i p e. ((h.2 i p e).0, (h.2 i p e).2), h.3)

@@ -1,0 +1,27 @@
+-- Global sums over the operations (from the index i on), and their order.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, None, Option, Some, [], length, ℕ, ◌+◌, ◌∷◌, ◌≡◌, ◌≤◌
+from std.Path use refl
+from native.List use get_elem?
+from Rattle.cat_acme_twin.specs.State use Op
+
+abbrev pub gsum : (ℕ → Op → ℕ) → ℕ → List Op → ℕ
+gsum f i [] = 0
+gsum f i (p ∷ ps) = f i p + gsum f (suc i) ps
+
+pub gsum-le : (f g : ℕ → Op → ℕ) (i : ℕ) (ps : List Op)
+  → ((k : ℕ) (p : Op) → get_elem? ps k ≡ Some p → f (i + k) p ≤ g (i + k) p) → gsum f i ps ≤ gsum g i ps
+gsum-le f g i [] h = omega
+gsum-le f g i (p ∷ ps) h =
+  let here : f (i + 0) p ≤ g (i + 0) p = h zero p refl in
+  let rest : gsum f (suc i) ps ≤ gsum g (suc i) ps = gsum-le f g (suc i) ps (λ k q e. grind (h (suc k) q e)) in
+  grind (here, rest)
+
+pub gsum-bound : (f : ℕ → Op → ℕ) (i : ℕ) (ps : List Op)
+  → ((k : ℕ) (p : Op) → get_elem? ps k ≡ Some p → f (i + k) p ≤ 1) → gsum f i ps ≤ length ps
+gsum-bound f i [] h = omega
+gsum-bound f i (p ∷ ps) h =
+  let here : f (i + 0) p ≤ 1 = h zero p refl in
+  let rest : gsum f (suc i) ps ≤ length ps = gsum-bound f (suc i) ps (λ k q e. grind (h (suc k) q e)) in
+  grind (here, rest)

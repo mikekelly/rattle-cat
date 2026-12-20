@@ -11,16 +11,19 @@ from native.List use get_elem?, set, lengths
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
 from Rattle.cat_acme_twin.specs.State use
     AccountId, ApprovedLeafProfile, Approve, ChallengeId, Challenge, Config, Csr, CsrError, DenyAll, EntryId, Executed,
-    Fail, HistEntry, Invoked, Mismatch, NoToken, NotInvoked, Op, OpId, Reply, State, Stale, Token, Uncertain,
-    serverInternal, stage_is, PolicyPending, Deny, decide
+    bytes_eqb, Fail, HistEntry, Invoked, Mismatch, NoToken, NotInvoked, Op, OpId, Reply, State, Stale, Token, Uncertain,
+    serverInternal, stage_is, PolicyPending, Deny, decide, Reservation
 from Rattle.cat_acme_twin.specs.Op use
     FoundSignature, OpInput, PolicyResult, Reconcile, SignCompleted, Signed, SignerDrop, SignerInput, SignerResult,
-    SignerRun, entry_matches, has_token, op_step, signer_step, Window, tbs_window, token_of, reservation_of,
+    SignerRun, entry_matches, has_token, SignCompleted, SignNotExecuted, SignExecuted, PolicyLost, op_step, signer_step, Window, tbs_window, token_of, reservation_of,
     PolicyLost, SignExecuted, SignNotExecuted
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ByAccount, ChallengeResult, Input, OpIn, Request, RespondChallenge, SignerIn, authz_pending_at, chal_is_pending,
-    expire, owner_of_challenge, prepare, same_account, step, u64_limit
+    expire, owner_of_challenge, prepare, same_account, step, u64_limit, NewOrder, ChallengeResult
 from Rattle.cat_acme_laws.specs.Serials use sign_of
+from Rattle.cat_acme_laws.specs.Steps use is_stale
+from Rattle.cat_acme_laws.specs.Inv1 use req-old
+from Rattle.cat_acme_laws.specs.Link use bytes_eqb-refl
 
 -- DenyAll (effect level): under `DenyAll` no step, from any state, emits a `Sign`.
 pub denyall-no-sign : (cfg : Config) (s : State) (i : Input) (now : ℕ) → cfg.policy ≡ DenyAll
@@ -127,3 +130,65 @@ emits cfg s (OpIn (PolicyResult o (Approve ApprovedLeafProfile))) now t h =
        f.0, f.1, grind (h, rw0, rz, to, f.1, at_set_same, at_bound), grind (h, rw0, rz, to, f.1, at_set_same, at_bound),
        grind (h, rw0, rz, to, f.1, at_set_same, at_bound),
        λ k ne. grind (h, rw0, rz, to, ne, at_set_other))
+
+-- H5 (supplied entry): when P6 or P9 accepts `(sig, e)` for op o, the supplied entry e is o's
+-- `ok` production record of its reservation's TBS with signature sig, and the step stores exactly
+-- Cert(r.tbs, sig) for o's order at the store's next index: e is the committed certificate's
+-- witness (unique by H5-exact).
+abbrev pub Supplied : State → State → OpId → List ℕ → EntryId → Type 0
+Supplied s s' o sig e =
+  (p : Op) × (get_elem? s.ops o.ix ≡ Some p) × (r : Reservation) × (p.reservation ≡ Some r)
+  × (entry_matches s e o r.tbs sig ≡ true)
+  × (get_elem? s'.store (length s.store) ≡ Some (record { order = p.order; cert = record { tbs = r.tbs; sig = sig } }))
+
+pub supplied-completion : (cfg : Config) (s : State) (o : OpId) (sig : List ℕ) (e : EntryId) (now : ℕ)
+  → is_stale (step cfg s (OpIn (SignCompleted o (Signed sig e))) now).2 ≡ false
+  → Supplied s (step cfg s (OpIn (SignCompleted o (Signed sig e))) now).0 o sig e
+supplied-completion cfg s o sig e now h = g1 (get_elem? s.ops o.ix) refl
+  where
+    g1 : (y : Option Op) → get_elem? s.ops o.ix ≡ y → Supplied s (step cfg s (OpIn (SignCompleted o (Signed sig e))) now).0 o sig e
+    g1 None q = absurd (grind_qf only (h, q))
+    g1 (Some p) q = g2 p.reservation refl
+      where
+        g2 : (y : Option Reservation) → p.reservation ≡ y → Supplied s (step cfg s (OpIn (SignCompleted o (Signed sig e))) now).0 o sig e
+        g2 None w = absurd (grind_qf only (h, q, w))
+        g2 (Some r) w = (p, q, r, w, grind_qf only (h, q, w), grind (h, q, w, at_end, at_set_same, at_set_other, at_bound))
+
+pub supplied-reconcile : (cfg : Config) (s : State) (o : OpId) (sig : List ℕ) (e : EntryId) (now : ℕ)
+  → is_stale (step cfg s (OpIn (Reconcile o (FoundSignature sig e))) now).2 ≡ false
+  → Supplied s (step cfg s (OpIn (Reconcile o (FoundSignature sig e))) now).0 o sig e
+supplied-reconcile cfg s o sig e now h = g1 (get_elem? s.ops o.ix) refl
+  where
+    g1 : (y : Option Op) → get_elem? s.ops o.ix ≡ y → Supplied s (step cfg s (OpIn (Reconcile o (FoundSignature sig e))) now).0 o sig e
+    g1 None q = absurd (grind_qf only (h, q))
+    g1 (Some p) q = g2 p.reservation refl
+      where
+        g2 : (y : Option Reservation) → p.reservation ≡ y → Supplied s (step cfg s (OpIn (Reconcile o (FoundSignature sig e))) now).0 o sig e
+        g2 None w = absurd (grind_qf only (h, q, w))
+        g2 (Some r) w = (p, q, r, w, grind_qf only (h, q, w), grind (h, q, w, at_end, at_set_same, at_set_other, at_bound))
+
+-- Overflow (exact reply): newOrder from an existing account for exactly the allowed name, below
+-- capacity, at a time where `now + lifetime` is 2^64 or more, gets `500 serverInternal` and changes
+-- nothing but expiry.
+pub overflow-new-order-500 : (cfg : Config) (s : State) (a : AccountId) (tok : List ℕ) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → a.ix < length s.accounts → bytes_eqb cfg.allowed cfg.reserved ≡ false → length s.orders < cfg.max_orders
+  → u64_limit ≤ now + cfg.lifetime
+  → step cfg s (Request (record { principal = ByAccount a; operation = NewOrder [ cfg.allowed ] tok }) c) now
+    ≡ (expire now s, [], Reply (Fail 500 serverInternal))
+overflow-new-order-500 cfg s a tok c now ha hr hc h = grind (ha, hr, hc, h, bytes_eqb-refl cfg.allowed)
+
+-- H6 (A-R2 S1): an operation's finalize time and original payload DER never change.
+pub fields-step : (cfg : Config) (s : State) (inp : Input) (now : ℕ) (k : ℕ) (p p' : Op)
+  → get_elem? s.ops k ≡ Some p → get_elem? (step cfg s inp now).0.ops k ≡ Some p'
+  → (p'.finalized_at ≡ p.finalized_at) × (p'.payload_der ≡ p.payload_der)
+fields-step cfg s (Request q c) now k p p' e e' =
+  let same : p' ≡ p = grind only (e, e', req-old cfg (prepare now s (Request q c)) q c now k (at_bound s.ops k e)) in
+  rw same (refl, refl)
+fields-step cfg s (ChallengeResult c m v) now k p p' e e' = let same : p' ≡ p = grind (e, e') in rw same (refl, refl)
+fields-step cfg s (SignerIn x) now k p p' e e' = let same : p' ≡ p = grind (e, e') in rw same (refl, refl)
+fields-step cfg s (OpIn (PolicyResult o dd)) now k p p' e e' = (grind (e, e', at_set_same, at_set_other, at_bound), grind (e, e', at_set_same, at_set_other, at_bound))
+fields-step cfg s (OpIn (PolicyLost o)) now k p p' e e' = (grind (e, e', at_set_same, at_set_other, at_bound), grind (e, e', at_set_same, at_set_other, at_bound))
+fields-step cfg s (OpIn (SignExecuted o)) now k p p' e e' = (grind (e, e', at_set_same, at_set_other, at_bound), grind (e, e', at_set_same, at_set_other, at_bound))
+fields-step cfg s (OpIn (SignNotExecuted o)) now k p p' e e' = (grind (e, e', at_set_same, at_set_other, at_bound), grind (e, e', at_set_same, at_set_other, at_bound))
+fields-step cfg s (OpIn (SignCompleted o c)) now k p p' e e' = (grind (e, e', at_set_same, at_set_other, at_bound), grind (e, e', at_set_same, at_set_other, at_bound))
+fields-step cfg s (OpIn (Reconcile o ff)) now k p p' e e' = (grind (e, e', at_set_same, at_set_other, at_bound), grind (e, e', at_set_same, at_set_other, at_bound))

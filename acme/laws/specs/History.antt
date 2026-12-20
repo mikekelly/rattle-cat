@@ -9,7 +9,7 @@ from RattleGenerated.Prelude use
 from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?, set, lengths
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
-from Rattle.cat_acme_twin.specs.State use Denied, stage_is, OpId, Fail, Reply, unauthorized, Deny, Approve, ApprovedLeafProfile, Config, Csr, CsrError, NoReply, Op, State, Token
+from Rattle.cat_acme_twin.specs.State use PolicyPending, Denied, stage_is, OpId, Fail, Reply, unauthorized, Deny, Approve, ApprovedLeafProfile, Config, Csr, CsrError, NoReply, Op, State, Token
 from Rattle.cat_acme_twin.specs.Op use
     OpInput, PolicyLost, PolicyResult, Reconcile, SignCompleted, SignExecuted, SignNotExecuted, op_step
 from Rattle.cat_acme_twin.specs.Acme use
@@ -366,3 +366,31 @@ invr-step cfg s inp now inv i p' e' =
 pub invr-run : (cfg : Config) (s : State) (es : List Event) → InvR s → InvR (run cfg s es)
 invr-run cfg s [] inv = inv
 invr-run cfg s (ev ∷ es) inv = invr-run cfg (step cfg s ev.input ev.now).0 es (invr-step cfg s ev.input ev.now inv)
+
+-- ---- Leaving PolicyPending is for good
+
+pub run-append : (cfg : Config) (s : State) (es es' : List Event) → run cfg s (es ++ es') ≡ run cfg (run cfg s es) es'
+run-append cfg s [] es' = refl
+run-append cfg s (ev ∷ es) es' = run-append cfg (step cfg s ev.input ev.now).0 es es'
+
+pub step-not-pp : (cfg : Config) (s : State) (inp : Input) (now : ℕ) (i : ℕ) (p p' : Op)
+  → get_elem? s.ops i ≡ Some p → stage_is p.stage PolicyPending ≡ false
+  → get_elem? (step cfg s inp now).0.ops i ≡ Some p' → stage_is p'.stage PolicyPending ≡ false
+step-not-pp cfg s (Request q c) now i p p' e n e' =
+  let same : p' ≡ p = grind only (e, e', req-old cfg (prepare now s (Request q c)) q c now i (at_bound s.ops i e)) in rw same n
+step-not-pp cfg s (ChallengeResult c m v) now i p p' e n e' = grind (e, n, e')
+step-not-pp cfg s (SignerIn x) now i p p' e n e' = grind (e, n, e')
+step-not-pp cfg s (OpIn (PolicyResult o dd)) now i p p' e n e' = grind (e, n, e', at_set_same, at_set_other, at_bound)
+step-not-pp cfg s (OpIn (PolicyLost o)) now i p p' e n e' = grind (e, n, e', at_set_same, at_set_other, at_bound)
+step-not-pp cfg s (OpIn (SignExecuted o)) now i p p' e n e' = grind (e, n, e', at_set_same, at_set_other, at_bound)
+step-not-pp cfg s (OpIn (SignNotExecuted o)) now i p p' e n e' = grind (e, n, e', at_set_same, at_set_other, at_bound)
+step-not-pp cfg s (OpIn (SignCompleted o c)) now i p p' e n e' = grind (e, n, e', at_set_same, at_set_other, at_bound)
+step-not-pp cfg s (OpIn (Reconcile o ff)) now i p p' e n e' = grind (e, n, e', at_set_same, at_set_other, at_bound)
+
+pub run-not-pp : (cfg : Config) (s : State) (es : List Event) (i : ℕ) (p : Op)
+  → get_elem? s.ops i ≡ Some p → stage_is p.stage PolicyPending ≡ false
+  → (p' : Op) → get_elem? (run cfg s es).ops i ≡ Some p' → stage_is p'.stage PolicyPending ≡ false
+run-not-pp cfg s [] i p e n p' e' = grind only (e, e', n)
+run-not-pp cfg s (ev ∷ es) i p e n p' e' =
+  let w = step-same cfg s ev.input ev.now i p e in
+  run-not-pp cfg (step cfg s ev.input ev.now).0 es i w.0 w.1 (step-not-pp cfg s ev.input ev.now i p w.0 e n w.1) p' e'
