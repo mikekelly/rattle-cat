@@ -1,15 +1,24 @@
-//! A's ACME operation sub-machine as checked Rattle (rattle-cat docs/PLAN.md §A.6).
+//! A's ACME lifecycle as checked Rattle (rattle-cat docs/PLAN.md §A.6).
 //!
 //! Every type here mirrors a record or a data type of the twin (acme/twin/specs/State.antt and
 //! Op.antt), and its `impl Model` value is that twin type, field by field: a `Vec` is the twin's
-//! list, a `u64` or `usize` its natural number. So the contracts of `op::op_transition` and of
-//! the signer stand-in (`op::signer_run`, `op::signer_drop`) are exactly the twin's `op_step` and
-//! `signer_step`, on the whole twin `State`, with no projection.
+//! list, a `u64` or `usize` its natural number. The contracts are the twin's functions on the
+//! whole twin `State`, with no projection and no precondition:
 //!
-//! The `State`'s fields are private: outside this crate a state changes only through the proved
-//! transitions. `SignAuthorization` is linear (no `Drop`, no `Clone`, private fields): only
-//! `op_transition` (row P1) makes one, inside its `Sign` effect, and only the signer stand-in
-//! takes it apart, by move.
+//! - `acme::transition` refines the twin's `step` on every timed A input (`Request`,
+//!   `ChallengeResult`, `OpIn`) whose values a `u64`/`usize` represents; the twin's overflow rows
+//!   are part of `step`, so there is no further condition. `op::op_transition` is `op_step`.
+//! - The twin's fourth input, `SignerIn`, is refined separately by the stand-in signer
+//!   (`standin::signer_run`, `standin::signer_drop`: `step` on `SignerIn (SignerRun t r)` and
+//!   `SignerIn (SignerDrop t)` with t the model of the authorization they consume), and
+//!   `standin::signer_disabled` gives `step` on a signer input for an op with no outstanding
+//!   token.
+//!
+//! The `State`'s fields are private: outside this crate a state changes only through these
+//! functions. `SignAuthorization` is linear (no `Drop`, no `Clone`, private fields): only
+//! `op_transition` (row P1) makes one, inside its `Sign` effect, and only the stand-in signer
+//! takes it apart, by move; the twin's signer inputs carry the whole token, so an authorization
+//! is accepted only by a state that has exactly that token (operation and TBS) outstanding.
 
 #![targets("x86_64-linux")]
 
@@ -18,6 +27,7 @@ use core::marker::Model;
 pub mod op;
 pub mod fixture;
 pub mod view;
+pub mod standin;
 pub mod acme;
 
 // ---- Identifiers (§A.2: distinct newtypes, indices into the state's lists)
@@ -135,6 +145,7 @@ pub enum CsrError {
     NameMismatch,
     KeyProhibited,
     BadSignature,
+    LogFull,
 }
 
 impl Model for CsrError {
@@ -144,6 +155,7 @@ impl Model for CsrError {
     ghost NameMismatch = { specs.st.CsrNameMismatch };
     ghost KeyProhibited = { specs.st.CsrKeyProhibited };
     ghost BadSignature = { specs.st.CsrBadSignature };
+    ghost LogFull = { specs.st.CsrLogFull };
 }
 
 #[derive(Drop)]

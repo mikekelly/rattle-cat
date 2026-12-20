@@ -659,6 +659,20 @@ fn finalize_csr(cfg: &Config, s: &mut State, a: AccountId, o: OrderId, der: Vec<
 }
 
 #[total]
+fn log_full(k: CsrError) -> bool
+    ensures { result ≡ specs.acme.log_full k }
+{
+    match k {
+        CsrError::Malformed => false,
+        CsrError::UnsupportedProfile => false,
+        CsrError::NameMismatch => false,
+        CsrError::KeyProhibited => false,
+        CsrError::BadSignature => false,
+        CsrError::LogFull => true,
+    }
+}
+
+#[total]
 fn finalize(cfg: &Config, s: &mut State, a: AccountId, o: OrderId, der: Vec<u8>, csr: Option<Result<Csr, CsrError>>, now: u64) -> (Vec<Effect>, Outcome)
     ensures { (s.new, result.0, result.1) ≡ specs.acme.finalize cfg.now s.old a o der csr now }
 {
@@ -673,7 +687,14 @@ fn finalize(cfg: &Config, s: &mut State, a: AccountId, o: OrderId, der: Vec<u8>,
     }
     match csr {
         None => refuse(500, Problem::ServerInternal),
-        Some(Err(k)) => refuse(400, Problem::BadCsr(CsrFault::Kind(k))),
+        Some(Err(k)) => {
+            if log_full(k) {
+                // B-CR4: a full log is not the CSR's fault; the order stays ready
+                refuse(500, Problem::ServerInternal)
+            } else {
+                refuse(400, Problem::BadCsr(CsrFault::Kind(k)))
+            }
+        }
         Some(Ok(c)) => finalize_csr(cfg, s, a, o, der, c, now),
     }
 }

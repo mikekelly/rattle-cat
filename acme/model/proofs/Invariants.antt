@@ -3,8 +3,8 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.cat_acme.crate.given use
     op-copy-given, op-copy_names-given, op-bytes_eq-given, op-names_eq-given, op-invoked-given,
-    op-not_invoked-given, op-failed_record-given, op-ok_record-given, op-token_for-given,
-    op-without-given, view-actions-given, view-successes-given, acme-copy_ids-given,
+    op-not_invoked-given, op-failed_record-given, op-ok_record-given,
+    standin-has_token-given, standin-drop_token-given, standin-signer_disabled-given, view-actions-given, view-successes-given, acme-copy_ids-given,
     acme-any_due-given, acme-expire_orders-given, acme-expire_authzs-given,
     acme-expire_challenges-given, acme-account_of_key-given, acme-key_in-given,
     acme-account_key_in-given, acme-all_authzs_valid-given, acme-all_valid-given,
@@ -14,7 +14,8 @@ from Rattle.cat_acme_twin.specs.Acme use
     any_due, expire_orders, expire_authzs, expire_challenges, account_of_key, account_keys,
     all_authzs_valid, all_valid, outstanding
 from Rattle.cat_acme_twin.specs.State use bytes_eqb, names_eqb
-from Rattle.cat_acme_twin.specs.Op use invoked, not_invoked, failed_record, ok_record, token_for, without, actions, successes
+from Rattle.cat_acme_twin.specs.Op use invoked, not_invoked, failed_record, ok_record, has_token, drop_token, actions, successes
+from Rattle.cat_acme.specs.Standin use no_token_of
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], drop, length, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌
@@ -66,15 +67,20 @@ op-ok_record = record {
   loop-r = λ now. ok_record now.o now.t.now now.records.now ≡ ok_record now.o now.t.now now.r-iterator;
 }
 
-abbrev pub op-token_for {𝓁} : op-token_for-given {𝓁, _}
-op-token_for = record {
-  loop-t = λ now. token_for now.o now.tokens.now ≡ token_for now.o now.t-iterator;
+abbrev pub standin-has_token {𝓁} : standin-has_token-given {𝓁, _}
+standin-has_token = record {
+  loop-u = λ now. has_token now.t.now now.tokens.now ≡ has_token now.t.now now.u-iterator;
 }
 
 -- What is kept so far, then what is kept of the rest, is what is kept of the whole.
-abbrev pub op-without {𝓁} : op-without-given {𝓁, _}
-op-without = record {
-  loop-t = λ now. now.out ++ without now.o now.t-iterator ≡ without now.o now.tokens.now;
+abbrev pub standin-drop_token {𝓁} : standin-drop_token-given {𝓁, _}
+standin-drop_token = record {
+  loop-u = λ now. now.out ++ drop_token now.t.now now.u-iterator ≡ drop_token now.t.now now.tokens.now;
+}
+
+abbrev pub standin-signer_disabled {𝓁} : standin-signer_disabled-given {𝓁, _}
+standin-signer_disabled = record {
+  loop-u = λ now. no_token_of now.o now.s.now.tokens ≡ no_token_of now.o now.u-iterator;
 }
 
 -- The count so far, then the count of what is left, is the count of the whole; and it stays

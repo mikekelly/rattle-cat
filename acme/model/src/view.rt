@@ -120,19 +120,6 @@ pub fn token_count(s: &State) -> usize
     s.tokens.len()
 }
 
-/// Whether the state records an outstanding `SignAuthorization` for op (the twin's
-/// `token_for o s.tokens` is some): when it does not, the signer's inputs for op are stale
-/// (`signer_step`'s `Stale NoToken`, the state unchanged).
-#[total]
-pub fn has_token(s: &State, o: OpId) -> bool
-    ensures { elim (specs.op.token_for o s.now.tokens) [ None ↦ result ≡ false | Some t ↦ result ≡ true ] }
-{
-    match crate::op::token_for(o, &s.tokens) {
-        None => false,
-        Some(_) => true,
-    }
-}
-
 /// Authorization z, as the twin has it.
 #[total]
 pub fn authz(s: &State, z: crate::AuthzId) -> Option<&crate::Authz>
@@ -153,4 +140,12 @@ pub fn challenge(s: &State, c: crate::ChallengeId) -> Option<&crate::Challenge>
         return None;
     }
     Some(&s.challenges[c.ix])
+}
+
+/// The number of operations.
+#[total]
+pub fn op_count(s: &State) -> usize
+    ensures { result ≡ length s.now.ops }
+{
+    s.ops.len()
 }

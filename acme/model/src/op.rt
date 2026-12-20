@@ -1,5 +1,6 @@
-//! Rows P0–P10 and S of the transition table (rattle-cat docs/PLAN.md §A.4), proved to be exactly
-//! the twin's `op_step` and `signer_step` (acme/twin/specs/Op.antt) on the whole twin `State`.
+//! Rows P0–P10 of the transition table (rattle-cat docs/PLAN.md §A.4), proved to be exactly the
+//! twin's `op_step` (acme/twin/specs/Op.antt) on the whole twin `State`; and the equalities and
+//! copies that the other modules share.
 //!
 //! Each function mirrors one twin definition and its contract is that definition, so a goal
 //! compares one step of code with one step of the twin. Arithmetic: the one addition on a
@@ -252,7 +253,8 @@ fn fail_order(s: &mut State, o: OrderId, e: Problem)
     }
 }
 
-/// `tbs_window`: `(now − 60, min (now + 86400) issuer_not_after)` if notBefore < notAfter.
+/// `tbs_window`: within `prepare_leaf`'s domain (60 ≤ now < 2524608000, the end of UTCTime,
+/// and notBefore < notAfter), `(now − 60, min (now + 86400) issuer_not_after)`; else none.
 #[total]
 fn tbs_window(cfg: &Config, now: u64) -> Option<Window>
     ensures { result ≡ specs.op.tbs_window cfg.now now }
@@ -266,7 +268,7 @@ fn tbs_window(cfg: &Config, now: u64) -> Option<Window>
     } else {
         now + 86400
     };
-    if nb < na { Some(Window { nb, na }) } else { None }
+    if now >= 60 && (now < 2524608000 && nb < na) { Some(Window { nb, na }) } else { None }
 }
 
 /// `reservation_of`: built from the stored request.
@@ -568,89 +570,5 @@ pub fn op_transition(s: &mut State, cfg: &Config, input: OpInput, now: u64) -> (
         OpInput::SignNotExecuted(o) => sign_not_executed(s, o),
         OpInput::SignCompleted(o, c) => sign_completed(s, o, c),
         OpInput::Reconcile(o, f) => reconcile(s, o, f),
-    }
-}
-
-// ---- The signer stand-in (row S): only `tokens`, `history` and `records` change
-
-#[total]
-pub(crate) fn token_for(o: OpId, tokens: &[Token]) -> Option<Token>
-    ensures { result ≡ specs.op.token_for o tokens.now }
-{
-    for t in tokens {
-        if t.op.ix == o.ix {
-            return Some(Token { op: t.op, tbs: copy_tbs(&t.tbs) });
-        }
-    }
-    None
-}
-
-#[total]
-fn without(o: OpId, tokens: &[Token]) -> Vec<Token>
-    ensures { result ≡ specs.op.without o tokens.now }
-{
-    let mut out = Vec::new();
-    for t in tokens {
-        if t.op.ix != o.ix {
-            out.push(Token { op: t.op, tbs: copy_tbs(&t.tbs) });
-        }
-    }
-    out
-}
-
-#[total]
-fn run_record(o: OpId, t: Token, r: SignerResult) -> SignRecord
-    ensures { result ≡ specs.op.run_record o t r }
-{
-    let Token { op: _, tbs } = t;
-    match r {
-        SignerResult::Produced(sig) => SignRecord { op: o, tbs, sig, ok: true },
-        SignerResult::SignerError => SignRecord { op: o, tbs, sig: Vec::new(), ok: false },
-    }
-}
-
-/// The signer runs the authorization it is handed, by move: exactly the twin's
-/// `signer_step s (SignerRun auth.op r)`, which is the twin's `step` on that `SignerIn` input
-/// at any time (signer inputs are not timed). The authorization is used up here.
-#[total]
-pub fn signer_run(s: &mut State, auth: SignAuthorization, r: SignerResult) -> Outcome
-    ensures { specs.op.signer_step s.old (specs.op.SignerRun auth.op r) ≡ (s.new, [], result) }
-    ensures step {
-        (cfg : specs.st.Config) (now : ℕ)
-        → specs.acme.step cfg s.old (specs.acme.SignerIn (specs.op.SignerRun auth.op r)) now ≡ (s.new, [], result)
-    }
-{
-    let SignAuthorization { op: o, tbs: _ } = auth;
-    match token_for(o, &s.tokens) {
-        None => Outcome::Stale(StaleReason::NoToken),
-        Some(t) => {
-            let kept = without(o, &s.tokens);
-            s.tokens = kept;
-            s.history.push(HistEntry::Invoked(o));
-            s.records.push(run_record(o, t, r));
-            Outcome::Applied
-        }
-    }
-}
-
-/// The signer drops the authorization it is handed unexecuted, by move: exactly the twin's
-/// `signer_step s (SignerDrop auth.op)`.
-#[total]
-pub fn signer_drop(s: &mut State, auth: SignAuthorization) -> Outcome
-    ensures { specs.op.signer_step s.old (specs.op.SignerDrop auth.op) ≡ (s.new, [], result) }
-    ensures step {
-        (cfg : specs.st.Config) (now : ℕ)
-        → specs.acme.step cfg s.old (specs.acme.SignerIn (specs.op.SignerDrop auth.op)) now ≡ (s.new, [], result)
-    }
-{
-    let SignAuthorization { op: o, tbs: _ } = auth;
-    match token_for(o, &s.tokens) {
-        None => Outcome::Stale(StaleReason::NoToken),
-        Some(_) => {
-            let kept = without(o, &s.tokens);
-            s.tokens = kept;
-            s.history.push(HistEntry::NotInvoked(o));
-            Outcome::Applied
-        }
     }
 }
