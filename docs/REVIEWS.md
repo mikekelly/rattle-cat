@@ -167,3 +167,17 @@ further Astra round (the orchestrator's instruction):
 | 3. Launcher: the orders with a policy decision equal the orders with a `finalize` transition; orphan records have zero counters and no certificate; regressions | `fda4642` (84 harness tests) |
 
 **A0 is released** on that verdict, with these conditions applied at `fda4642`.
+
+## F-R2: Astra 6.3 (high), plan review of `docs/PLAN-F.md` revision 1 (workstream F, Waves 3–4)
+
+**What was reviewed.** `rattle-cat@3e72afb` against rattle-http `cd78255`, A's released revision 5,
+and the providers. **The run:** `/home/ubuntu/code/rattle/logs/astra-cat-f-plan/`, read-only.
+**Verdict: "revise first."** "The decomposition is sensible … starting the signer, authentication
+and evidence work independently is the right decision"; eight blocking findings: D2's server key
+reuse (B1), bootstrap pinning (B2), the C trait's strength (B3), the signer simulation and DER store
+relation (B4), the serial invariant including P1b (B5), raw entropy, nonce-less errors and refusal
+isolation (B6), the dispatcher's binding to A's private state (B7), D2's proof exports (B8); six
+should-fix and three minor. **Disposition:** `docs/PLAN-F.md` revision 2 (`3620ce2`), finding by
+finding; change requests F-CR6..F-CR9 filed (rattle-http `3b37c09`). F-M1, F-M2 and F-M4 ran during
+the review and answer B3, B4 (in part), B6 (in part) and S2. Not re-reviewed: revision 2 goes to the
+F conformance review at F-M7.
