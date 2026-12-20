@@ -1,0 +1,301 @@
+-- Known answers added after Astra's review (S5), by evaluation: duplicate and reordered signer
+-- inputs, both production-record mismatches (another operation's record; another signature),
+-- finalize by owner and non-owner at every order status, a corrected CSR resubmitted, and the
+-- capacity boundaries under a separate fixture configuration. (They live in the laws crate so
+-- that the twin crate, which the model's build reads, stays untouched.)
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], false, length, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌
+from std.Path use refl
+from native.List use get_elem?
+from Rattle.cat_acme_twin.specs.State use
+    AccountId, AccountR, ApproveAll, Approve, Intermediate, ApprovedLeafProfile, Applied, AuthzInvalid, AuthzR,
+    AuthzStatus, CertId, CertR, ChallengeId, ChallengeR, Config, Created201, Csr, CsrBadSignature,
+    CsrKeyProhibited, CsrNameMismatch, DenyAll, Deny, DerMismatch, EntryId, Fail, Kind, Mismatch,
+    NoReply, NoSuchId, NoToken, Ok200, OpId, OrderId, OrderInvalid, OrderPending, OrderProcessing, OrderR, OrderReady,
+    OrderStatus, OrderValid, Outcome, Problem, Reply, Stage, PrepFailed, NoSerial, ChallengeStatus,
+    ChallengeProcessing, ChallengeInvalid, Stale, State, WrongStage, accountDoesNotExist,
+    badCSR, badPublicKey, malformed, orderNotReady, phase1, rejectedIdentifier, serverInternal,
+    unauthorized
+from Rattle.cat_acme_twin.specs.Op use
+    Effect, EvaluatePolicy, FoundSignature, NotSigned, PolicyLost, PolicyResult, Produced,
+    Reconcile, Sign, SignCompleted, SignExecuted, SignNotExecuted, SignUncertain, Signed,
+    SignerDrop, SignerRun, ValidateChallenge, SignerError, SignFailed
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ByAccount, ChallengeResult, Counters, Event, Finalize, GetAccount, GetAuthz,
+    GetCert, GetChallenge, GetOrder, Input, Invalid, NewAccount, NewAccountKey, NewOrder, OpIn,
+    Operation, Request, RespondChallenge, SignerIn, Valid, bootstrap, bootstrap_state, counters,
+    counts, run, step, chain, Leaf, IssuerDer
+
+-- ---- Fixtures
+
+abbrev example_test : List ℕ
+example_test = [ 101, 120, 97, 109, 112, 108, 101, 46, 116, 101, 115, 116 ]
+
+abbrev cat_test : List ℕ
+cat_test = [ 99, 97, 116, 46, 116, 101, 115, 116 ]
+
+abbrev approve_cfg : Config
+approve_cfg = phase1 ApproveAll example_test cat_test 100000000
+
+abbrev deny_cfg : Config
+deny_cfg = phase1 DenyAll example_test cat_test 100000000
+
+abbrev s0 : State
+s0 = bootstrap_state [ 1 ] [ 2 ] [ 3 ] [ 4 ]
+
+abbrev a0 : AccountId
+a0 = record { ix = 0 }
+
+abbrev a1 : AccountId
+a1 = record { ix = 1 }
+
+abbrev o0 : OrderId
+o0 = record { ix = 0 }
+
+abbrev op0 : OpId
+op0 = record { ix = 0 }
+
+abbrev c0 : ChallengeId
+c0 = record { ix = 0 }
+
+abbrev e0 : EntryId
+e0 = record { ix = 0 }
+
+abbrev k0 : CertId
+k0 = record { ix = 0 }
+
+abbrev at' : Input → ℕ → Event
+at' i t = record { input = i; now = t }
+
+abbrev req : AcmeRequest → Input
+req q = Request q None
+
+abbrev by : AccountId → Operation → AcmeRequest
+by a op = record { principal = ByAccount a; operation = op }
+
+-- the challenge token F generated
+abbrev tok : List ℕ
+tok = [ 77 ]
+
+abbrev good_csr : Csr
+good_csr = record { der = [ 7 ]; public = [ 9 ]; names = [ example_test ] }
+
+abbrev finalize_with : Csr → Input
+finalize_with c = Request (by a0 (Finalize o0 [ 7 ])) (Some (Ok c))
+
+-- Account 0, order 0 (authz 0, challenge 0), challenge answered and validated: order 0 `ready`.
+abbrev to_ready : List Event
+to_ready = [
+  at' (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
+  at' (req (by a0 (NewOrder [ example_test ] tok))) 1000,
+  at' (req (by a0 (RespondChallenge c0))) 1001,
+  at' (ChallengeResult c0 1 Valid) 1002 ]
+
+abbrev to_policy : List Event
+to_policy = to_ready ++ [ at' (finalize_with good_csr) 1003 ]
+
+abbrev to_signing : List Event
+to_signing = to_policy ++ [ at' (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003 ]
+
+abbrev to_executed : List Event
+to_executed = to_signing ++ [
+  at' (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003, at' (OpIn (SignExecuted op0)) 1003 ]
+
+abbrev to_valid : List Event
+to_valid = to_executed ++ [ at' (OpIn (SignCompleted op0 (Signed [ 42 ] e0))) 1003 ]
+
+abbrev outcome : Config → List Event → Input → ℕ → Outcome
+outcome cfg es i t = (step cfg (run cfg s0 es) i t).2
+
+abbrev effects : Config → List Event → Input → ℕ → List Effect
+effects cfg es i t = (step cfg (run cfg s0 es) i t).1
+
+abbrev status : Config → List Event → Option OrderStatus
+status cfg es = elim (get_elem? (run cfg s0 es).orders 0) [
+    None ↦ None
+  | Some x ↦ Some x.status ]
+
+abbrev order_error : Config → List Event → Option (Option Problem)
+order_error cfg es = elim (get_elem? (run cfg s0 es).orders 0) [
+    None ↦ None
+  | Some x ↦ Some x.error ]
+
+abbrev authz_status : Config → List Event → Option AuthzStatus
+authz_status cfg es = elim (get_elem? (run cfg s0 es).authzs 0) [
+    None ↦ None
+  | Some x ↦ Some x.status ]
+
+abbrev counters_after : Config → List Event → Counters
+counters_after cfg es = counters (run cfg s0 es) op0
+
+abbrev issued_after : Config → List Event → ℕ
+issued_after cfg es = length (run cfg s0 es).issued
+
+
+abbrev ordered : List Event
+ordered = [
+  at' (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
+  at' (req (by a0 (NewOrder [ example_test ] tok))) 1000 ]
+
+abbrev pending_one : List Event
+pending_one = ordered
+
+abbrev with_b : List Event → List Event
+with_b es = es ++ [ at' (req (record { principal = NewAccountKey [ 6 ]; operation = NewAccount })) 1003 ]
+
+-- ---- Duplicate and reordered signer and sign inputs
+
+pub dup_signer_drop_after_run : outcome approve_cfg to_executed (SignerIn (SignerDrop op0)) 1003 ≡ Stale NoToken
+dup_signer_drop_after_run = refl
+
+pub reorder_not_executed_after_run : outcome approve_cfg (to_signing ++ [ at' (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003 ])
+  (OpIn (SignNotExecuted op0)) 1003 ≡ Stale Mismatch
+reorder_not_executed_after_run = refl
+
+pub reorder_completed_before_executed : outcome approve_cfg (to_signing ++ [ at' (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003 ])
+  (OpIn (SignCompleted op0 (Signed [ 42 ] e0))) 1003 ≡ Stale WrongStage
+reorder_completed_before_executed = refl
+
+pub dup_sign_executed : outcome approve_cfg to_executed (OpIn (SignExecuted op0)) 1003 ≡ Stale WrongStage
+dup_sign_executed = refl
+
+pub dup_policy_result : outcome approve_cfg to_signing (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003 ≡ Stale WrongStage
+dup_policy_result = refl
+
+pub reorder_drop_before_policy : outcome approve_cfg to_policy (SignerIn (SignerDrop op0)) 1003 ≡ Stale NoToken
+reorder_drop_before_policy = refl
+
+-- ---- Record mismatches: another operation's record, and another signature
+
+abbrev csr2 : Csr
+csr2 = record { der = [ 8 ]; public = [ 10 ]; names = [ example_test ] }
+
+abbrev o1 : OrderId
+o1 = record { ix = 1 }
+
+abbrev op1 : OpId
+op1 = record { ix = 1 }
+
+-- two orders of account 0, both finalized, approved and signed: op0's record is entry 0 and
+-- op1's is entry 1
+abbrev two_signed : List Event
+two_signed = [
+  at' (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
+  at' (req (by a0 (NewOrder [ example_test ] tok))) 1000,
+  at' (req (by a0 (NewOrder [ example_test ] tok))) 1000,
+  at' (req (by a0 (RespondChallenge c0))) 1001,
+  at' (req (by a0 (RespondChallenge (record { ix = 1 })))) 1001,
+  at' (ChallengeResult c0 1 Valid) 1002,
+  at' (ChallengeResult (record { ix = 1 }) 1 Valid) 1002,
+  at' (finalize_with good_csr) 1003,
+  at' (Request (by a0 (Finalize o1 [ 8 ])) (Some (Ok csr2))) 1003,
+  at' (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003,
+  at' (OpIn (PolicyResult op1 (Approve ApprovedLeafProfile))) 1003,
+  at' (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003,
+  at' (SignerIn (SignerRun op1 (Produced [ 43 ]))) 1003,
+  at' (OpIn (SignExecuted op0)) 1003 ]
+
+pub other_op_record : outcome approve_cfg two_signed (OpIn (SignCompleted op0 (Signed [ 43 ] (record { ix = 1 })))) 1003 ≡ Stale Mismatch
+other_op_record = refl
+
+pub other_signature : outcome approve_cfg two_signed (OpIn (SignCompleted op0 (Signed [ 43 ] e0))) 1003 ≡ Stale Mismatch
+other_signature = refl
+
+pub own_record : outcome approve_cfg two_signed (OpIn (SignCompleted op0 (Signed [ 42 ] e0))) 1003 ≡ Reply (Ok200 (OrderR o0))
+own_record = refl
+
+-- ---- Finalize by the owner and by another account, at every status
+
+pub finalize_pending_owner : outcome approve_cfg ordered (finalize_with good_csr) 1001 ≡ Reply (Fail 403 orderNotReady)
+finalize_pending_owner = refl
+
+abbrev ordered_b : List Event
+ordered_b = with_b ordered
+
+pub finalize_pending_other : outcome approve_cfg ordered_b (Request (by a1 (Finalize o0 [ 7 ])) (Some (Ok good_csr))) 1004
+  ≡ Reply (Fail 403 unauthorized)
+finalize_pending_other = refl
+
+pub finalize_ready_other : outcome approve_cfg (with_b to_ready) (Request (by a1 (Finalize o0 [ 7 ])) (Some (Ok good_csr))) 1004
+  ≡ Reply (Fail 403 unauthorized)
+finalize_ready_other = refl
+
+pub finalize_processing_other : outcome approve_cfg (with_b to_policy) (Request (by a1 (Finalize o0 [ 7 ])) (Some (Ok good_csr))) 1004
+  ≡ Reply (Fail 403 unauthorized)
+finalize_processing_other = refl
+
+pub finalize_valid_other : outcome approve_cfg (with_b to_valid) (Request (by a1 (Finalize o0 [ 7 ])) (Some (Ok good_csr))) 1004
+  ≡ Reply (Fail 403 unauthorized)
+finalize_valid_other = refl
+
+abbrev expired : List Event
+expired = to_ready ++ [ at' (req (by a0 (GetOrder o0))) 4600 ]
+
+pub finalize_invalid_owner : outcome approve_cfg expired (finalize_with good_csr) 4601 ≡ Reply (Fail 403 orderNotReady)
+finalize_invalid_owner = refl
+
+pub finalize_invalid_other : outcome approve_cfg (with_b expired) (Request (by a1 (Finalize o0 [ 7 ])) (Some (Ok good_csr))) 4601
+  ≡ Reply (Fail 403 unauthorized)
+finalize_invalid_other = refl
+
+pub finalize_unknown : outcome approve_cfg to_ready (Request (by a0 (Finalize o1 [ 7 ])) (Some (Ok good_csr))) 1003
+  ≡ Reply (Fail 404 malformed)
+finalize_unknown = refl
+
+-- ---- A corrected CSR resubmitted after badCSR
+
+abbrev corrected : List Event
+corrected = to_ready ++ [
+  at' (finalize_with (record { der = [ 7 ]; public = [ 9 ]; names = [ cat_test ] })) 1003,
+  at' (finalize_with good_csr) 1003,
+  at' (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003,
+  at' (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003,
+  at' (OpIn (SignExecuted op0)) 1003,
+  at' (OpIn (SignCompleted op0 (Signed [ 42 ] e0))) 1003 ]
+
+pub corrected_valid : status approve_cfg corrected ≡ Some OrderValid
+corrected_valid = refl
+
+pub corrected_counters : counters_after approve_cfg corrected ≡ counts 1 1 1 1 1 1
+corrected_counters = refl
+
+-- ---- Capacity boundaries (a separate fixture configuration: 1 account, 1 order, 1 outstanding)
+
+abbrev small_cfg : Config
+small_cfg = record approve_cfg { max_accounts = 1; max_orders = 1; max_outstanding = 1 }
+
+pub capacity_accounts : outcome small_cfg [ at' (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000 ]
+  (req (record { principal = NewAccountKey [ 6 ]; operation = NewAccount })) 1000 ≡ Reply (Fail 500 serverInternal)
+capacity_accounts = refl
+
+pub capacity_orders : outcome small_cfg pending_one (req (by a0 (NewOrder [ example_test ] tok))) 1000 ≡ Reply (Fail 500 serverInternal)
+capacity_orders = refl
+
+abbrev two_ready : List Event
+two_ready = [
+  at' (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
+  at' (req (by a0 (NewOrder [ example_test ] tok))) 1000,
+  at' (req (by a0 (NewOrder [ example_test ] tok))) 1000,
+  at' (req (by a0 (RespondChallenge c0))) 1001,
+  at' (req (by a0 (RespondChallenge (record { ix = 1 })))) 1001,
+  at' (ChallengeResult c0 1 Valid) 1002,
+  at' (ChallengeResult (record { ix = 1 }) 1 Valid) 1002,
+  at' (finalize_with good_csr) 1003 ]
+
+abbrev outstanding_cfg : Config
+outstanding_cfg = record approve_cfg { max_outstanding = 1 }
+
+pub capacity_outstanding : outcome outstanding_cfg two_ready (Request (by a0 (Finalize o1 [ 8 ])) (Some (Ok csr2))) 1003
+  ≡ Reply (Fail 500 serverInternal)
+capacity_outstanding = refl
+
+-- once the first operation resolves, the second finalize is accepted
+pub capacity_released : outcome outstanding_cfg (two_ready ++ [
+    at' (OpIn (PolicyResult op0 (Approve ApprovedLeafProfile))) 1003,
+    at' (SignerIn (SignerRun op0 (Produced [ 42 ]))) 1003,
+    at' (OpIn (SignExecuted op0)) 1003,
+    at' (OpIn (SignCompleted op0 (Signed [ 42 ] e0))) 1003 ])
+  (Request (by a0 (Finalize o1 [ 8 ])) (Some (Ok csr2))) 1003 ≡ NoReply
+capacity_released = refl
