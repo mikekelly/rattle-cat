@@ -1,4 +1,4 @@
-load("@rattle//bazel:rules.bzl", "rattle_library")
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
 # TEST ONLY (status: Tested). A stand-in for C's JOSE behind the frozen interface
 # (rattle-cat docs/PLAN-F.md §2.2), for stage-3 `memrun` until C lands: a simplified binary
@@ -19,4 +19,14 @@ rattle_library(
         "//app/jose_fixture:__subpackages__",
         "//tests:__subpackages__",
     ],
+    test_deps = [
+        "//app/nonce:cat_nonce",
+        "@rattle_http1//types:http1_types",
+    ],
+)
+
+rattle_test(
+    name = "cat_jose_fixture_test",
+    size = "medium",
+    crate = ":cat_jose_fixture",
 )

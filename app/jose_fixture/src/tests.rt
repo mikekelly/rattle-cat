@@ -1,0 +1,144 @@
+//! Stage-3 checks of `authenticate` over the fixture instance, with genuine ML-DSA-65
+//! signatures (FixtureEntropy): acceptance, the nonce invalidated on receipt (replay is
+//! `badNonce`; a bad signature still invalidates), AUTH-AFTER's retry, and early refusals.
+
+use crate::{FixtureJose, FixturePayloads};
+use cat_auth::{authenticate, Refusal, Route, Target};
+use cat_jose_api::{Jose, KeyLookup, SignKey};
+use cat_nonce::{FixtureNonces, NonceStore};
+use http1_types::{Field, Method, Request};
+use rattle_http_shared::keys::{Entropy, FixtureEntropy, Public65};
+use rattle_http_shared::sig::{self, LogIds};
+
+/// One account (index 0, any kid), or none.
+#[derive(Drop)]
+struct TestKeys {
+    has: bool,
+    jwk: bool,
+    key: Public65,
+}
+
+impl KeyLookup for TestKeys {
+    ghost accounts_of = { λ it k. cond it.has (Some (0, it.key)) None };
+    ghost jwk_route = { λ it. it.jwk };
+    ghost known = { λ it pk. false };
+
+    fn account(&self, _kid: &[u8]) -> Option<(usize, Public65)> {
+        if self.has { Some((0, Public65::from_bytes(self.key.to_bytes()))) } else { None }
+    }
+
+    fn expects_jwk(&self) -> bool {
+        self.jwk
+    }
+
+    fn known_key(&self, _pk: &Public65) -> bool {
+        false
+    }
+}
+
+fn bytes(s: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(s);
+    v
+}
+
+fn post(body: Vec<u8>) -> Request {
+    let mut fields = Vec::new();
+    fields.push(Field { name: bytes(b"Content-Type"), value: bytes(b"application/jose+json") });
+    Request { method: Method::Post, target: bytes(b"/acme/order/0"), fields, body }
+}
+
+const URL: &[u8] = b"https://cat.test:14000/acme/order/0";
+const KID: &[u8] = b"https://cat.test:14000/acme/acct/0";
+
+#[test]
+fn accepts_then_refuses_replay_and_bad_signature()
+    panics_only_if { ⊤ }
+{
+    let mut ids = match LogIds::take() { Some(i) => i, None => panic!() };
+    let mut setup = sig::new_log(&mut ids);
+    let mut e = FixtureEntropy::new(b"cat_auth test");
+    let k = match sig::generate_account(&mut setup, &mut e) { Some(k) => k, None => panic!() };
+    let keys = TestKeys { has: true, jwk: false, key: k.public_key() };
+    let jose = FixtureJose::new();
+    let dec = FixturePayloads::new();
+    let mut store = NonceStore::new();
+    let mut src = FixtureNonces::new(b"cat_auth nonces");
+    let route = Route { target: Target::Order(0), url: bytes(URL) };
+
+    // A POST-as-GET of the order, signed with an issued nonce: accepted.
+    let n1 = match store.issue(&mut src) { Some(n) => n, None => panic!() };
+    let rnd = match e.draw() { Some(r) => r, None => panic!() };
+    let mut client = sig::new_log(&mut ids);
+    let body = match jose.sign_jws(&mut client, &k, &n1, URL, &SignKey::Kid(bytes(KID)), b"", rnd) { Ok(b) => b, Err(_) => panic!() };
+    let req = post(body);
+    let mut d1 = sig::new_log(&mut ids);
+    assert!(store.is_outstanding(&n1));
+    assert!(authenticate(&req, &route, &mut store, &mut d1, &keys, &jose, &dec).is_ok());
+    assert!(!store.is_outstanding(&n1));
+    assert!(store.is_invalidated(&n1));
+    assert!(d1.len() == 1);
+
+    // AUTH-AFTER: the same request again (old nonce): badNonce, nothing verified.
+    let mut d2 = sig::new_log(&mut ids);
+    assert!(matches!(authenticate(&req, &route, &mut store, &mut d2, &keys, &jose, &dec), Err(Refusal::BadNonce)));
+    assert!(d2.len() == 0);
+
+    // A bad signature with a fresh nonce: unauthorized, and the nonce is invalidated anyway.
+    let n2 = match store.issue(&mut src) { Some(n) => n, None => panic!() };
+    let rnd2 = match e.draw() { Some(r) => r, None => panic!() };
+    let mut bad = match jose.sign_jws(&mut client, &k, &n2, URL, &SignKey::Kid(bytes(KID)), b"", rnd2) { Ok(b) => b, Err(_) => panic!() };
+    let len = bad.len();
+    if len == 0 {
+        panic!();
+    }
+    let last = len - 1;
+    bad[last] ^= 1;
+    let mut d3 = sig::new_log(&mut ids);
+    assert!(matches!(authenticate(&post(bad), &route, &mut store, &mut d3, &keys, &jose, &dec), Err(Refusal::Unauthorized)));
+    assert!(!store.is_outstanding(&n2));
+    assert!(store.is_invalidated(&n2));
+
+    // The retry with a fresh nonce succeeds (AUTH-AFTER's last step).
+    let n3 = match store.issue(&mut src) { Some(n) => n, None => panic!() };
+    let rnd3 = match e.draw() { Some(r) => r, None => panic!() };
+    let good = match jose.sign_jws(&mut client, &k, &n3, URL, &SignKey::Kid(bytes(KID)), b"", rnd3) { Ok(b) => b, Err(_) => panic!() };
+    let mut d4 = sig::new_log(&mut ids);
+    assert!(authenticate(&post(good), &route, &mut store, &mut d4, &keys, &jose, &dec).is_ok());
+}
+
+#[test]
+fn early_refusals_leave_the_nonce()
+    panics_only_if { ⊤ }
+{
+    let mut ids = match LogIds::take() { Some(i) => i, None => panic!() };
+    let mut setup = sig::new_log(&mut ids);
+    let mut e = FixtureEntropy::new(b"cat_auth test 2");
+    let k = match sig::generate_account(&mut setup, &mut e) { Some(k) => k, None => panic!() };
+    let keys = TestKeys { has: true, jwk: false, key: k.public_key() };
+    let jose = FixtureJose::new();
+    let dec = FixturePayloads::new();
+    let mut store = NonceStore::new();
+    let mut src = FixtureNonces::new(b"cat_auth nonces 2");
+    let n = match store.issue(&mut src) { Some(n) => n, None => panic!() };
+    let rnd = match e.draw() { Some(r) => r, None => panic!() };
+    let mut client = sig::new_log(&mut ids);
+    let body = match jose.sign_jws(&mut client, &k, &n, URL, &SignKey::Kid(bytes(KID)), b"", rnd) { Ok(b) => b, Err(_) => panic!() };
+
+    // Row 1: GET.
+    let mut get = post(bytes(body.as_slice()));
+    get.method = Method::Get;
+    let route = Route { target: Target::Order(0), url: bytes(URL) };
+    let mut d = sig::new_log(&mut ids);
+    assert!(matches!(authenticate(&get, &route, &mut store, &mut d, &keys, &jose, &dec), Err(Refusal::MethodNotAllowed)));
+    // Row 2: no Content-Type.
+    let mut bare = post(bytes(body.as_slice()));
+    bare.fields = Vec::new();
+    assert!(matches!(authenticate(&bare, &route, &mut store, &mut d, &keys, &jose, &dec), Err(Refusal::UnsupportedMediaType)));
+    assert!(store.is_outstanding(&n));
+    // Row 9: another route's URL: unauthorized, but the nonce is consumed.
+    let other = Route { target: Target::Order(0), url: bytes(b"https://cat.test:14000/acme/order/1") };
+    assert!(matches!(authenticate(&post(bytes(body.as_slice())), &other, &mut store, &mut d, &keys, &jose, &dec), Err(Refusal::Unauthorized)));
+    assert!(!store.is_outstanding(&n));
+    assert!(d.len() == 0);
+}

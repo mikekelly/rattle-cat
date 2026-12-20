@@ -317,3 +317,6 @@ impl Payloads for FixturePayloads {
         tail_if(102, p)
     }
 }
+
+#[cfg(test)]
+mod tests;
