@@ -2,7 +2,7 @@
 //! INTERFACES.md I4 "F's binding"; THEOREM.md I-5, I-6, I-7, I-D, I-L).
 //!
 //! `Ca` is the CA process's one owner of A's `State`, the production `Config`, the `Signer`
-//! (with B's intermediate serial counter), the `NonceStore`, the log ids, the per-operation
+//! (with B's intermediate serial counter), the `NonceStore`, the per-operation
 //! `VerifiedCsr`s, the committed DER per `CertId`, the challenge validation policy and the run's
 //! injection setting. `dispatch` is the only caller of A's `transition` (each call counted in
 //! `transitions`) and the only producer of HTTP responses; every response but `GET /directory`
@@ -93,12 +93,12 @@ pub enum Dispatched {
 }
 
 /// The CA.
+#[derive(Drop)]
 pub struct Ca {
     nonces: NonceStore,
     acme: State,
     cfg: Config,
     signer: Signer,
-    ids: LogIds,
     transitions: u64,
     csrs: Vec<Option<VerifiedCsr>>,
     ders: Vec<Vec<u8>>,
@@ -244,7 +244,7 @@ impl Ca {
     /// production configuration whose `issuer_not_after` is the bootstrap intermediate's.
     pub fn bootstrap<E: Entropy>(
         issuers: &mut IssuerIds,
-        mut ids: LogIds,
+        ids: &mut LogIds,
         run: &[u8; 16],
         t0: u64,
         e: &mut E,
@@ -253,7 +253,7 @@ impl Ca {
         inject: Inject,
         base: &[u8],
     ) -> Option<(Ca, Boot)> {
-        let (signer, boot) = match cat_signer::bootstrap(issuers, &mut ids, run, t0, e) {
+        let (signer, boot) = match cat_signer::bootstrap(issuers, ids, run, t0, e) {
             Some(b) => b,
             None => return None,
         };
@@ -264,7 +264,6 @@ impl Ca {
             acme: state,
             cfg,
             signer,
-            ids,
             transitions: 0,
             csrs: Vec::new(),
             ders: Vec::new(),
@@ -365,7 +364,7 @@ fn burn(issuer: &pki_x509::issue::IssuerInfo, a: pki_x509::issue::SerialAlloc) {
 /// The finalize's resolution within the dispatch (ACME.md "Within one dispatch"): the policy,
 /// then the signer, then the completion. Returns the resolving outcome and whether the policy
 /// denied.
-fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, op: OpId, clock: &mut C, e: &mut E) -> (Outcome, bool) {
+fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, ids: &mut LogIds, op: OpId, clock: &mut C, e: &mut E) -> (Outcome, bool) {
     if let Inject::BeforeReservation = ca.inject {
         ca.inject = Inject::None;
         let (fx, out, _) = step(ca, Input::OpIn(OpInput::PolicyLost(op)), clock);
@@ -437,7 +436,7 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, op: OpId, clock: &mut C, e: &mut E
         finish_auth(ca, x);
         return (out, false);
     }
-    let (_ran, _log, executed) = ca.signer.execute(&mut ca.ids, &mut ca.acme, auth, prepared, e);
+    let (_ran, _log, executed) = ca.signer.execute(ids, &mut ca.acme, auth, prepared, e);
     match executed {
         Executed::Produced(sig, entry, cert) => {
             let (fx, _, _) = step(ca, Input::OpIn(OpInput::SignExecuted(op)), clock);
@@ -643,6 +642,7 @@ fn token<S: NonceSource>(src: &mut S) -> Option<Vec<u8>> {
 /// IMF-fixdate (E's `Server::open`).
 pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
     ca: &mut Ca,
+    ids: &mut LogIds,
     req: &Request,
     date: &[u8],
     jose: &J,
@@ -681,7 +681,7 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         }
     }
     // A fresh log for this dispatch.
-    let mut log: CryptoLog = sig::new_log(&mut ca.ids);
+    let mut log: CryptoLog = sig::new_log(ids);
     let mut url = copy(ca.base.as_slice());
     url.extend_from_slice(req.target.as_slice());
     let rt = Route { target, url };
@@ -756,7 +756,7 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
     let out = match pending {
         Pending::Nothing => out,
         Pending::Policy(op) => {
-            let (o, d) = resolve(ca, op, clock, e);
+            let (o, d) = resolve(ca, ids, op, clock, e);
             denied = d;
             o
         }
