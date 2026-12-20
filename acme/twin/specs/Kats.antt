@@ -21,7 +21,7 @@ from Rattle.cat_acme_twin.specs.State use
 from Rattle.cat_acme_twin.specs.Op use
     Effect, EvaluatePolicy, FoundSignature, NotSigned, PolicyLost, PolicyResult, Produced,
     Reconcile, Sign, SignCompleted, SignExecuted, SignNotExecuted, SignUncertain, Signed,
-    SignerDrop, SignerRun, ValidateChallenge
+    SignerDrop, SignerRun, ValidateChallenge, SignerError, SignFailed
 from Rattle.cat_acme_twin.specs.Acme use
     AcmeRequest, ByAccount, ChallengeResult, Counters, Event, Finalize, GetAccount, GetAuthz,
     GetCert, GetChallenge, GetOrder, Input, Invalid, NewAccount, NewAccountKey, NewOrder, OpIn,
@@ -536,3 +536,40 @@ pub p1_sign : effects approve_cfg to_policy (OpIn (PolicyResult op0 (Approve App
         issuer = Intermediate; serial = record { value = 2 }; public = [ 9 ];
         names = [ example_test ]; not_before = 943; not_after = 87403 } }) ]
 p1_sign = refl
+
+-- ---- Signing fails definitely: the signer's call returns an error (ACME.md, 1/1/0/0/0)
+
+abbrev sign_failed : List Event
+sign_failed = to_signing ++ [
+  at (SignerIn (SignerRun op0 SignerError)) 1003, at (OpIn (SignExecuted op0)) 1003,
+  at (OpIn (SignCompleted op0 (SignFailed (record { code = 1 })))) 1003 ]
+
+pub sign_failed_reply :
+  outcome approve_cfg (to_signing ++ [ at (SignerIn (SignerRun op0 SignerError)) 1003, at (OpIn (SignExecuted op0)) 1003 ])
+    (OpIn (SignCompleted op0 (SignFailed (record { code = 1 })))) 1003 ≡ Reply (Fail 500 serverInternal)
+sign_failed_reply = refl
+
+pub sign_failed_counters : counters_after approve_cfg sign_failed ≡ counts 1 1 0 0 0 1
+sign_failed_counters = refl
+
+pub sign_failed_invalid : status approve_cfg sign_failed ≡ Some OrderInvalid
+sign_failed_invalid = refl
+
+-- a Signed completion naming the failed record is stale
+pub sign_failed_no_signed :
+  outcome approve_cfg (to_signing ++ [ at (SignerIn (SignerRun op0 SignerError)) 1003, at (OpIn (SignExecuted op0)) 1003 ])
+    (OpIn (SignCompleted op0 (Signed [] e0))) 1003 ≡ Stale Mismatch
+sign_failed_no_signed = refl
+
+-- ---- Finalize on a pending order: 403 orderNotReady, the order stays pending
+
+abbrev pending_order : List Event
+pending_order = [
+  at (req (record { principal = NewAccountKey [ 5 ]; operation = NewAccount })) 1000,
+  at (req (by a0 (NewOrder [ example_test ]))) 1000 ]
+
+pub finalize_pending : outcome approve_cfg pending_order (finalize_with good_csr) 1001 ≡ Reply (Fail 403 orderNotReady)
+finalize_pending = refl
+
+pub finalize_pending_stays : status approve_cfg (pending_order ++ [ at (finalize_with good_csr) 1001 ]) ≡ Some OrderPending
+finalize_pending_stays = refl
