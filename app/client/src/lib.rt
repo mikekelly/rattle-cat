@@ -14,23 +14,35 @@
 //! 3. It reports the outcome: `on_reply(&f.peer, reply, ...)` with the decoded reply, or
 //!    `on_lost()` when no reply came (an I/O error, a closed connection, a failed pin).
 //!
-//! What is proved (each a clause below; the trace theorems over sequences of calls are in
-//! `specs/Trace.antt`):
+//! What is proved (each a clause below; the trace theorems over runs of calls are in
+//! `specs/Trace.antt`, over the step relations `NextStep`, `ReplyStep` and `LostStep` that
+//! `next`, `on_reply` and `on_lost` ensure as their clause `step`):
 //!
 //! - **(1) One finalize.** `next` emits a finalize request only when none was emitted before
-//!   (`fin` false), and sets `fin`; nothing ever clears it.
-//! - **(2) T5-lost, I-L.** A lost finalize reply moves to `Recovering`; from there the client sends
-//!   HEAD newNonce, then POST-as-GET of the same order while it is `processing`, then POST-as-GET
-//!   of the certificate URL from that order, and nothing else; any other outcome stops it.
+//!   (`fin` false), and sets `fin`; nothing clears it (`once`). Trace: `fin-once`, `fin-none`.
+//! - **(2) T5-lost, I-L.** A lost finalize reply (`on_lost`, or a reply from an unpinned
+//!   connection) moves to `Recovering`. Trace: `t5-lost`: every later run sends a prefix of HEAD
+//!   newNonce, POST-as-GET of the order (repeated), POST-as-GET of the certificate, and nothing
+//!   else (`recovery-no-finalize`); step: the order is polled again only after a `processing`
+//!   reply (`polled`), the certificate URL is from O's `valid` order (`certificate`).
 //! - **(3) `Downloaded(D, K, O)`** is entered only from a 200 reply to the POST-as-GET of O's
-//!   certificate URL whose body decodes to exactly two certificates that B's `validate_server`
-//!   accepts under the run anchor for `example.test`, with leaf key K.
-//! - **(4) `Installed(D)`** only from `Downloaded(D, K, O)`, with that chain and K moved out.
-//! - **(5) T5-deny's origin guard.** `403 unauthorized` on finalize, or an `invalid` order or
-//!   authorization, stops the client; a stopped client never installs.
+//!   certificate URL on a pinned connection, whose body the strict PEM decoder makes exactly two
+//!   certificates that B's `validate_server` accepts under the run anchor for `example.test`,
+//!   with B's `check_enrolled` for D and K (`downloaded`; the invariant `ok` keeps the facts).
+//! - **(4) `Installed(D)`** only from `Downloaded(D, K, O)`, with that chain and K (its seed) moved
+//!   out (`install`).
+//! - **(5) T5-deny's origin guard.** `403 unauthorized` on finalize, or an `invalid` order, stops
+//!   the client (`denied`, `invalid`). Trace: `stopped-final`: a stopped client sends nothing and
+//!   installs nothing.
 //! - **(6) The pin.** A reply is acted on only if its connection's validated peer is the bootstrap
 //!   leaf (`check_enrolled(peer, bootstrap_der, bootstrap_public)`), validated for `cat.test`
-//!   under the run anchor; otherwise it is a lost reply.
+//!   under the run anchor (`pinned`); otherwise it is a lost reply (`unpinned`). `sign` refuses
+//!   an unpinned peer.
+//!
+//! Choices: a `badNonce` is retried once only before finalize; finalize is never retried, and a
+//! `badNonce` or any refusal after it fails closed (so (1) holds of requests, not only of accepted
+//! ones). A `5xx` finalize reply polls the order (ACME.md "Signing outcome uncertain"). Any other
+//! lost reply stops the client: progress is not claimed.
 
 #![targets("x86_64-linux")]
 
