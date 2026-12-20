@@ -9,14 +9,62 @@ CA Testing: the tracer bullet of the [rattle-http](../rattle-http) programme, wr
 3. A fresh authenticated connection gets `GET /health`.
 4. The run leaves evidence of which boundaries it actually crossed with checked code.
 
-**Status, 20 December 2026: Wave 0.**
+**Status, 20 December 2026: Wave 1 (A's model; F's harness).**
 
-- Present: the three acceptance cases, as correlated checks over run evidence; evidence schema v1 with its validator; and the launcher that will run the real drivers.
-- Running against fixtures only: the harness. **No component is built, and no fixture can satisfy an integration case.**
+- **A, the ACME model:** an AnTT twin of the lifecycle (`acme/twin`), its history laws H1–H12 and
+  RETRY over every finite input sequence (`acme/laws`), and a Rattle `transition` proved equal to
+  the twin's `step` (`acme/model`), driven by the proved driver `cli:acmecli`. Claims below.
+- **F:** the acceptance cases, evidence schema v1 and its validator, and the launcher with the
+  build manifest (B4). No `ca` or `enroll` driver exists yet, so **no fixture can satisfy an
+  integration case.**
+- The plan is `docs/PLAN.md` (revision 3); Astra's reviews and their dispositions are in
+  `docs/REVIEWS.md`. **A0 (the transition table) is not yet released by Astra.**
 - Not pushed.
 
 The frozen design is in rattle-http's `docs/`. The theorem these cases test is
 `docs/THEOREM.md`, and the observable ACME behaviour is in `docs/ACME.md`.
+
+## Workstream A: the ACME model (Wave 1)
+
+**Reproduce.** `../rattle-http/tools/slice-lock 8-15 -- bash -c 'bazel build //acme/twin:cat_acme_twin
+//acme/laws:cat_acme_laws //acme/model:cat_acme //cli:acmecli 9>&-'` (exit 0), then
+`python3 -I tests/acme_traces.py` and `python3 -I tests/mutations.py --check`. Compiler
+`f33002fb…47e0` (Rattle `3237c14`). The driver `bazel-bin/cli/acmecli` links the laws crate, so the
+laws are in its verdict's closure. The traces use fixture keys and an explicit fixture clock; no
+entropy is involved.
+
+| Claim | Status | Where |
+|---|---|---|
+| The twin is the transition table of `docs/PLAN.md` §A.4, from RFC 8555 and ACME.md | **Reviewed** (worker T, `docs/SPEC-REVIEW.md` §A; Astra A-R1/A-R2 on revisions 1–2) | `acme/twin/specs/*.antt` |
+| Known-answer traces of the twin (success, deny, lost reply, overlapping finalize, uncertain, expiry, every injection point applicable to A, refusals, overflow) | **Proved** (kernel evaluation) | `acme/twin/specs/Kats.antt`, `OpKats.antt`, `acme/laws/specs/Traces.antt` |
+| H1: per op and per order, `commits ≤ signatures ≤ sign_successes ≤ sign_actions ≤ sign_effects_emitted ≤ 1`, `acks ≤ sign_actions`; two ops never share an order | **Proved**, with `sign_actions` counted from the signer's `Invoked` records (A-CR1). **H1 under frozen I4's literal reading: Open** until A-CR1 is approved | `Laws.antt` `H1`, `H1-order`, `op-unique` |
+| H2: unique `(issuer, serial)` across bootstrap and ACME; `Sign` only with a fresh serial and the reservation it creates; tokens once | **Proved** | `H2-unique`, `H2-sign-fresh`, `H2-reservation`, `H2-tokens` |
+| H3: stale, duplicate and reordered inputs are no-ops, both directions | **Proved** | `Steps.antt` |
+| H4: `Uncertain` never re-signs; exactly one matching ok record; resolved only by that `FoundSignature`; `NotSigned` never accepted after execution | **Proved** | `H4-*`, `resolve-step` |
+| H5: a `valid` order (and a successful finalize reply) implies one commit of `Cert(reservation.tbs, sig)` with its exact ok record | **Proved** | `H5`, `H5-exact`, `H5-reply` |
+| H6: committed facts immutable, counters monotone, `valid` stays `valid` | **Proved** | `H6`, `H6-monotone` |
+| H7: a `Sign` implies the accepted finalize (owner, `ready`, payload DER, names, key, authorizations) and the later accepted `Approve`, in the input sequence | **Proved** | `H7`, `H7-history` |
+| H8: under `DenyAll` no op ever emits `Sign`; invalid-by-denial ⇔ an accepted `Deny` | **Proved** | `H8-*` |
+| H9: ownership before any status; replies only to owners | **Proved** | `Steps.antt`, `Accept.antt` |
+| H10: finalize on a non-ready owned order, and `badCSR`, change nothing | **Proved** | `H10-*` |
+| H11: staged key sets | **Proved** | `H11`, `H11-append-only` |
+| H12: `cat.test` reserved; ACME issues only for the allowed name | **Proved** (for every configuration) | `H12`, `Accept.H12-refused` |
+| RETRY (A's side of `badNonce` retry) | **Proved** for timed A inputs | `Retry.antt` |
+| `badNonce` retry composition (refusal isolation, single-use nonces, the same logical request) | **Open** (F's `authenticate` and `NonceStore`, Waves 3–4) | PLAN.md §A.5 |
+| The Rattle `transition` equals the twin's `step` on every representable timed A input; the signer stand-in equals `step` on `SignerIn`; `SignAuthorization` is linear | **Proved** | `acme/model/src/acme.rt`, `op.rt`, `lib.rt` |
+| The driver runs the acceptance traces through the proved transition and reproduces the twin's known answers | **Tested only** | `tests/acme_traces.py` on `bazel-bin/cli/acmecli` |
+| Planted bugs: 9 in the twin (and the revision-3 additions), m1–m9 in the implementation | **Tested only** (each refused by a proof goal; none caught by neither) | `tests/mutations.py`, `docs/PROOFS.md` §A.2–A.3 |
+| Signer simulation, issuer binding, verified-input provenance, configured policy, production configuration (PLAN.md §A.10) | **Open** (F; B for B-CR1/B-CR5 sign-off) | PLAN.md §A.10 |
+| Wire rendering of §R and the exact T5-lost recovery at the HTTP level | **Open** (F, Wave 3) | PLAN.md §R |
+
+**Crypto boundaries.** A's model has none of its own: `VerifiedCsr`, `JwsVerified` and the signer's
+production record are A-local abstractions. Their O1/O2/O3 discharge (I1's wrappers, H-WRAP-VERIFY,
+H-WRAP-SIGN, H-MLDSA-*) is claimed where F binds them (Waves 3–4), never here.
+
+**What is not claimed.** Nothing about bytes on the wire, JWS, nonces, CSR or certificate encoding,
+or signing; no process-level theorem (F's drivers do not exist yet); no uniqueness across restarts;
+no progress; A-CR1, A-CR2 and A-CR3 are proposals, and B-CR1, B-CR4, B-CR5 and B-CR6, which the
+twin follows, await sign-off.
 
 ## Commands
 
