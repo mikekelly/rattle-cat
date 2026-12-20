@@ -704,6 +704,43 @@ impl<J: Jose> World<J> {
             let _ = self.send(req, out);
             return true;
         }
+        if cmd == b"crossed" {
+            // What the last dispatch crossed (cat_dispatch::Crossed, CR-9 #3).
+            let c = self.ca.crossed();
+            out.extend_from_slice(b"crossed auth=");
+            out.push(if c.authenticated { b'1' } else { b'0' });
+            out.extend_from_slice(b" csr=");
+            out.push(if c.csr_verified { b'1' } else { b'0' });
+            out.extend_from_slice(b" transitions=");
+            cat_wire::text::push_decimal(out, c.transitions);
+            out.extend_from_slice(b" signer=");
+            cat_wire::text::push_decimal(out, c.signer_runs);
+            out.extend_from_slice(b" leaves=");
+            cat_wire::text::push_decimal(out, c.leaves);
+            return true;
+        }
+        if cmd == b"variant" {
+            // A signed POST-as-GET of PATH sent as GET (`get`, ACME.md row 1) or with another
+            // media type (`ctype`, row 2).
+            let kind = match arg(1) { Some(k) => k, None => return false };
+            let path = match arg(2) { Some(p) => p, None => return false };
+            let mut req = match self.post_request(path, b"") { Some(r) => r, None => return false };
+            if kind == b"get" {
+                req.method = Method::Get;
+                req.body = Vec::new();
+                req.fields.retain(|f| f.name.as_slice() != b"Content-Length" && f.name.as_slice() != b"Content-Type");
+            } else if kind == b"ctype" {
+                for f in req.fields.iter_mut() {
+                    if f.name.as_slice() == b"Content-Type" {
+                        f.value = copy(b"application/json");
+                    }
+                }
+            } else {
+                return false;
+            }
+            let _ = self.send(req, out);
+            return true;
+        }
         if cmd == b"counters" {
             let o = match arg(1).and_then(decimal) { Some(n) => n as usize, None => return false };
             let c = cat_acme::view::counters(self.st(), cat_acme::OpId { ix: o });

@@ -62,6 +62,21 @@ pub enum Validation {
     AlwaysInvalid,
 }
 
+impl Validation {
+    /// The test validation policy's decision for one challenge, given the expected key
+    /// authorization (PROFILE.md "Challenge": "The test validation policy receives the expected
+    /// key authorization and returns valid or invalid"). The phase-1 policies are simulated, as
+    /// Pebble's always-valid mode, and fetch nothing (D-A1); they receive it all the same, so a
+    /// fetching policy would decide from it.
+    pub fn validate(&self, key_authorization: &Option<Vec<u8>>) -> Validity {
+        let _expected = key_authorization;
+        match self {
+            Validation::AlwaysValid => Validity::Valid,
+            Validation::AlwaysInvalid => Validity::Invalid,
+        }
+    }
+}
+
 /// ACME.md's failure injection points; `None` for a run without one. Each fires once, on its
 /// operation (`challenge_validation` on the challenge acknowledgement, every other point on the
 /// finalize request), and is then disarmed.
@@ -90,6 +105,43 @@ pub enum Path {
     Refused(Refusal),
     /// Authenticated; A decided the reply.
     Decided,
+}
+
+/// What one dispatch crossed successfully (CR-9 #3; INTERFACES.md I5's success path): the
+/// operation-specific observations the driver credits, reset at the start of every dispatch.
+/// `authenticated`: `authenticate` returned `Ok` (by its contract, C's `verify_jws` returned `Ok`
+/// with an ok `Jws` entry appended to this dispatch's log); `csr_verified`: B's `verify_csr`
+/// returned `Ok`; `transitions`: A `transition` calls made; `signer_runs`: signer executions
+/// (`Invoked` appended to A's history); `leaves`: ok production records appended (`issue_leaf`
+/// produced a certificate).
+#[derive(Drop, Clone, Copy)]
+pub struct Crossed {
+    pub authenticated: bool,
+    pub csr_verified: bool,
+    pub transitions: u64,
+    pub signer_runs: u64,
+    pub leaves: u64,
+}
+
+impl Model for Crossed {
+    ghost Value = { Bool × Bool × ℕ × ℕ × ℕ };
+    ghost Crossed = { λ authenticated csr_verified transitions signer_runs leaves. (authenticated, csr_verified, transitions, signer_runs, leaves) };
+}
+
+/// `a - b`, or 0 below.
+#[total]
+fn since(a: u64, b: u64) -> u64
+    ensures { result ≡ a - b }
+{
+    if a >= b { a - b } else { 0 }
+}
+
+/// Nothing crossed.
+#[total]
+fn nothing() -> Crossed
+    ensures { result ≡ (false, false, 0, 0, 0) }
+{
+    Crossed { authenticated: false, csr_verified: false, transitions: 0, signer_runs: 0, leaves: 0 }
 }
 
 /// What one dispatch produced.
@@ -144,6 +196,7 @@ pub struct Ca {
     core: Option<Core>,
     transitions: u64,
     csrs: Vec<Option<VerifiedCsr>>,
+    crossed: Crossed,
     validation: Validation,
     inject: Inject,
     base: Vec<u8>,
@@ -346,6 +399,7 @@ impl Ca {
             core: Some(core),
             transitions: 0,
             csrs: Vec::new(),
+            crossed: nothing(),
             validation,
             inject,
             base: copy(base),
@@ -396,6 +450,16 @@ impl Ca {
             Some(c) => obs::issuers_of(&c.pair.acme),
             None => Vec::new(),
         }
+    }
+
+    /// What the last dispatch crossed successfully (CR-9 #3): the driver credits its
+    /// `authenticate`, `verify_jws`, `verify_csr`, `transition`, `signer` and `issue_leaf` items
+    /// from this alone, after each `dispatch` call (`dispatch`'s clauses `quiet`, `ordered`,
+    /// `counted`, `runs`).
+    pub fn crossed(&self) -> Crossed
+        ensures { result ≡ self.now.crossed }
+    {
+        self.crossed
     }
 
     /// The number of `transition` calls so far.
@@ -865,6 +929,7 @@ fn respond<S: NonceSource>(nonces: &mut NonceStore, base: &[u8], src: &mut S, r:
     ensures one { (resp : msg.Response) (p : _) → result ≡ types.Dispatched.Response resp p → specs.nonce_count resp.fields ≡ 1 }
     ensures path { (resp : msg.Response) (p : _) → result ≡ types.Dispatched.Response resp p → p ≡ path }
     ensures never_lost { (resp : msg.Response) (p : _) → result ≡ types.Dispatched.Undelivered resp p → ⊥ }
+    ensures not_faulted { result ≡ types.Dispatched.Faulted → ⊥ }
 {
     match finish(nonces, src, r, base, date) {
         Some(resp) => Dispatched::Response(resp, path),
@@ -897,13 +962,13 @@ fn is_challenge(t: Target) -> bool {
 
 /// `after_nonce_invalidate`: ACME.md rows 4–5 only (the nonce consumed now), then the request is
 /// dropped with no further check.
-fn consume_only<J: Jose>(ca: &mut Ca, req: &Request, jose: &J) {
+fn consume_only<J: Jose>(nonces: &mut NonceStore, req: &Request, jose: &J) {
     let text = match jose.decode_protected(req.body.as_slice()) {
         ProtectedNonce::Nonce(t) => t,
         _ => return,
     };
     if let Some(n) = jose.nonce_bytes(text.as_slice()) {
-        let _ = ca.nonces.consume(&n);
+        let _ = nonces.consume(&n);
     }
 }
 
@@ -951,7 +1016,36 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
     ensures one_nonce_lost {
         (resp : msg.Response) (p : _) → result ≡ types.Dispatched.Undelivered resp p → specs.nonce_count resp.fields ≡ 1
     }
+    // (g) Success observations (CR-9 #3, I5): the directory, newNonce, an injected drop and every
+    // `authenticate` refusal cross nothing; CSR verification and transitions come only after
+    // authentication; `transitions` is the number of `transition` calls this dispatch made (each
+    // call counts once, `step`), `signer_runs` the `Invoked` entries and `leaves` the ok
+    // production records it appended to A's state.
+    ensures quiet {
+        (resp : msg.Response) (p : _) → result ≡ types.Dispatched.Response resp p
+        → (p ≡ types.Path.Directory) ⊎ (p ≡ types.Path.NewNonce) ⊎ ((r : _) × (p ≡ types.Path.Refused r))
+        → ca.new.crossed ≡ (false, false, 0, 0, 0)
+    }
+    ensures quiet_fault { result ≡ types.Dispatched.Faulted → ca.new.crossed ≡ (false, false, 0, 0, 0) }
+    ensures ordered {
+        (ca.new.crossed.1 ≡ true → ca.new.crossed.0 ≡ true) × ((ca.new.crossed.2 ≡ 0) ⊎ (ca.new.crossed.0 ≡ true))
+    }
+    ensures counted { ca.new.crossed.2 ≡ ca.new.transitions - ca.old.transitions }
+    ensures runs {
+        elim ca.old.core [
+          None ↦ ⊤
+        | Some c ↦ elim ca.new.core [
+            None ↦ ⊤
+          | Some c2 ↦ (ca.new.crossed.3 ≡ specs.count_invoked c2.pair.acme.history - specs.count_invoked c.pair.acme.history)
+                     × (ca.new.crossed.4 ≡ specs.count_ok c2.pair.acme.records - specs.count_ok c.pair.acme.records) ] ]
+    }
 {
+    ca.crossed = nothing();
+    let t0 = ca.transitions;
+    let (r0, l0) = match &ca.core {
+        Some(c) => (obs::invoked_in(&c.pair.acme), obs::ok_in(&c.pair.acme)),
+        None => (0, 0),
+    };
     let (target, cursor) = match route(req.target.as_slice()) {
         Endpoint::Directory => {
             return match get_or_head(req.method) {
@@ -977,7 +1071,7 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         }
         if let Inject::AfterNonceInvalidate = ca.inject {
             ca.inject = Inject::None;
-            consume_only(ca, req, jose);
+            consume_only(&mut ca.nonces, req, jose);
             return Dispatched::Faulted;
         }
     }
@@ -994,6 +1088,8 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         Err(r) => return respond(&mut ca.nonces, ca.base.as_slice(), src, render::refusal(r), date, Path::Refused(r)),
         Ok(a) => a,
     };
+    ca.crossed.authenticated = true;
+    let mut csr_ok = false;
     let core = match ca.core.take() {
         Some(c) => c,
         None => return respond(&mut ca.nonces, ca.base.as_slice(), src, render::internal(), date, Path::Early),
@@ -1040,6 +1136,7 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
                     let prohibited = cat_acme::view::known_keys(&core.pair.acme);
                     match pki_csr::verify_csr(&mut log, der.as_slice(), name.as_slice(), prohibited.as_slice()) {
                         Ok(v) => {
+                            csr_ok = true;
                             let i = finalize_input(&log, who, o, der, &v);
                             vcsr = Some(v);
                             i
@@ -1079,17 +1176,15 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         }
         Pending::Validate(c, n, tok, key) => {
             // The key authorization that the validation policy receives (PROFILE.md "Challenge";
-            // C's thumbprint): the simulated policies decide without it (D-A1).
-            ca.key_authorization = cat_wire::key_authorization(tok.as_slice(), key.as_slice());
+            // C's thumbprint), passed to it explicitly (D-A1); kept for the driver's check.
+            let ka = cat_wire::key_authorization(tok.as_slice(), key.as_slice());
             let v = if let Inject::ChallengeValidation = ca.inject {
                 ca.inject = Inject::None;
                 Validity::Invalid
             } else {
-                match ca.validation {
-                    Validation::AlwaysValid => Validity::Valid,
-                    Validation::AlwaysInvalid => Validity::Invalid,
-                }
+                ca.validation.validate(&ka)
             };
+            ca.key_authorization = ka;
             let (core, _, _) = step_plain(core, &mut ca.transitions, Input::ChallengeResult(c, n, v), clock);
             (core, out)
         }
@@ -1108,6 +1203,13 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
             render::reply(&core.pair.acme, ca.base.as_slice(), r, location, cursor, denied, cert)
         }
         _ => render::internal(),
+    };
+    ca.crossed = Crossed {
+        authenticated: true,
+        csr_verified: csr_ok,
+        transitions: since(ca.transitions, t0),
+        signer_runs: since(obs::invoked_in(&core.pair.acme), r0),
+        leaves: since(obs::ok_in(&core.pair.acme), l0),
     };
     ca.core = Some(core);
     let lost = match (ca.inject, target, out) {

@@ -340,3 +340,11 @@ pub fn history(s: &State) -> &[crate::HistEntry]
 {
     s.history.as_slice()
 }
+
+/// The signer's production records, read-only (F's success observations: ok records appended).
+#[total]
+pub fn records(s: &State) -> &[crate::SignRecord]
+    ensures { result.now ≡ s.now.records }
+{
+    s.records.as_slice()
+}

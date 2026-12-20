@@ -8,7 +8,7 @@ from RattleGenerated.Prelude use
 from native.List use get_elem?
 from Rattle.cat_acme_twin.specs.State use
     State, Order, Decision, Approve, Deny, Issued, IssuerId, Root, Intermediate, Origin, Bootstrap, Acme,
-    HistEntry, Invoked, NotInvoked, issuer_eqb
+    HistEntry, Invoked, NotInvoked, issuer_eqb, SignRecord
 from Rattle.cat_acme_twin.specs.Acme use Counters, counters
 from Rattle.cat_dispatch.specs.Trail use ophase
 
@@ -133,3 +133,11 @@ obs_from-step s xs i o h =
   let a : drop i xs ≡ o ∷ drop (i + 1) xs = drop_next xs i h in
   let c : suc i ≡ i + 1 = omega in
   rw (a, c) refl
+
+abbrev pub count_ok : List SignRecord → ℕ
+count_ok [] = 0
+count_ok (r ∷ rs) = cond r.ok (suc (count_ok rs)) (count_ok rs)
+
+pub count_ok-le : (rs : List SignRecord) → count_ok rs ≤ length rs
+count_ok-le [] = omega
+count_ok-le (r ∷ rs) = grind (count_ok-le rs)

@@ -34,10 +34,10 @@ from Rattle.cat_dispatch.crate.needs use
 from Rattle.cat_dispatch.crate.needs use trail-diff-loop-i-preserved-goal, obs-op_at-returns-goal, obs-orders_of-loop-i-preserved-goal
 from native.List use get_elem?-eq-none
 from Rattle.cat_dispatch.specs.Trail use dl, emit, dl-step-in, dl-step-out
-from Rattle.cat_dispatch.specs.Obs use count_issued-le, count_boot-le, count_invoked-le, obs_from-step
+from Rattle.cat_dispatch.specs.Obs use count_issued-le, count_boot-le, count_invoked-le, count_ok-le, obs_from-step
 from RattleGenerated.Prelude use drop, ◌++◌, ◌+◌, ◌<◌, ◌≤◌, length
 
-pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc, nonce_count-append, count_issued-le, count_boot-le, count_invoked-le)
+pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc, nonce_count-append, count_issued-le, count_boot-le, count_invoked-le, count_ok-le)
 
 pub impl-KeyLookup-for-Keys-account-returns-then-bytes_eq {𝓁} : impl-KeyLookup-for-Keys-account-returns-then-bytes_eq-goal {𝓁}
 impl-KeyLookup-for-Keys-account-returns-then-bytes_eq known =

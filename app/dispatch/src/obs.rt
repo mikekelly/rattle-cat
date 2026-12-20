@@ -4,7 +4,7 @@
 
 use core::marker::Model;
 use cat_acme::view::Counters;
-use cat_acme::{Decision, HistEntry, Issued, IssuerId, Op, OpId, Order, Origin, State};
+use cat_acme::{Decision, HistEntry, Issued, IssuerId, Op, OpId, Order, Origin, SignRecord, State};
 
 ghost { from native.List use get_elem? };
 use cat_acme::op::copy;
@@ -291,4 +291,33 @@ pub fn issuers_of(s: &State) -> Vec<IssuerObservation>
         acme_sign_actions: count_invoked(cat_acme::view::history(s)),
     });
     out
+}
+
+#[total]
+fn count_ok(rs: &[SignRecord]) -> usize
+    ensures { result ≡ specs.count_ok rs.now }
+{
+    let mut n: usize = 0;
+    for r in rs {
+        if r.ok {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// The `Invoked` entries of A's signer history (signer executions so far).
+#[total]
+pub fn invoked_in(s: &State) -> u64
+    ensures { result ≡ specs.count_invoked s.now.history }
+{
+    count_invoked(cat_acme::view::history(s)) as u64
+}
+
+/// The ok production records of A's state (certificates produced so far).
+#[total]
+pub fn ok_in(s: &State) -> u64
+    ensures { result ≡ specs.count_ok s.now.records }
+{
+    count_ok(cat_acme::view::records(s)) as u64
 }

@@ -5,8 +5,8 @@ from Rattle.cat_dispatch.crate.given use
     impl-KeyLookup-for-Keys-account-given, impl-KeyLookup-for-Keys-known_key-given,
     trail-acct_ph-given, trail-ord_ph-given, trail-authz_ph-given, trail-chal_ph-given, trail-res_ph-given,
     trail-diff-given, trail-append_bounded-given,
-    obs-names_of-given, obs-orders_of-given, obs-count_issued-given, obs-count_boot-given, obs-count_invoked-given
-from Rattle.cat_dispatch.specs.Obs use obs_from, count_issued, count_boot, count_invoked
+    obs-names_of-given, obs-orders_of-given, obs-count_issued-given, obs-count_boot-given, obs-count_invoked-given, obs-count_ok-given
+from Rattle.cat_dispatch.specs.Obs use obs_from, count_issued, count_boot, count_invoked, count_ok
 from Rattle.cat_dispatch.specs.Trail use acct_ph, ord_ph, authz_ph, chal_ph, res_ph, dl, TRAIL_MAX
 from RattleGenerated.Prelude use take, ◌++◌, ◌+◌
 from Rattle.cat_dispatch.specs.Dispatch use find_kid, known_in
@@ -81,4 +81,9 @@ abbrev pub obs-count_invoked {𝓁} : obs-count_invoked-given {𝓁, _}
 obs-count_invoked = record {
   loop-h = λ now. (now.n + count_invoked now.h-iterator ≡ count_invoked now.hs.now)
     × (count_invoked now.hs.now ≤ length now.hs.now);
+}
+
+abbrev pub obs-count_ok {𝓁} : obs-count_ok-given {𝓁, _}
+obs-count_ok = record {
+  loop-r = λ now. (now.n + count_ok now.r-iterator ≡ count_ok now.rs.now) × (count_ok now.rs.now ≤ length now.rs.now);
 }

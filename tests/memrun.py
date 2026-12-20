@@ -226,6 +226,30 @@ SCENARIOS["c_cr4"] = ("approve valid none", READY + [
 ])
 C_ONLY = {"c_cr4"}
 
+# CR-9 #3: what each dispatch crossed (Ca::crossed), the only source of the `ca` driver's
+# authenticate, verify_jws, verify_csr, transition, signer and issue_leaf items. A method, media
+# type or nonce refusal crosses nothing (no verify_jws); a finalize refused at row 12, before B's
+# CSR verification, crosses no verify_csr; B's refusal crosses authenticate and a transition, not
+# verify_csr.
+SCENARIOS["crossed"] = ("approve valid none", READY + [
+    ("crossed", "crossed auth=1 csr=0 transitions=1 signer=0 leaves=0"),
+    ("prev-nonce", "prev-nonce"),
+    ("order 0", "400 badNonce nonce=yes detail=bad or missing nonce"),
+    ("crossed", "crossed auth=0 csr=0 transitions=0 signer=0 leaves=0"),
+    ("variant get /acme/order/0", "405 *"),
+    ("crossed", "crossed auth=0 csr=0 transitions=0 signer=0 leaves=0"),
+    ("variant ctype /acme/order/0", "415 *"),
+    ("crossed", "crossed auth=0 csr=0 transitions=0 signer=0 leaves=0"),
+    ("post /acme/order/0/finalize {\"csr\":\"AB\"}", "400 malformed nonce=yes detail=malformed request"),
+    ("crossed", "crossed auth=0 csr=0 transitions=0 signer=0 leaves=0"),
+    ("post /acme/order/0/finalize {\"csr\":\"AAAA\"}", "400 badCSR *"),
+    ("crossed", "crossed auth=1 csr=0 transitions=1 signer=0 leaves=0"),
+    ("finalize 0 example.test", VALID),
+    ("crossed", "crossed auth=1 csr=1 transitions=4 signer=1 leaves=1"),
+    ("directory", f"200 nonce=no newNonce={BASE}/acme/new-nonce"),
+    ("crossed", "crossed auth=0 csr=0 transitions=0 signer=0 leaves=0"),
+])
+
 # Stage 3 with F's ACME client (cat_client, S6) driving the exchange (memrun `client`): the
 # success, deny and lost_reply traces end to end, and the client's guards.
 CLIENT_OK = "client nonce:200 new-account:201 new-order:201 authz:200 respond:200 authz:200"
