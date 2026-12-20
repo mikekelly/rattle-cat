@@ -1,5 +1,5 @@
 {
-  "comment": "The launcher's configuration (acceptance/run.py --provider command). F fills in the verdict paths when the drivers exist. Each driver is started directly from its Bazel verdict output (in Rattle that output is the compiled executable). Driver protocol: rattle-cat README, 'Driver protocol'.",
+  "comment": "The launcher's configuration (acceptance/run.py --provider command). F fills in the verdict paths when the drivers exist. Each driver is started directly from its Bazel verdict output (in Rattle that output is the compiled executable). Driver protocol: rattle-cat README, 'Driver protocol'. Run it only through rattle-http/tools/slice-lock, which sets RATTLE_SLICE.",
   "ca": {
     "verdict": "bazel-bin/app/ca.verdict"
   },
@@ -12,7 +12,8 @@
     "rattle-pki",
     "rattle-jose",
     "rattle-tls",
-    "rattle-http1"
+    "rattle-http1",
+    "rattle-sha2-sha256"
   ],
   "external_checks": true,
   "timeout_s": 600,

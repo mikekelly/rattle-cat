@@ -208,7 +208,7 @@ class CaseChecks(unittest.TestCase):
                            "status": 403, "problem": "orderNotReady", "post_as_get": False,
                            "version": "HTTP/1.1", "delivered": True})
         ev["connections"] += [dict(c, conn_id="c40012") for c in ev["connections"][:2]]
-        self.assertIn("exactly_one_finalize_and_it_was_lost", self.failures("lost_reply", ev))
+        self.assertIn("exactly_one_finalize_post_and_it_was_lost", self.failures("lost_reply", ev))
 
     def test_transition_that_skips_a_state_fails(self):
         ev = load("success")
@@ -221,6 +221,72 @@ class CaseChecks(unittest.TestCase):
             if c["role"] == "enrolled_leaf":
                 c["serial_hex"] = "01"
         self.assertIn("h2_serial_reused", self.failures("success", ev))
+
+
+class AstraReReviewExamples(unittest.TestCase):
+    """The W0-R2 §3 B6 traces, each of which passed revision 2's checks. Each must now be refused."""
+
+    def refused(self, case, ev, code=None):
+        r = evaluate(case, ev)
+        self.assertIsNone(r.error, r.error)
+        self.assertFalse(r.trace.ok, f"{case}: accepted")
+        if code:
+            self.assertIn(code, " ".join(r.trace.failures))
+
+    def test_success_with_undelivered_download_or_health(self):
+        for route in ("/acme/cert/{id}", "/health"):
+            ev = load("success")
+            for h in ev["http"]:
+                if h["route"] == route:
+                    h["delivered"] = False
+            self.refused("success", ev)
+
+    def test_success_without_non_order_transitions(self):
+        ev = load("success")
+        ev["acme"]["transitions"] = [t for t in ev["acme"]["transitions"] if t["resource"] == "order"]
+        self.refused("success", ev, "missing_lifecycle_transition")
+
+    def test_success_with_another_anchor(self):
+        ev = load("success")
+        for c in ev["connections"]:
+            if "identity" in c:
+                c["identity"]["anchor_spki_sha256"] = OTHER
+        self.refused("success", ev, "client_anchor_is_not_the_run_root")
+
+    def test_success_with_root_and_intermediate_sharing_a_serial(self):
+        ev = load("success")
+        for c in ev["credentials"]:
+            if c["role"] in ("root", "intermediate"):
+                c["serial_hex"] = "01"
+        self.refused("success", ev, "h2_serial_reused")
+
+    def test_lost_reply_with_post_or_undelivered_fresh_nonce(self):
+        for change in ({"method": "POST"}, {"delivered": False}):
+            ev = load("lost_reply")
+            for h in ev["http"]:
+                if h["route"] == "/acme/new-nonce" and h["seq"] > 8:
+                    h.update(change)
+            self.refused("lost_reply", ev, "recovery_not_fresh_nonce_then_poll_then_download")
+
+    def test_lost_reply_with_get_finalize_or_denied_valid_order(self):
+        ev = load("lost_reply")
+        for h in ev["http"]:
+            if h["route"] == "/acme/order/{id}/finalize":
+                h["method"] = "GET"
+        self.refused("lost_reply", ev)
+        ev = load("lost_reply")
+        ev["acme"]["orders"][0]["policy"] = "deny"
+        self.refused("lost_reply", ev)
+
+    def test_acme_order_for_the_reserved_bootstrap_name(self):
+        ev = load("success")
+        ev["acme"]["orders"].append(dict(ev["acme"]["orders"][0], id="o2", identifiers=["cat.test"],
+                                         final_status="pending", policy="none", sign_effects_emitted=0,
+                                         sign_actions=0, sign_successes=0, signatures=0, commits=0))
+        ev["acme"]["orders"][1].pop("cert_der_sha256", None)
+        ev["acme"]["transitions"].append({"seq": 99, "resource": "order", "id": "o2", "from": "none",
+                                          "to": "pending", "cause": "new_order"})
+        self.refused("success", ev, "h12_acme_order_for_reserved_name")
 
 
 FAKE_DRIVER = textwrap.dedent('''\
@@ -269,6 +335,12 @@ class Launcher(unittest.TestCase):
             cfg[role] = {"verdict": path}
         return cfg
 
+    def setUp(self):
+        os.environ["RATTLE_SLICE"] = "8-15"
+
+    def tearDown(self):
+        os.environ.pop("RATTLE_SLICE", None)
+
     def test_unproved_drivers_never_integrate_even_when_the_trace_passes(self):
         for case in cases.CASES:
             r = run.run_command(case, self.config(), keep=False)
@@ -278,6 +350,11 @@ class Launcher(unittest.TestCase):
             self.assertNotIn("checked", set(r.crossed.values()))
             self.assertTrue(any("not_a_bazel_output" in p for p in r.integration_problems))
             self.assertTrue(any("external_check_missing" in p for p in r.integration_problems))
+
+    def test_outside_slice_lock_is_reported(self):
+        os.environ.pop("RATTLE_SLICE", None)
+        r = run.run_command("deny", self.config(), keep=False)
+        self.assertIn("not_run_under_slice_lock", r.integration_problems)
 
     def test_observations_from_another_run_are_ignored(self):
         r = run.run_command("deny", self.config(token_override="0" * 32), keep=False)

@@ -52,6 +52,7 @@ import validate  # noqa: E402
 
 FIXTURES = os.path.join(ROOT, "fixtures")
 COMMAND_CONFIG = os.path.join(HERE, "command.json")
+REQUIRED_COMPILER_SHA256 = "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"
 FRAGMENT_KEYS = {"role", "token", "items", "fixture", "connections", "credentials", "fingerprint_observations",
                  "enrollment", "acme", "http", "health", "claims", "outcome"}
 
@@ -254,6 +255,8 @@ def merge(run, case, token, fragments, manifest, executables):
         run.integration_problems.append("dirty_or_unknown_revisions")
     if not pins:
         run.integration_problems.append("no_pins_found")
+    if rattle["compiler_sha256"] != REQUIRED_COMPILER_SHA256:
+        run.integration_problems.append("compiler_digest_not_the_pinned_rattle_compiler")
     for need in sorted(cases.REQUIRED_EXTERNAL[case] - run.external):
         run.integration_problems.append(f"external_check_missing {need[0]} {need[1]}")
     return ev
@@ -277,7 +280,10 @@ def run_command(case, config, keep):
             run.integration_problems.append(f"{e['role']}_executable_not_a_bazel_output")
     token = secrets.token_hex(16)
     run_dir = tempfile.mkdtemp(prefix=f"cat-{case}-")
-    slice_ = os.environ.get("CAT_SLICE", "8-15")
+    slice_ = os.environ.get("RATTLE_SLICE")
+    if slice_ is None:
+        run.integration_problems.append("not_run_under_slice_lock")
+        slice_ = "8-15"
     prefix = ["nice", "-n", "19", "taskset", "-c", slice_]
     env = {"PATH": "/usr/bin:/bin", "HOME": run_dir, "TMPDIR": run_dir}
     common = ["--run-dir", run_dir, "--token", token, "--case", case, "--bind", "127.0.0.1"]

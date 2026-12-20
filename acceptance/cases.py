@@ -162,10 +162,18 @@ def _common(ev, case, f):
     f.require(roles == CREDENTIAL_ROLES[case], "credential_set_wrong", str(roles))
     by_issuer = {}
     for c in ev["credentials"]:
-        by_issuer.setdefault(c.get("issuer_role", "self"), []).append(c["serial_hex"])
+        issuer = "root" if c["role"] == "root" else c.get("issuer_role", "missing")
+        by_issuer.setdefault(issuer, []).append(c["serial_hex"])
     for issuer, serials in by_issuer.items():
         f.require(len(serials) == len(set(serials)), "h2_serial_reused", issuer)
     cred = {c["role"]: c for c in ev["credentials"]}
+    root_spki = cred.get("root", {}).get("spki_sha256")
+    for c in clients.values():
+        if c["outcome"] == "completed":
+            f.require((c.get("identity") or {}).get("anchor_spki_sha256") == root_spki,
+                      "client_anchor_is_not_the_run_root", c["conn_id"])
+    f.require(not any(o["identifiers"] == ["cat.test"] for o in ev["acme"]["orders"]),
+              "h12_acme_order_for_reserved_name")
     if "bootstrap_leaf" in cred:
         b = cred["bootstrap_leaf"]
         f.require(b.get("dns_names") == ["cat.test"] and b.get("issuer_role") == "intermediate"
@@ -195,6 +203,17 @@ def _common(ev, case, f):
     return clients
 
 
+def _has_transition(ev, resource, frm, to, cause=None):
+    return any(t["resource"] == resource and t["from"] == frm and t["to"] == to and (cause is None or t["cause"] == cause)
+               for t in ev["acme"]["transitions"])
+
+
+def _issued_transitions(ev, f):
+    for resource, frm, to in (("order", "ready", "processing"), ("reservation", "none", "signing"),
+                              ("reservation", "signing", "committed"), ("order", "processing", "valid")):
+        f.require(_has_transition(ev, resource, frm, to), "missing_lifecycle_transition", f"{resource} {frm}->{to}")
+
+
 def _orders(ev, f):
     orders = [o for o in ev["acme"]["orders"] if o["identifiers"] == ["example.test"]]
     finalized = [o for o in orders if o["policy"] != "none"]
@@ -222,9 +241,12 @@ def check_success(ev):
     cert = [h for h in _route(ev, "/acme/cert/{id}", "POST") if h["status"] == 200 and h.get("post_as_get")]
     health = _route(ev, "/health", "GET")
     f.require(len(fin) == 1 and fin[0]["status"] == 200 and fin[0]["delivered"], "one_delivered_successful_finalize")
-    f.require(len(cert) >= 1 and fin and cert[0]["seq"] > fin[0]["seq"], "download_not_after_finalize")
-    f.require(len(health) == 1 and health[0]["status"] == 200 and cert and health[0]["seq"] > cert[-1]["seq"],
-              "health_exchange_missing_or_out_of_order")
+    f.require(len(cert) >= 1 and fin and cert[0]["seq"] > fin[0]["seq"] and all(h["delivered"] for h in cert),
+              "download_not_delivered_after_finalize")
+    f.require(len(health) == 1 and health[0]["status"] == 200 and health[0]["delivered"] and cert
+              and health[0]["seq"] > cert[-1]["seq"], "health_exchange_missing_undelivered_or_out_of_order")
+    f.require(len(_route(ev, "/acme/order/{id}/finalize")) == len(fin), "finalize_with_wrong_method")
+    _issued_transitions(ev, f)
     h = ev["health"]
     f.require(h is not None and h["accepted"] and h["status"] == 200 and h["body_sha256"] == HEALTH_BODY_SHA256,
               "health_not_accepted")
@@ -255,6 +277,8 @@ def check_deny(ev):
               "finalize_not_refused_unauthorized")
     inter = [i for i in ev["acme"]["issuers"] if i["role"] == "intermediate"]
     f.require(len(inter) == 1 and inter[0]["acme_sign_actions"] == 0, "intermediate_signed_for_acme_after_deny")
+    f.require(_has_transition(ev, "order", "processing", "invalid", "policy_deny"), "no_accepted_deny_transition")
+    f.require(not any(t["resource"] == "reservation" for t in ev["acme"]["transitions"]), "reservation_after_deny")
     f.require(ev["health"] is None and not _route(ev, "/health"), "health_after_deny")
     f.require(not any(c["server_role"] == "origin" for c in clients.values())
               and not any(c["server_role"] == "origin" for c in ev["connections"]), "origin_started_after_deny")
@@ -268,15 +292,19 @@ def check_lost_reply(ev):
     f.require({"point": "response_delivery", "operation": "finalize"} in ev["acme"]["injections"],
               "no_response_delivery_injection")
     valid = [o for o in _orders(ev, f) if o["final_status"] == "valid"]
-    f.require(len(valid) == 1 and _counters(valid[0]) == (1, 1, 1, 1, 1), "lost_reply_counts_not_all_one")
+    f.require(len(valid) == 1 and _counters(valid[0]) == (1, 1, 1, 1, 1) and valid[0]["policy"] == "approve",
+              "lost_reply_counts_or_policy_wrong")
+    _issued_transitions(ev, f)
     http = sorted(ev["http"], key=lambda h: h["seq"])
     fin = [h for h in http if h["route"] == "/acme/order/{id}/finalize"]
-    f.require(len(fin) == 1 and not fin[0]["delivered"], "exactly_one_finalize_and_it_was_lost")
+    f.require(len(fin) == 1 and not fin[0]["delivered"] and fin[0]["method"] == "POST",
+              "exactly_one_finalize_post_and_it_was_lost")
     if fin:
         after = [h for h in http if h["seq"] > fin[0]["seq"]]
         steps = [(h["method"], h["route"]) for h in after]
         try:
-            i = next(k for k, s in enumerate(steps) if s[1] == "/acme/new-nonce" and after[k]["status"] in (200, 204))
+            i = next(k for k, s in enumerate(steps) if s == ("HEAD", "/acme/new-nonce") and after[k]["status"] == 200
+                     and after[k]["delivered"])
             j = next(k for k, s in enumerate(steps) if k > i and s == ("POST", "/acme/order/{id}")
                      and after[k].get("post_as_get") and after[k]["status"] == 200 and after[k]["delivered"])
             next(k for k, s in enumerate(steps) if k > j and s == ("POST", "/acme/cert/{id}")

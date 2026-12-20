@@ -24,9 +24,9 @@ The frozen design is in rattle-http's `docs/`. The theorem these cases test is
 |---|---|---|---|
 | Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. `required items crossed by checked code: 0/30`, `0/21` and `0/24`. Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
 | Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Harness self-tests | `python3 -I tests/test_harness.py` | 28 tests OK. They include Astra's seven W0 counterexamples, and stand-in drivers run under the launcher that must never integrate. | The harness is test code, outside every theorem |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 36 tests OK. They include Astra's seven W0-R1 counterexamples and its W0-R2 examples, and stand-in drivers run under the launcher that must never integrate. | The harness is test code, outside every theorem |
 | Validate evidence | `python3 -I evidence/validate.py FILE.json` | `valid (schema v1)`, or the first problem. Rejected values are never echoed. | — |
-| **Phase-1 gate** (once F lands the drivers) | `python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, and every external check passed. Today: `not built`, exit 3. | THEOREM.md's ledger: H-WRAP-*, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
+| **Phase-1 gate** (once F lands the drivers and the W0-3 obligations) | `../rattle-http/tools/slice-lock 8-15 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, and every external check passed. Today: `not built`, exit 3. | THEOREM.md's ledger: H-WRAP-*, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
 
 Regenerate the fixtures with `python3 -I fixtures/make_fixtures.py`. The harness needs only
 Python's standard library and, for the external checks, OpenSSL 3.5.5. Run it with `-I`.
@@ -80,6 +80,10 @@ says about itself.
 - **What counts as checked.** An item counts only if the process that owns it reported it, and
   that process's executable lies inside a Bazel output tree. Otherwise the item is
   `unattested` or `not_crossed`.
+- **The pathname check is a placeholder.** It is replaced by a build manifest, an F obligation
+  from W0-3 in rattle-http `docs/WORKSTREAMS.md`.
+- **Provenance and slices.** The compiler digest must equal the pinned Rattle compiler's. The
+  launcher must run under `slice-lock`, whose `RATTLE_SLICE` it inherits.
 - **What stays trusted.** The launcher, the Bazel output, Python and OpenSSL are trusted test
   code (THEOREM.md A-LAUNCH).
 
@@ -92,7 +96,8 @@ Both drivers take `--run-dir D --token T --case C --bind 127.0.0.1`. `enroll` al
 
 **`ca`.**
 
-1. Write `D/root.der` (A-BOOT).
+1. Write `D/root.der` and `D/bootstrap-leaf.der` (A-BOOT). `enroll` pins every CA connection to
+   that leaf.
 2. Listen on `127.0.0.1:P1` and write `D/ca.ready` = `{"port": P1}`.
 3. Serve until `D/stop` exists. The case selects the policy and any injection: `deny` uses a
    denying policy, and `lost_reply` injects `response_delivery` on finalize.
