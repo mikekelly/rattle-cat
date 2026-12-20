@@ -466,6 +466,12 @@ impl ClientTls {
         self.tls.output()
     }
 
+    /// The engine, read only (D2's public observations, F-CR9); it is stepped only here.
+    #[total]
+    pub fn engine(&self) -> &TClient {
+        &self.tls
+    }
+
     #[total]
     pub fn log(&self) -> &CryptoLog {
         self.tls.log()

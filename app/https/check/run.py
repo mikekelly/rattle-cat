@@ -1,7 +1,6 @@
 """Runs //app/https/check:https_check once per check (each check is one process: LogIds and
-IssuerIds are taken once per process) and reports each line. Expected today: every check `ok`
-except `two-connections` and `loopback-two`, which fail until F-CR7 is ruled (the second connection on one
-ServerCredential gets no ServerConfig). Exit 0 iff the results are exactly that expectation.
+IssuerIds are taken once per process) and reports each line. Expected: every check `ok`
+(F-CR7 landed: consecutive connections retire and reuse the one ServerConfig). Exit 0 iff so.
 
   python3 -I app/https/check/run.py [path-to-https_check]
 """
@@ -12,13 +11,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 CHECKS = ["exchange-wholes", "exchange-bytes-7", "exchange-bytes-1", "exchange-large", "truncated", "request-truncated",
-          "garbage-to-server", "two-connections",
+          "garbage-to-server", "two-connections", "three-connections",
           "loopback", "loopback-pin-refused", "loopback-two"]
-EXPECTED_FAIL = {
-    "two-connections": "FAIL two-connections: second connection: no ServerConfig (F-CR7)",
-    "loopback-two": "FAIL loopback-two: second connection: no response (client alert Some(0), handshake false); "
-                    "server refused 1 for want of a ServerConfig (F-CR7)",
-}
+EXPECTED_FAIL = {}
 
 
 def main():

@@ -81,7 +81,7 @@ pm-grow (S s) (S s') f e h = tt
 
 pub extends-refl : (m : Machine) → Extends m m
 extends-refl (C c) = (refl, refl, [], grind (append-nil), [], grind (append-nil))
-extends-refl (S s) = tt
+extends-refl (S s) = refl
 
 -- The facts of the first HandshakeComplete in a list of actions.
 abbrev pub first_hc : List Action → Option Facts

@@ -354,7 +354,11 @@ impl TlsRecords {
         if let Some(a) = c.alert() {
             // D2 does not yet export who decided a failure or its category (F-CR9): the alert
             // value and the transport are all this records. 0 is EOF before the handshake.
-            let (decided_by, category, alert) = if a == 0 {
+            let other = if observer == "client" { "server" } else { "client" };
+            let ve = c.validation_error();
+            let (decided_by, category, alert) = if let Some(_) = ve {
+                (observer, "certificate", alert_name(a))
+            } else if a == 0 {
                 (if observer == "client" { "server" } else { "client" }, "transport_eof", "no_alert_sent")
             } else if c.alert_sent() {
                 (observer, "local", alert_name(a))
@@ -371,7 +375,12 @@ impl TlsRecords {
             j.key("category"); j.str(category); j.raw(",");
             j.key("alert"); j.str(alert); j.raw(",");
             j.key("after_handshake"); j.bool(after);
+            if let Some(v) = ve {
+                j.raw(",");
+                j.key("validation_error"); j.str(v);
+            }
             j.raw("}");
+            let _ = other;
             self.failures.push(j.out);
         } else {
             let mut j = Json::new();
@@ -381,7 +390,7 @@ impl TlsRecords {
             j.key("observer"); j.str(observer); j.raw(",");
             j.key("source"); j.str("handshake"); j.raw(",");
             j.key("close_notify_sent"); j.bool(c.close_notify_sent()); j.raw(",");
-            j.key("close_notify_received"); j.bool(c.app_eof() == Some(true)); j.raw(",");
+            j.key("close_notify_received"); j.bool(c.close_notify_received()); j.raw(",");
             j.key("after_handshake"); j.bool(after);
             j.raw("}");
             self.closures.push(j.out);
@@ -515,7 +524,11 @@ impl HttpsServer {
             }
         }
         if finished {
-            return (true, self.link.take());
+            let mut l = self.link.take();
+            if let Some(x) = l.as_mut() {
+                self.cred.give_back(x.conn.retire_config());
+            }
+            return (true, l);
         }
         (moved, None)
     }

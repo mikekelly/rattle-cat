@@ -179,10 +179,8 @@ fn decode_reply(r: &Response) -> Reply {
         Some(t) if t.starts_with(b"urn:ietf:params:acme:error:") => CProblem::OtherProblem,
         _ => CProblem::NoProblem,
     };
-    let nonce = match header(r, b"Replay-Nonce") {
-        Some(v) => cat_wire::text::b64url_decode(v),
-        None => None,
-    };
+    // C's JWS carries the `Replay-Nonce` text itself (WIRE.md, F-M5).
+    let nonce = header(r, b"Replay-Nonce").map(|v| v.to_vec());
     let location = header(r, b"Location").map(|v| v.to_vec());
     let pem = match header(r, b"Content-Type") {
         Some(ct) => ct == b"application/pem-certificate-chain",
@@ -342,7 +340,18 @@ fn acme(ids: &mut LogIds, port: u16, root: &[u8], boot: &[u8], ev: &mut Evidence
                             return Some(http_request(Method::Head, auth.as_slice(), target.as_slice(), Vec::new()));
                         }
                         let rnd = OsEntropy::new().draw()?;
-                        let body = c.sign(&jose, &enc, p, &mut slog, r, rnd).ok()?;
+                        let body = match c.sign(&jose, &enc, p, &mut slog, r, rnd) {
+                            Ok(b) => b,
+                            Err(e) => {
+                                eprintln!("enroll: signing refused ({})", match e {
+                                    cat_client::SignError::Unpinned => "unpinned",
+                                    cat_client::SignError::NotPost => "not a POST",
+                                    cat_client::SignError::Jws(cat_jose_api::SignJwsError::Refused) => "JWS refused",
+                                    cat_client::SignError::Jws(cat_jose_api::SignJwsError::Sign(_)) => "JWS signing failed",
+                                });
+                                return None;
+                            }
+                        };
                         Some(http_request(Method::Post, auth.as_slice(), target.as_slice(), body))
                     };
                     ca_exchange(ids, port, root, &pinned, &mut build)
@@ -379,14 +388,21 @@ fn acme(ids: &mut LogIds, port: u16, root: &[u8], boot: &[u8], ev: &mut Evidence
                         }
                         let reply = decode_reply(&r);
                         let mut rlog = sig::new_log(ids);
-                        let _ = c.on_reply(p, reply, &pem, &mut rlog, now_secs());
+                        let took = c.on_reply(p, reply, &pem, &mut rlog, now_secs());
+                        if c.recovered() {
+                            out.recovered = true;
+                        }
+                        eprintln!("enroll: {} -> {} (acted on: {})", String::from_utf8_lossy(target.as_slice()), r.status, took);
                     }
-                    _ => c.on_lost(),
+                    _ => {
+                        eprintln!("enroll: {} -> lost (sent {}, handshake {}, alert {:?}, broken {:?})", String::from_utf8_lossy(target.as_slice()),
+                            ex.sent, ex.link.conn.facts().is_some(), ex.link.conn.alert(), ex.link.conn.broken());
+                        c.on_lost();
+                    }
                 }
             }
             CAction::Install(i) => {
                 seen.downloaded = true;
-                out.recovered = c.recovered();
                 if let Some(f) = fingerprint_record("acme_download", i.leaf()) {
                     ev.fingerprints.push(f);
                 }
@@ -395,9 +411,17 @@ fn acme(ids: &mut LogIds, port: u16, root: &[u8], boot: &[u8], ev: &mut Evidence
                 return out;
             }
             CAction::Wait => {
+                eprintln!("enroll: the client waits with nothing in flight");
                 return out;
             }
             CAction::Stop(h) => {
+                eprintln!("enroll: the client stopped ({})", match h {
+                    Halt::Done => "done",
+                    Halt::Denied => "denied",
+                    Halt::Rejected => "rejected",
+                    Halt::Failed => "failed",
+                    Halt::Exhausted => "exhausted",
+                });
                 out.halt = Some(h);
                 return out;
             }

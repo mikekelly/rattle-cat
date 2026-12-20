@@ -20,7 +20,7 @@
 // - `exchange-large`: a 60,000-byte response over 4,096-byte writes: the server's offers meet
 //   back pressure (TLS takes nothing while its queue is full) and resume after `net_written`.
 // One check per process (LogIds and IssuerIds are taken once per process), named by argv[1].
-// - `two-connections` (F-CR7): one `ServerCredential` for two consecutive connections; the
+// - `two-connections`, `three-connections` (F-CR7): one `ServerCredential` for two consecutive connections; the
 //   first completes; the second gets a configuration only once F-CR7 is ruled. Today it reports
 //   `FAIL two-connections: second connection: no ServerConfig (F-CR7)`.
 
@@ -257,6 +257,9 @@ fn run_with(w: &mut World, max: usize, cut: Option<usize>, req_cut: Option<usize
         }
         idle = if moved { 0 } else { idle + 1 };
     }
+    // F-CR7: the configuration back from `Server::retire`, for the next connection.
+    let cfg = server.retire_config();
+    w.cred.give_back(cfg);
     Ok(Outcome { client, server, request: got_request, response: got_response, body: w.body.clone() })
 }
 
@@ -343,15 +346,19 @@ fn main() -> u8 {
             }
             Err(e) => report(n, Err(e), &mut failures),
         }
-    } else if n == "two-connections" {
-        let first = run(&mut w, usize::MAX, None).and_then(|o| check_exchange(&o));
-        match first {
-            Err(e) => report(n, Err(format!("first connection: {}", e)), &mut failures),
-            Ok(()) => match run(&mut w, usize::MAX, None) {
-                Ok(o) => report(n, check_exchange(&o).map_err(|e| format!("second connection: {}", e)), &mut failures),
-                Err(e) => report(n, Err(format!("second connection: {}", e)), &mut failures),
-            },
+    } else if n == "two-connections" || n == "three-connections" {
+        // F-CR7: consecutive connections on one ServerCredential, each with fresh entropy and a
+        // fresh log, the one configuration retired from each and given to the next.
+        let count = if n == "two-connections" { 2 } else { 3 };
+        let mut v: Result<(), String> = Ok(());
+        for i in 0..count {
+            let r = run(&mut w, usize::MAX, None).and_then(|o| check_exchange(&o));
+            if let Err(e) = r {
+                v = Err(format!("connection {}: {}", i + 1, e));
+                break;
+            }
         }
+        report(n, v, &mut failures);
     } else if n == "request-truncated" {
         // The first record of the request (16,384 bytes of E's encoding, plus TLS's overhead)
         // reaches the server, then EOF: E's server fails Truncated, dispatches nothing, and the

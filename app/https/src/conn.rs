@@ -21,16 +21,18 @@
 // - `AppEof` is E's `eof` (close_notify or truncation, as `app_eof` records); `Fail(a)` and
 //   `Close` end the connection.
 //
-// F-CR7: D2's `ServerConfig::new` consumes the TLS leaf key and `Server::new` consumes the
-// configuration, so one `ServerConfig` serves one connection. `ServerCredential::for_connection`
-// is the one place that hands a configuration to a new server connection: switch it when F-CR7
-// is ruled (a borrowed configuration, or `Server::retire`).
+// F-CR7 (rattle-tls d2-crs, form (b)): `Server::new` consumes the `ServerConfig` and
+// `Server::retire` gives it back; `ServerCredential::for_connection` is the one place that hands a
+// configuration to a new server connection, and `give_back(conn.retire_config())` returns it
+// when that connection is over (one connection at a time).
 
 use crate::{server_send, ClientRead, ClientTls, NetIn, Sent, ServerRead};
 pub use crate::NET_IN_MAX;
 use http1_engine::{Action as HAction, Client as HClient, Reason, Server as HServer, Step as HStep};
 use http1_types::{Request, Response};
 use rattle_http_shared::sig::CryptoLog;
+use pki_validate::ValidationError;
+use tls_engine::conn::{ReadSide, Status, WriteSide};
 use tls_engine::{
     ClientConfig, ClientEntropy, HandshakeFacts, Server as TServer, ServerConfig, ServerEntropy,
     Step as TStep, TlsAction, TlsEvent,
@@ -57,9 +59,54 @@ pub enum Broken {
 
 /// The client's engine is the core's `ClientTls` (every client step goes through its proved fold,
 /// which keeps the completion's facts); the server's is D2's `Server` itself.
+/// D2's public observations of a connection (F-CR9: write side, read side, status, and the
+/// client's validation refusal), kept when the server engine is retired.
+#[derive(Clone, Copy)]
+pub struct Observed {
+    pub close_notify_sent: bool,
+    pub close_notify_received: bool,
+    pub failed: bool,
+    pub validation_error: Option<&'static str>,
+}
+
+fn observe(ws: &WriteSide, rs: &ReadSide, st: &Status, ve: Option<ValidationError>) -> Observed {
+    Observed {
+        close_notify_sent: matches!(ws, WriteSide::CloseSent),
+        close_notify_received: matches!(rs, ReadSide::PeerClosed),
+        failed: matches!(st, Status::Failed),
+        validation_error: match ve {
+            None => None,
+            Some(ValidationError::Malformed) => Some("malformed"),
+            Some(ValidationError::ChainShape) => Some("chain_shape"),
+            Some(ValidationError::Algorithm) => Some("algorithm"),
+            Some(ValidationError::Extensions) => Some("extensions"),
+            Some(ValidationError::CaConstraints) => Some("ca_constraints"),
+            Some(ValidationError::WrongAnchor) => Some("wrong_anchor"),
+            Some(ValidationError::Linkage) => Some("linkage"),
+            Some(ValidationError::Expired) => Some("expired"),
+            Some(ValidationError::WrongName) => Some("wrong_name"),
+            Some(ValidationError::BadSignature) => Some("bad_signature"),
+            Some(ValidationError::LogFull) => Some("log_full"),
+        },
+    }
+}
+
+/// An event for a retired engine: consumed, nothing done.
+fn discard(ev: TlsEvent) {
+    match ev {
+        TlsEvent::NetInput(_) => {}
+        TlsEvent::NetEof => {}
+        TlsEvent::NetWriteCompleted(_) => {}
+        TlsEvent::AppSend(_) => {}
+        TlsEvent::AppClose => {}
+    }
+}
+
 enum Tls {
     C(ClientTls),
     S(TServer),
+    /// The server engine after `Server::retire` gave its configuration back (F-CR7).
+    Retired,
 }
 
 impl Tls {
@@ -72,18 +119,34 @@ impl Tls {
                 let TStep { consumed, actions } = s.step(ev, now);
                 (consumed, actions, false)
             }
+            Tls::Retired => {
+                discard(ev);
+                (0, Vec::new(), false)
+            }
         }
     }
     fn output(&self) -> &[u8] {
         match self {
             Tls::C(c) => c.output(),
             Tls::S(s) => s.output(),
+            Tls::Retired => &[],
         }
     }
-    fn log(&self) -> &CryptoLog {
+    fn observed(&self) -> Option<Observed> {
         match self {
-            Tls::C(c) => c.log(),
-            Tls::S(s) => s.log(),
+            Tls::C(c) => {
+                let e = c.engine();
+                Some(observe(&e.write_side(), &e.read_side(), &e.status(), e.validation_error()))
+            }
+            Tls::S(s) => Some(observe(&s.write_side(), &s.read_side(), &s.status(), None)),
+            Tls::Retired => None,
+        }
+    }
+    fn log(&self) -> Option<&CryptoLog> {
+        match self {
+            Tls::C(c) => Some(c.log()),
+            Tls::S(s) => Some(s.log()),
+            Tls::Retired => None,
         }
     }
 }
@@ -123,6 +186,7 @@ pub struct Conn {
     read_stream: Vec<u8>,
     alert_sent: bool,
     blocked: u32,
+    kept: Option<Observed>,
 }
 
 /// The server's TLS configuration source (F-CR7).
@@ -136,17 +200,24 @@ impl ServerCredential {
         ServerCredential { cfg: Some(cfg), served: 0 }
     }
 
-    /// **The F-CR7 seam.** The configuration for the next server connection. With D2 at acb9b6e
-    /// a `ServerConfig` is consumed by `Server::new` and cannot be rebuilt without its key, so
-    /// only the first connection gets one and later ones get None (the driver closes them
-    /// without TLS). When F-CR7 is ruled this returns a borrow of the one configuration (or the
-    /// configuration retired from the previous connection).
+    /// **The F-CR7 seam.** The configuration for the next server connection: the one
+    /// configuration, which `Server::new` consumes and `Server::retire` gives back (F-CR7 form
+    /// (b), rattle-tls d2-crs): the driver returns it with `give_back(conn.retire_config())` once
+    /// a connection is over, before it accepts the next (one connection at a time). None while a
+    /// connection holds it (the driver then closes a new connection without TLS).
     pub fn for_connection(&mut self) -> Option<ServerConfig> {
         let c = self.cfg.take();
         if c.is_some() {
             self.served += 1;
         }
         c
+    }
+
+    /// The configuration back from a finished connection's `Server::retire`.
+    pub fn give_back(&mut self, cfg: Option<ServerConfig>) {
+        if self.cfg.is_none() {
+            self.cfg = cfg;
+        }
     }
 
     /// How many connections have been given a configuration.
@@ -176,6 +247,7 @@ fn new_conn(tls: Tls, side: Side, auth: &[u8]) -> Conn {
         read_stream: Vec::new(),
         alert_sent: false,
         blocked: 0,
+        kept: None,
     }
 }
 
@@ -268,6 +340,7 @@ impl Conn {
         match &self.tls {
             Tls::C(c) => c.facts().as_ref(),
             Tls::S(_) => self.facts.as_ref(),
+            Tls::Retired => self.facts.as_ref(),
         }
     }
     pub fn alert(&self) -> Option<u8> {
@@ -295,9 +368,30 @@ impl Conn {
     pub fn alert_sent(&self) -> bool {
         self.alert_sent
     }
-    /// Whether our close_notify was queued and TLS then reported the closure output complete.
+    /// D2's observations of this connection (F-CR9), live or as kept at retirement.
+    pub fn observed(&self) -> Option<Observed> {
+        match self.tls.observed() {
+            Some(o) => Some(o),
+            None => self.kept,
+        }
+    }
+    /// Whether our close_notify was sent (D2's write side `CloseSent`).
     pub fn close_notify_sent(&self) -> bool {
-        self.app_closed && self.tls_closed && self.alert.is_none()
+        match self.observed() {
+            Some(o) => o.close_notify_sent,
+            None => self.app_closed && self.tls_closed && self.alert.is_none(),
+        }
+    }
+    /// Whether the peer's close_notify was received (D2's read side `PeerClosed`).
+    pub fn close_notify_received(&self) -> bool {
+        match self.observed() {
+            Some(o) => o.close_notify_received,
+            None => self.app_eof == Some(true),
+        }
+    }
+    /// The client's validation refusal of the server's chain, by name (D2's `validation_error`).
+    pub fn validation_error(&self) -> Option<&'static str> {
+        self.observed().and_then(|o| o.validation_error)
     }
     /// The bytes TLS accepted from E, in order (the core's witness).
     pub fn sent(&self) -> &[u8] {
@@ -316,8 +410,28 @@ impl Conn {
     pub fn ignored(&self) -> usize {
         self.ignored
     }
-    pub fn log(&self) -> &CryptoLog {
+    /// The connection's own log (None once the server engine is retired).
+    pub fn log(&self) -> Option<&CryptoLog> {
         self.tls.log()
+    }
+
+    /// The server's configuration, by D2's `Server::retire` (F-CR7), for the next connection; the
+    /// connection is finished from then on. None for a client, or if already retired.
+    pub fn retire_config(&mut self) -> Option<ServerConfig> {
+        if self.kept.is_none() {
+            self.kept = self.tls.observed();
+        }
+        let t = core::mem::replace(&mut self.tls, Tls::Retired);
+        match t {
+            Tls::S(s) => {
+                self.tls_closed = true;
+                Some(s.retire())
+            }
+            other => {
+                self.tls = other;
+                None
+            }
+        }
     }
     /// The server's dispatched request, once.
     pub fn take_request(&mut self) -> Option<Request> {
@@ -459,6 +573,7 @@ impl Conn {
                         None => None,
                     },
                     Tls::S(_) => None,
+                    Tls::Retired => None,
                 };
                 self.side = Side::CReading(c);
                 match fed {
@@ -574,6 +689,7 @@ impl Conn {
                     let r = match &mut self.tls {
                         Tls::C(t) => t.send(&mut c, &mut self.sent, &mut acts, now),
                         Tls::S(_) => Sent::Idle,
+                        Tls::Retired => Sent::Idle,
                     };
                     (Side::CReading(c), r)
                 }

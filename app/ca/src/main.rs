@@ -246,8 +246,10 @@ fn main() -> u8 {
             }
         }
         if finished {
-            if let Some(l) = link.take() {
+            if let Some(mut l) = link.take() {
                 records.record(&l, "ca", "server", "cat.test");
+                // F-CR7: the one configuration back from `Server::retire`, for the next connection.
+                cred.give_back(l.conn.retire_config());
             }
         }
         if link.is_none() && std::fs::exists(stop.as_str()).unwrap_or(false) {
