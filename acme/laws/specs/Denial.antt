@@ -1,0 +1,257 @@
+-- H8's second half: an order is `invalid` by denial (its error is `unauthorized`, which only P2
+-- sets) only when its operation's accepted `PolicyResult` was `Deny`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.Bool use eqb-eq-true_iff
+from native.List use get_elem?, set, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_twin.specs.State use
+    AccountId, Approve, Authz, AuthzId, Challenge, ChallengeId, Config, Csr, CsrError, Decision, Denied, Deny, Op, OpId, Order, OrderId, Problem,
+    State, op_at, order_at, stage_is, unauthorized, badCSR, malformed, badPublicKey, serverInternal,
+    accountDoesNotExist, rejectedIdentifier, orderNotReady
+from Rattle.cat_acme_twin.specs.Op use
+    OpInput, PolicyLost, PolicyResult, Reconcile, SignCompleted, SignExecuted, SignNotExecuted, SignerInput,
+    op_step, signer_step
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, accept_finalize, bootstrap,
+    bootstrap_state, challenge_result, dispatch, expire, order_open, request, run, step, map_order,
+    challenge_applies, Valid, Invalid, chal_is_processing, authz_is_pending
+from Rattle.cat_acme_laws.specs.Inv1 use bootstrap-is, input_op, op-len, req-old
+from Rattle.cat_acme_laws.specs.Keys use last-any, none-any
+from Rattle.cat_acme_laws.specs.Link use
+    InvL, Keeps, chal-keeps, chal-len, eqb_op, eqb_op-eq, expire-at, invl-dispatch, invl-expire, is_none,
+    links, op_is, os-len
+from Rattle.cat_acme_laws.specs.Ops use AllOps, NewOk, SelfOk, allops-step
+
+abbrev pub is_unauth : Problem → Bool
+is_unauth malformed = false
+is_unauth badPublicKey = false
+is_unauth serverInternal = false
+is_unauth accountDoesNotExist = false
+is_unauth rejectedIdentifier = false
+is_unauth unauthorized = true
+is_unauth orderNotReady = false
+is_unauth (badCSR f) = false
+
+abbrev pub is_deny : Option Decision → Bool
+is_deny None = false
+is_deny (Some (Approve q)) = false
+is_deny (Some Deny) = true
+
+-- The clause for one order.
+abbrev pub denied_ok : State → Order → Bool
+denied_ok s x = elim x.error [
+    None ↦ true
+  | Some e ↦ not (is_unauth e) || elim x.op [
+        None ↦ false
+      | Some o ↦ elim (op_at s o) [ None ↦ false | Some p ↦ is_deny p.decision ] ] ]
+
+abbrev pub InvD : State → Type 0
+InvD s = (j : ℕ) (x : Order) → get_elem? s.orders j ≡ Some x → denied_ok s x ≡ true
+
+-- A `Deny` decision is only ever at stage `Denied` (which nothing leaves).
+abbrev pub q8 : Config → Op → Bool
+q8 cfg p = not (is_deny p.decision) || stage_is p.stage Denied
+
+pub q8-new : NewOk q8
+q8-new cfg s q c now i p h e = grind (last-any, none-any)
+
+pub q8-self : SelfOk q8
+q8-self cfg s (PolicyResult o d) t p p' e old e' = grind (at_set_same, at_bound)
+q8-self cfg s (PolicyLost o) t p p' e old e' = grind (at_set_same, at_bound)
+q8-self cfg s (SignExecuted o) t p p' e old e' = grind (at_set_same, at_bound)
+q8-self cfg s (SignNotExecuted o) t p p' e old e' = grind (at_set_same, at_bound)
+q8-self cfg s (SignCompleted o c) t p p' e old e' = grind (at_set_same, at_bound)
+q8-self cfg s (Reconcile o f) t p p' e old e' = grind (at_set_same, at_bound)
+
+-- ---- Steps that change only the status of an order (expiry, challenge results)
+
+abbrev pub StatusOnly : Order → Order → Type 0
+StatusOnly x0 x = x ≡ record x0 { status = x.status }
+
+pub status-refl : (x : Order) → StatusOnly x x
+status-refl x = refl
+
+pub map-status : (s s1 : State) (o : OrderId) (f : Order → Order) → s1.orders ≡ s.orders
+  → ((y : Order) → StatusOnly y (f y))
+  → (j : ℕ) (x x0 : Order) → get_elem? (map_order s1 o f).orders j ≡ Some x → get_elem? s.orders j ≡ Some x0
+  → StatusOnly x0 x
+map-status s s1 o f h fk j x x0 e q = go (order_at s1 o) refl
+  where
+    go : (y : Option Order) → order_at s1 o ≡ y → StatusOnly x0 x
+    go None r = let xx : x ≡ x0 = grind only (e, q, r, h) in rw xx refl
+    go (Some y) r = g (eqb o.ix j) refl
+      where
+        g : (b : Bool) → eqb o.ix j ≡ b → StatusOnly x0 x
+        g true d =
+          let oj : o.ix ≡ j = (eqb-eq-true_iff o.ix j).0 d in
+          let below : o.ix < length s1.orders = at_bound s1.orders o.ix r in
+          let at : get_elem? (map_order s1 o f).orders j ≡ Some (f y) =
+                grind only (r, oj, at_set_same s1.orders o.ix (f y) below) in
+          let xy : x ≡ f y = grind only (at, e) in
+          let yx : y ≡ x0 = grind only (r, oj, h, q) in
+          rw (xy, ← yx) (fk y)
+        g false d =
+          let ne : j ≢ o.ix = λ w. grind only (d, w) in
+          let at : get_elem? (map_order s1 o f).orders j ≡ get_elem? s.orders j =
+                grind only (r, h, at_set_other s1.orders o.ix j (f y) ne) in
+          let xx : x ≡ x0 = grind only (at, e, q) in
+          rw xx refl
+
+pub applies-status : (s : State) (z : Authz) (zi : AuthzId) (c : ChallengeId) (v : Validity) (now : ℕ) (ch : Challenge)
+  → (j : ℕ) (x x0 : Order) → get_elem? (challenge_applies s z zi c v now ch).orders j ≡ Some x
+  → get_elem? s.orders j ≡ Some x0 → StatusOnly x0 x
+applies-status s z zi c Valid now ch j x x0 e q = map-status s _ z.order _ refl (λ y. grind) j x x0 e q
+applies-status s z zi c Invalid now ch j x x0 e q = map-status s _ z.order _ refl (λ y. grind) j x x0 e q
+
+pub chal-status : (s : State) (c : ChallengeId) (n : ℕ) (v : Validity) (now : ℕ) (j : ℕ) (x x0 : Order)
+  → get_elem? (challenge_result s c n v now).0.orders j ≡ Some x → get_elem? s.orders j ≡ Some x0
+  → StatusOnly x0 x
+chal-status s c n v now j x x0 e q = g1 (get_elem? s.challenges c.ix) refl
+  where
+    g1 : (y : Option Challenge) → get_elem? s.challenges c.ix ≡ y → StatusOnly x0 x
+    g1 None r = let xx : x ≡ x0 = grind only (e, q, r) in rw xx refl
+    g1 (Some ch) r = g2 (get_elem? s.authzs ch.authz.ix) refl
+      where
+        g2 : (y : Option Authz) → get_elem? s.authzs ch.authz.ix ≡ y → StatusOnly x0 x
+        g2 None r2 = let xx : x ≡ x0 = grind only (e, q, r, r2) in rw xx refl
+        g2 (Some z) r2 = g3 (chal_is_processing ch.status && (eqb n ch.attempt && authz_is_pending z.status)) refl
+          where
+            g3 : (b : Bool) → (chal_is_processing ch.status && (eqb n ch.attempt && authz_is_pending z.status)) ≡ b
+              → StatusOnly x0 x
+            g3 false r3 = let xx : x ≡ x0 = grind only (e, q, r, r2, r3) in rw xx refl
+            g3 true r3 =
+              let e2 : get_elem? (challenge_applies s z ch.authz c v now ch).orders j ≡ Some x = grind_qf only (e, r, r2, r3) in
+              applies-status s z ch.authz c v now ch j x x0 e2 q
+
+-- ---- Preservation
+
+pub invd-expire : (now : ℕ) (s : State) → InvD s → InvD (expire now s)
+invd-expire now s inv j x e = go (get_elem? s.orders j) refl
+  where
+    go : (y : Option Order) → get_elem? s.orders j ≡ y → denied_ok (expire now s) x ≡ true
+    go None q = absurd (grind only (e, q, expire-at now s.authzs s.orders j))
+    go (Some x0) q = grind (inv j x0 q, e, expire-at now s.authzs s.orders j)
+
+pub invd-chal : (s : State) (c : ChallengeId) (n : ℕ) (v : Validity) (now : ℕ) → InvD s → InvD (challenge_result s c n v now).0
+invd-chal s c n v now inv j x e =
+  let f = has_some s.orders j (omega only (at_bound (challenge_result s c n v now).0.orders j e, chal-len s c n v now)) in
+  let st : StatusOnly f.0 x = chal-status s c n v now j x f.0 e f.1 in
+  let fo : (challenge_result s c n v now).0.ops ≡ s.ops = grind_qf in
+  grind (inv j f.0 f.1, st, fo)
+
+pub invd-signer : (s : State) (i : SignerInput) → InvD s → InvD (signer_step s i).0
+invd-signer s i inv j x e =
+  let fo : (signer_step s i).0.orders ≡ s.orders = grind_qf in
+  let fp : (signer_step s i).0.ops ≡ s.ops = grind_qf in
+  grind (inv j x (rw (← fo) e), fp)
+
+pub rq-ord-error : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (j : ℕ) (x' x : Order) → get_elem? (request cfg s q c now).0.orders j ≡ Some x' → get_elem? s.orders j ≡ Some x
+  → x'.error ≡ x.error
+rq-ord-error cfg s q c now j x' x e f = grind (at_front, at_bound, at_set_same, at_set_other)
+
+pub rq-ord-op : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (j : ℕ) (x' x : Order) → get_elem? (request cfg s q c now).0.orders j ≡ Some x' → get_elem? s.orders j ≡ Some x
+  → (order_open x.status || eqb_op x'.op x.op) ≡ true
+rq-ord-op cfg s q c now j x' x e f = grind (at_front, at_bound, at_set_same, at_set_other)
+
+pub rq-ord-new : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (j : ℕ) (x' : Order) → length s.orders ≤ j → get_elem? (request cfg s q c now).0.orders j ≡ Some x'
+  → x'.error ≡ None
+rq-ord-new cfg s q c now j x' h e = grind (last-any, none-any, lengths)
+
+pub denied-transport : (s s' : State) (x x' : Order) → denied_ok s x ≡ true → x'.error ≡ x.error
+  → (order_open x.status || eqb_op x'.op x.op) ≡ true → (not (order_open x.status) || is_none x.op) ≡ true
+  → ((o : OpId) (p : Op) → op_at s o ≡ Some p → op_at s' o ≡ Some p) → denied_ok s' x' ≡ true
+denied-transport s s' x x' d er op opn tr = go x.op refl
+  where
+    go : (y : Option OpId) → x.op ≡ y → denied_ok s' x' ≡ true
+    go None r = grind (d, er, op, opn, r, eqb_op-eq)
+    go (Some o) r = g (op_at s o) refl
+      where
+        g : (y : Option Op) → op_at s o ≡ y → denied_ok s' x' ≡ true
+        g None r2 = grind (d, er, op, opn, r, r2, eqb_op-eq)
+        g (Some p) r2 = grind (d, er, op, opn, r, r2, tr o p r2, eqb_op-eq)
+
+pub invd-request : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → InvL s → InvD s → InvD (request cfg s q c now).0
+invd-request cfg s q c now il inv j x' e =
+  let cases : (j < length s.orders) ⊎ (length s.orders ≤ j) = omega in
+  elim cases [
+      inl lt ↦
+        let f = has_some s.orders j lt in
+        denied-transport s (request cfg s q c now).0 f.0 x' (inv j f.0 f.1)
+          (rq-ord-error cfg s q c now j x' f.0 e f.1) (rq-ord-op cfg s q c now j x' f.0 e f.1) (il.1 j f.0 f.1)
+          (λ o p r. req-old cfg s q c now o.ix (at_bound s.ops o.ix r) ∙ r)
+    | inr ge ↦ grind only (rq-ord-new cfg s q c now j x' ge e) ]
+
+abbrev pub OsDenied : Config → State → OpInput → ℕ → Type 0
+OsDenied cfg s i t = (j : ℕ) (x' x : Order) (p : Op) → op_at s (input_op i) ≡ Some p
+  → links s p.order (input_op i).ix ≡ true → q8 cfg p ≡ true
+  → get_elem? (op_step cfg s i t).0.orders j ≡ Some x' → get_elem? s.orders j ≡ Some x
+  → denied_ok s x ≡ true → denied_ok (op_step cfg s i t).0 x' ≡ true
+
+pub os-denied : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) → OsDenied cfg s i t
+os-denied cfg s (PolicyResult o dd) t j x' x p r lk q e f d = grind (at_set_same, at_set_other, at_bound, eqb-eq-true_iff)
+os-denied cfg s (PolicyLost o) t j x' x p r lk q e f d = grind (at_set_same, at_set_other, at_bound, eqb-eq-true_iff)
+os-denied cfg s (SignExecuted o) t j x' x p r lk q e f d = grind (at_set_same, at_set_other, at_bound, eqb-eq-true_iff)
+os-denied cfg s (SignNotExecuted o) t j x' x p r lk q e f d = grind (at_set_same, at_set_other, at_bound, eqb-eq-true_iff)
+os-denied cfg s (SignCompleted o c) t j x' x p r lk q e f d = grind (at_set_same, at_set_other, at_bound, eqb-eq-true_iff)
+os-denied cfg s (Reconcile o ff) t j x' x p r lk q e f d = grind (at_set_same, at_set_other, at_bound, eqb-eq-true_iff)
+
+pub os-none : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) → op_at s (input_op i) ≡ None → (op_step cfg s i t).0 ≡ s
+os-none cfg s (PolicyResult o d) t r = grind_qf only (r)
+os-none cfg s (PolicyLost o) t r = grind_qf only (r)
+os-none cfg s (SignExecuted o) t r = grind_qf only (r)
+os-none cfg s (SignNotExecuted o) t r = grind_qf only (r)
+os-none cfg s (SignCompleted o c) t r = grind_qf only (r)
+os-none cfg s (Reconcile o f) t r = grind_qf only (r)
+
+pub invd-op : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) → InvL s → AllOps q8 cfg s → InvD s
+  → InvD (op_step cfg s i t).0
+invd-op cfg s i t il a8 inv j x' e = go (op_at s (input_op i)) refl
+  where
+    go : (y : Option Op) → op_at s (input_op i) ≡ y → denied_ok (op_step cfg s i t).0 x' ≡ true
+    go None r = rw (os-none cfg s i t r) (inv j x' (rw (← os-none cfg s i t r) e))
+    go (Some p) r =
+      let f = has_some s.orders j (omega only (at_bound (op_step cfg s i t).0.orders j e, os-len cfg s i t)) in
+      os-denied cfg s i t j x' f.0 p r (il.0 (input_op i).ix p r) (a8 (input_op i).ix p r) e f.1 (inv j f.0 f.1)
+
+pub invd-dispatch : (cfg : Config) (s : State) (i : Input) (now : ℕ) → InvL s → AllOps q8 cfg s → InvD s
+  → InvD (dispatch cfg s i now).0
+invd-dispatch cfg s (Request q c) now il a8 inv = invd-request cfg s q c now il inv
+invd-dispatch cfg s (ChallengeResult c n v) now il a8 inv = invd-chal s c n v now inv
+invd-dispatch cfg s (OpIn i) now il a8 inv = invd-op cfg s i now il a8 inv
+invd-dispatch cfg s (SignerIn i) now il a8 inv = invd-signer s i inv
+
+pub invd-run : (cfg : Config) (s : State) (es : List Event) → InvL s → AllOps q8 cfg s → InvD s → InvD (run cfg s es)
+invd-run cfg s [] il a8 inv = inv
+invd-run cfg s (e ∷ es) il a8 inv =
+  invd-run cfg (step cfg s e.input e.now).0 es
+    (invl-dispatch cfg (expire e.now s) e.input e.now (invl-expire e.now s il))
+    (allops-step q8 q8-new q8-self cfg s e.input e.now a8)
+    (invd-dispatch cfg (expire e.now s) e.input e.now (invl-expire e.now s il) a8 (invd-expire e.now s inv))
+
+pub denied-sound : (s : State) (x : Order) → denied_ok s x ≡ true → x.error ≡ Some unauthorized
+  → (o : OpId) × (x.op ≡ Some o) × (p : Op) × (get_elem? s.ops o.ix ≡ Some p) × (p.decision ≡ Some Deny)
+denied-sound s x d u = g1 x.op refl
+  where
+    g1 : (y : Option OpId) → x.op ≡ y
+      → (o : OpId) × (x.op ≡ Some o) × (p : Op) × (get_elem? s.ops o.ix ≡ Some p) × (p.decision ≡ Some Deny)
+    g1 None r = absurd (grind only (d, u, r))
+    g1 (Some o) r = g2 (get_elem? s.ops o.ix) refl
+      where
+        g2 : (y : Option Op) → get_elem? s.ops o.ix ≡ y
+          → (o' : OpId) × (x.op ≡ Some o') × (p : Op) × (get_elem? s.ops o'.ix ≡ Some p) × (p.decision ≡ Some Deny)
+        g2 None r2 = absurd (grind only (d, u, r, r2))
+        g2 (Some p) r2 = (o, r, p, r2, go p.decision refl)
+          where
+            go : (z : Option Decision) → p.decision ≡ z → p.decision ≡ Some Deny
+            go None r3 = absurd (grind only (d, u, r, r2, r3))
+            go (Some (Approve q)) r3 = absurd (grind only (d, u, r, r2, r3))
+            go (Some Deny) r3 = r3

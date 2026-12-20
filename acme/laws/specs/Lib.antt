@@ -8,4 +8,5 @@ pub mod Sound
 pub mod Retry
 pub mod Ops
 pub mod Serials
+pub mod Denial
 pub mod Laws
