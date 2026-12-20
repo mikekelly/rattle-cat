@@ -1,0 +1,8 @@
+-- What the stand-in signer's disabled case reads: no token of op o in the list.
+
+from RattleGenerated.Prelude use Bool, List, [], eqb, not, true, ◌&&◌, ◌∷◌
+from Rattle.cat_acme_twin.specs.State use OpId, Token
+
+abbrev pub no_token_of : OpId → List Token → Bool
+no_token_of o [] = true
+no_token_of o (u ∷ us) = not (eqb u.op.ix o.ix) && no_token_of o us

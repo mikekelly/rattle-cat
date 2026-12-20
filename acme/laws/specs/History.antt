@@ -340,3 +340,29 @@ deny-step cfg s o now h = go (get_elem? s.ops o.ix) refl
             omega only (at_bound s.ops o.ix r, step-len cfg s (OpIn (PolicyResult o Deny)) now) in
       let f = has_some (step cfg s (OpIn (PolicyResult o Deny)) now).0.ops o.ix b in
       (f.0, f.1, grind (h, r, f.1, at_set_same, at_bound), grind (h, r, f.1, at_set_same, at_bound))
+
+-- ---- Each operation's stored request names it
+
+pub new-op-id : (cfg : Config) (s : State) (inp : Input) (now : ℕ) (i : ℕ) (p : Op)
+  → length s.ops ≤ i → get_elem? (step cfg s inp now).0.ops i ≡ Some p → p.request.op.ix ≡ i
+new-op-id cfg s (Request q c) now i p h e = grind (h, e, last-any, none-any)
+new-op-id cfg s (ChallengeResult c n v) now i p h e = absurd (grind (h, e, at_bound, lengths))
+new-op-id cfg s (SignerIn x) now i p h e = absurd (grind (h, e, at_bound, lengths))
+new-op-id cfg s (OpIn x) now i p h e = absurd (grind only (h, at_bound (op_step cfg (prepare now s (OpIn x)) x now).0.ops i e, op-len cfg (prepare now s (OpIn x)) x now))
+
+abbrev pub InvR : State → Type 0
+InvR s = (i : ℕ) (p : Op) → get_elem? s.ops i ≡ Some p → p.request.op.ix ≡ i
+
+pub invr-step : (cfg : Config) (s : State) (inp : Input) (now : ℕ) → InvR s → InvR (step cfg s inp now).0
+invr-step cfg s inp now inv i p' e' =
+  let cases : (i < length s.ops) ⊎ (length s.ops ≤ i) = omega in
+  elim cases [
+      inl lt ↦
+        let f = has_some s.ops i lt in
+        let sm : Same f.0 p' = same-step cfg s inp now i f.0 p' f.1 e' in
+        grind only (sm, inv i f.0 f.1)
+    | inr ge ↦ new-op-id cfg s inp now i p' ge e' ]
+
+pub invr-run : (cfg : Config) (s : State) (es : List Event) → InvR s → InvR (run cfg s es)
+invr-run cfg s [] inv = inv
+invr-run cfg s (ev ∷ es) inv = invr-run cfg (step cfg s ev.input ev.now).0 es (invr-step cfg s ev.input ev.now inv)

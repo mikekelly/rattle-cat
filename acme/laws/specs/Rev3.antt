@@ -1,0 +1,129 @@
+-- Step theorems of revision 3 (Astra A-R2 B3, S1): signing effects, no-ops, exact overflow
+-- replies, the signer history's prefix.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from std.List use append-nil
+from native.List use get_elem?, set, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_twin.specs.State use
+    AccountId, ApprovedLeafProfile, Approve, ChallengeId, Challenge, Config, Csr, CsrError, DenyAll, EntryId, Executed,
+    Fail, HistEntry, Invoked, Mismatch, NoToken, NotInvoked, Op, OpId, Reply, State, Stale, Token, Uncertain,
+    serverInternal, stage_is, PolicyPending, Deny, decide
+from Rattle.cat_acme_twin.specs.Op use
+    FoundSignature, OpInput, PolicyResult, Reconcile, SignCompleted, Signed, SignerDrop, SignerInput, SignerResult,
+    SignerRun, entry_matches, has_token, op_step, signer_step, Window, tbs_window, token_of, reservation_of,
+    PolicyLost, SignExecuted, SignNotExecuted
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ByAccount, ChallengeResult, Input, OpIn, Request, RespondChallenge, SignerIn, authz_pending_at, chal_is_pending,
+    expire, owner_of_challenge, prepare, same_account, step, u64_limit
+from Rattle.cat_acme_laws.specs.Serials use sign_of
+
+-- DenyAll (effect level): under `DenyAll` no step, from any state, emits a `Sign`.
+pub denyall-no-sign : (cfg : Config) (s : State) (i : Input) (now : ℕ) → cfg.policy ≡ DenyAll
+  → sign_of (step cfg s i now).1 ≡ None
+denyall-no-sign cfg s i now h = grind_qf only (h)
+
+-- H3: a signer input whose exact token is not outstanding changes nothing, emits nothing, and
+-- is stale (the state as it is: signer inputs are not timed).
+pub disabled-run : (cfg : Config) (s : State) (t : Token) (r : SignerResult) (now : ℕ) → has_token t s.tokens ≡ false
+  → step cfg s (SignerIn (SignerRun t r)) now ≡ (s, [], Stale NoToken)
+disabled-run cfg s t r now h = grind_qf only (h)
+
+pub disabled-drop : (cfg : Config) (s : State) (t : Token) (now : ℕ) → has_token t s.tokens ≡ false
+  → step cfg s (SignerIn (SignerDrop t)) now ≡ (s, [], Stale NoToken)
+disabled-drop cfg s t now h = grind_qf only (h)
+
+-- H3: at the right stage, a completion or a reconciliation whose record fails the binding
+-- (another operation's record, another TBS, another signature, no record) is stale.
+pub unbound-completion : (cfg : Config) (s : State) (o : OpId) (sig : List ℕ) (e : EntryId) (now : ℕ) (p : Op)
+  → get_elem? s.ops o.ix ≡ Some p → stage_is p.stage Executed ≡ true
+  → elim p.reservation [ None ↦ false | Some r ↦ entry_matches s e o r.tbs sig ] ≡ false
+  → step cfg s (OpIn (SignCompleted o (Signed sig e))) now ≡ (expire now s, [], Stale Mismatch)
+unbound-completion cfg s o sig e now p q u h = grind_qf only (q, u, h)
+
+pub unbound-reconcile : (cfg : Config) (s : State) (o : OpId) (sig : List ℕ) (e : EntryId) (now : ℕ) (p : Op)
+  → get_elem? s.ops o.ix ≡ Some p → stage_is p.stage Uncertain ≡ true
+  → elim p.reservation [ None ↦ false | Some r ↦ entry_matches s e o r.tbs sig ] ≡ false
+  → step cfg s (OpIn (Reconcile o (FoundSignature sig e))) now ≡ (expire now s, [], Stale Mismatch)
+unbound-reconcile cfg s o sig e now p q u h = grind_qf only (q, u, h)
+
+-- Overflow (exact reply): an owner's response to a pending challenge of a pending authorization
+-- whose `attempt + 1` is 2^64 or more gets `500 serverInternal` and changes nothing but expiry.
+pub overflow-respond-500 : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (a : AccountId) (ch : ChallengeId) (x : Challenge)
+  → q.principal ≡ ByAccount a → q.operation ≡ RespondChallenge ch
+  → get_elem? (expire now s).challenges ch.ix ≡ Some x
+  → elim (owner_of_challenge (expire now s) ch) [ None ↦ false | Some b ↦ same_account a b ] ≡ true
+  → (chal_is_pending x.status && authz_pending_at (expire now s) x.authz) ≡ true
+  → u64_limit ≤ x.attempt + 1
+  → step cfg s (Request q c) now ≡ (expire now s, [], Reply (Fail 500 serverInternal))
+overflow-respond-500 cfg s q c now a ch x hp ho hx hw hpd h = grind (hp, ho, hx, hw, hpd, h)
+
+-- H6: the signer's history only grows (NotInvoked entries included): every step's history is
+-- the old one followed by some entries.
+pub history-prefix : (cfg : Config) (s : State) (i : Input) (now : ℕ)
+  → (ext : List HistEntry) × ((step cfg s i now).0.history ≡ s.history ++ ext)
+history-prefix cfg s (Request q c) now = ([], grind (append-nil))
+history-prefix cfg s (ChallengeResult c n v) now = ([], grind (append-nil))
+history-prefix cfg s (OpIn x) now = ([], grind (append-nil))
+history-prefix cfg s (SignerIn (SignerRun t r)) now = go (has_token t s.tokens) refl
+  where
+    go : (b : Bool) → has_token t s.tokens ≡ b
+      → (ext : List HistEntry) × ((step cfg s (SignerIn (SignerRun t r)) now).0.history ≡ s.history ++ ext)
+    go true w = ([ Invoked t.op ], grind_qf only (w))
+    go false w = ([], grind (w, append-nil))
+history-prefix cfg s (SignerIn (SignerDrop t)) now = go (has_token t s.tokens) refl
+  where
+    go : (b : Bool) → has_token t s.tokens ≡ b
+      → (ext : List HistEntry) × ((step cfg s (SignerIn (SignerDrop t)) now).0.history ≡ s.history ++ ext)
+    go true w = ([ NotInvoked t.op ], grind_qf only (w))
+    go false w = ([], grind (w, append-nil))
+
+-- ---- The emission step (A-R2 B3): what a step that emits `Sign t` is and does
+
+abbrev pub Emits : Config → State → Input → ℕ → Token → Type 0
+Emits cfg s inp now t =
+  (inp ≡ OpIn (PolicyResult t.op (Approve ApprovedLeafProfile)))
+  × (decide cfg.policy ≡ Approve ApprovedLeafProfile)
+  × (w : Window) × (tbs_window cfg now ≡ Some w)
+  × (p : Op) × (get_elem? s.ops t.op.ix ≡ Some p) × (stage_is p.stage PolicyPending ≡ true)
+  × (t ≡ token_of t.op (reservation_of p s.next_serial.intermediate w))
+  × ((step cfg s inp now).0.tokens ≡ s.tokens ++ [ t ])
+  × (p' : Op) × (get_elem? (step cfg s inp now).0.ops t.op.ix ≡ Some p')
+  × (p'.reservation ≡ Some (reservation_of p s.next_serial.intermediate w)) × (p'.emitted ≡ 1)
+  × (p'.request ≡ p.request)
+  × ((k : ℕ) → (k ≡ t.op.ix → ⊥) → get_elem? (step cfg s inp now).0.ops k ≡ get_elem? s.ops k)
+
+pub emits : (cfg : Config) (s : State) (inp : Input) (now : ℕ) (t : Token)
+  → sign_of (step cfg s inp now).1 ≡ Some t → Emits cfg s inp now t
+emits cfg s (Request q c) now t h = absurd (grind_qf only (h))
+emits cfg s (ChallengeResult c n v) now t h = absurd (grind_qf only (h))
+emits cfg s (SignerIn x) now t h = absurd (grind_qf only (h))
+emits cfg s (OpIn (PolicyLost o)) now t h = absurd (grind_qf only (h))
+emits cfg s (OpIn (SignExecuted o)) now t h = absurd (grind_qf only (h))
+emits cfg s (OpIn (SignNotExecuted o)) now t h = absurd (grind_qf only (h))
+emits cfg s (OpIn (SignCompleted o c)) now t h = absurd (grind_qf only (h))
+emits cfg s (OpIn (Reconcile o f)) now t h = absurd (grind_qf only (h))
+emits cfg s (OpIn (PolicyResult o Deny)) now t h = absurd (grind_qf only (h))
+emits cfg s (OpIn (PolicyResult o (Approve ApprovedLeafProfile))) now t h =
+  g1 (tbs_window cfg now) refl (get_elem? s.ops o.ix) refl
+  where
+    g1 : (y : Option Window) → tbs_window cfg now ≡ y → (z : Option Op) → get_elem? s.ops o.ix ≡ z
+      → Emits cfg s (OpIn (PolicyResult o (Approve ApprovedLeafProfile))) now t
+    g1 None rw0 z rz = absurd (grind_qf only (h, rw0))
+    g1 (Some w) rw0 None rz = absurd (grind_qf only (h, rz))
+    g1 (Some w) rw0 (Some p) rz =
+      let to : t.op ≡ o = grind_qf only (h, rw0, rz) in
+      let rz' : get_elem? s.ops t.op.ix ≡ Some p = rw to rz in
+      let below : t.op.ix < length (step cfg s (OpIn (PolicyResult o (Approve ApprovedLeafProfile))) now).0.ops =
+            grind (at_bound, rz', lengths) in
+      let f = has_some (step cfg s (OpIn (PolicyResult o (Approve ApprovedLeafProfile))) now).0.ops t.op.ix below in
+      (rw to refl, grind_qf only (h, rw0, rz), w, rw0, p, rz', grind_qf only (h, rw0, rz),
+       grind_qf only (h, rw0, rz, to), grind_qf only (h, rw0, rz, to),
+       f.0, f.1, grind (h, rw0, rz, to, f.1, at_set_same, at_bound), grind (h, rw0, rz, to, f.1, at_set_same, at_bound),
+       grind (h, rw0, rz, to, f.1, at_set_same, at_bound),
+       λ k ne. grind (h, rw0, rz, to, ne, at_set_other))

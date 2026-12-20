@@ -28,7 +28,8 @@ from Rattle.cat_acme_laws.specs.Steps use is_stale
 from Rattle.cat_acme_laws.specs.Serials use sign-none, InvS, invs-all, invs-bootstrap, next_of, sign-step, sign_of
 from Rattle.cat_acme_laws.specs.Denial use InvD2, deny_ok, deny-is, invalid-is, unauth-is, invd2-run, is_deny, InvD, denied-sound, invd-run, q8
 from Rattle.cat_acme_laws.specs.Prep use prepare-cases
-from Rattle.cat_acme_laws.specs.History use Same, step-same, approved, created, decided, deny-step, prefix-mono, run-frozen, run-split
+from Rattle.cat_acme_laws.specs.Rev3 use Emits, emits, denyall-no-sign
+from Rattle.cat_acme_laws.specs.History use InvR, invr-run, Same, step-same, approved, created, decided, deny-step, prefix-mono, run-frozen, run-split
 from Rattle.cat_acme_laws.specs.Accept use accepted-finalize, H9-deferred
 from Rattle.cat_acme_laws.specs.Uncertain use InvU, invu-run, q9, q9-new, q9-self, uok
 from Rattle.cat_acme_laws.specs.Invalid use InvI, invi-run, status-processing
@@ -795,3 +796,53 @@ ider-fixed cfg s [] = refl
 ider-fixed cfg s (e ∷ es) =
   let d : (step cfg s e.input e.now).0.intermediate_der ≡ s.intermediate_der = grind_qf in
   ider-fixed cfg (step cfg s e.input e.now).0 es ∙ d
+
+-- ---- Revision 3 (A-R2 B3): issuance facts from the actual `Sign` effect
+
+-- The emission step: at every state reached, a step that emits `Sign t` is the accepted,
+-- configured `PolicyResult(t.op, Approve)`; t.op's stored request names t.op; the reservation
+-- is exactly `reservation_of` the stored request at the allocated serial and at the window of
+-- this step's `now`; t.op's emitted goes from 0 to 1; exactly t is appended to the tokens; every
+-- other operation is unchanged (so are its counters, and its tokens).
+pub H2-emission : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (inp : Input) (now : ℕ) (t : Token) → sign_of (step cfg (run cfg s0 es) inp now).1 ≡ Some t
+  → Emits cfg (run cfg s0 es) inp now t
+    × ((p : Op) → get_elem? (run cfg s0 es).ops t.op.ix ≡ Some p → (p.request.op ≡ t.op) × (p.emitted ≡ 0))
+H2-emission cfg root inter leaf ider s0 es b inp now t h =
+  let e0 = bootstrap-is cfg root inter leaf ider s0 b in
+  let ir : InvR (run cfg s0 es) = invr-run cfg s0 es (λ i p f. absurd (grind only (e0, f))) in
+  let em = emits cfg (run cfg s0 es) inp now t h in
+  (em, λ p e.
+    let pp : p ≡ em.4 = grind only (e, em.5) in
+    let a7 : q7 cfg p ≡ true = allops-reached q7 q7-new q7-self cfg root inter leaf ider s0 es b t.op.ix p e in
+    (grind (ir t.op.ix p e), grind only (a7, pp, em.6)))
+
+-- DenyAll, effect level: under `DenyAll` no step from any state reached emits a `Sign`.
+pub H8-no-sign-effect : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → cfg.policy ≡ DenyAll → (inp : Input) (now : ℕ) → sign_of (step cfg (run cfg s0 es) inp now).1 ≡ None
+H8-no-sign-effect cfg root inter leaf ider s0 es d inp now = denyall-no-sign cfg (run cfg s0 es) inp now d
+
+-- H7 from an actual `Sign` effect: the emitting input is the approval of t.op, and a position k
+-- of es holds the accepted finalize that created t.op, with all of H7's facts at k's pre-state.
+pub H7-from-sign : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0
+  → (inp : Input) (now : ℕ) (t : Token) → sign_of (step cfg (run cfg s0 es) inp now).1 ≡ Some t
+  → (inp ≡ OpIn (PolicyResult t.op (Approve ApprovedLeafProfile)))
+    × (p : Op) × (get_elem? (run cfg s0 es).ops t.op.ix ≡ Some p)
+    × (k : ℕ) × (ev : Event) × (get_elem? es k ≡ Some ev)
+    × (ev.input ≡ Request (record { principal = ByAccount p.request.account; operation = Finalize p.order p.payload_der })
+                         (Some (Ok p.request.csr)))
+    × ((step cfg (run cfg s0 (take k es)) ev.input ev.now).2 ≡ NoReply)
+    × ((x : Order) × (order_at (expire ev.now (run cfg s0 (take k es))) p.order ≡ Some x)
+       × (same_account p.request.account x.account ≡ true) × (order_is_ready x.status ≡ true)
+       × (p.request.csr.der ≡ p.payload_der) × (p.request.csr.names ≡ x.names)
+       × (key_in p.request.csr.public (known_keys (expire ev.now (run cfg s0 (take k es)))) ≡ false)
+       × (all_authzs_valid ev.now (expire ev.now (run cfg s0 (take k es))).authzs x.authzs ≡ true))
+H7-from-sign cfg root inter leaf ider s0 es b inp now t h =
+  let em = emits cfg (run cfg s0 es) inp now t h in
+  let e0 = bootstrap-is cfg root inter leaf ider s0 b in
+  let c = created cfg s0 es t.op.ix em.4 em.5 (grind only (e0)) in
+  let acc = accepted-finalize cfg (run cfg s0 (take c.0 es)) em.4.request.account em.4.order em.4.payload_der em.4.request.csr c.1.now
+              (subst (λ i. (step cfg (run cfg s0 (take c.0 es)) i c.1.now).2 ≡ NoReply) c.3 c.4) in
+  (em.0, em.4, em.5, c.0, c.1, c.2, c.3, c.4, (acc.0, acc.1, acc.2, acc.3, acc.4, acc.5, acc.6, acc.7))
