@@ -290,6 +290,17 @@ fn main() -> u8 {
     j.raw("],");
     j.key("fixture"); j.raw("{\"entropy\":false,\"clock\":false},");
     records.write(&mut j);
+    // `health` is null until the origin runs; the skeleton's outcome is an honest `fail` /
+    // `aborted`. `enrollment` (the account and generated leaf SPKI fingerprints) comes with the
+    // ACME client (S6 + F-M5 SEAM): until then the merged evidence lacks it and is invalid.
+    j.raw(",");
+    j.key("health"); j.raw("null,");
+    j.key("outcome");
+    j.raw("{");
+    j.key("case"); j.str(args.case.as_str()); j.raw(",");
+    j.key("result"); j.str("fail"); j.raw(",");
+    j.key("codes"); j.raw("[\"aborted\"]");
+    j.raw("}");
     j.raw("}");
     if !write_atomic(dir, "enroll.observations.json", j.out.as_bytes()) {
         return 1;
