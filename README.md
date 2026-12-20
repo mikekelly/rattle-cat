@@ -93,6 +93,27 @@ CONVENTIONS.md's; "given C's instance" until F-M5's adapter is linked by a prove
 | Stage 3 in memory (E + A + B + C + signer + dispatcher + client) | **Tested only**: with C's instance 22 scenarios / 494 checks (incl. C-CR4 cases), with the test instance 21 / 478; `memrun` `bc431e19…` rebuilt by the lead at `a29e916` | `tests/memrun.py` |
 | I-1, I-2, I-4…I-9 at the process level; the exit gate | **Open** | PLAN-F §0 |
 
+### Claims emitted in integration evidence (`ca`'s `claims` record)
+
+The `ca` driver emits exactly these records (schema v2 `claims`), the same in every scenario; the
+launcher requires each scenario's subset (`acceptance/cases.py`) and refuses `open` in command
+evidence. Each status is the weakest link of the implication's chain in THEOREM.md, never stronger
+than the rows above, A's table and the providers' claims tables.
+
+| Id | Status | Hypotheses | Why this status |
+|---|---|---|---|
+| T5, T5-deny, T5-lost | reviewed | A-ENT, A-CLK, A-RES, A-KEY, A-BOOT, A-RUN, H-WRAP-VERIFY, H-WRAP-SIGN, H-WRAP-KEYGEN, H-TAKEONCE, H-MLDSA-VERIFY, H-MLDSA-SIGN, H-MLDSA-KEYGEN, H-MLKEM, H-SHA256, H-AESGCM, H-HKDF, C-EUF-CMA-MLDSA65, C-EUF-CMA-MLDSA87, C-IND-CCA-MLKEM768, C-AEAD-AESGCM, C-PRF-HMAC-SHA384, C-CR-SHA2, C-TLS13-HANDSHAKE | the composition is THEOREM.md's paper argument (reviewed by Astra, W0-R1/W0-R2, revision 3); several implications below are only tested |
+| I-1 | tested_only | H-WRAP-VERIFY | D2's exported client theorems and F's `ClientTls` fold and adapter equations are proved; the connection ordering (`conn.rs`) and part of F-CR9 are tested only |
+| I-2 | tested_only | — | E's theorems and F's adapter `feed` relations are proved; D2's admitted-AppData accounting is Open (F-CR9 item 3) |
+| I-3 | proved_given | H-WRAP-VERIFY | B's `validate_server` (rattle-pki claims table) |
+| I-4 | tested_only | A-BOOT | F's client states are proved; request–response association over sockets is the driver's, tested |
+| I-5 | proved | — | A's H6/H9 and the dispatcher's DER-store clause (f) |
+| I-6 | proved_given | H-WRAP-SIGN | A's H1/H2/H5/H7/H11, the signer's relation, the dispatcher's (c), (e), (f); B's leaf completeness is checked at run time (fail closed) |
+| I-7 | tested_only | H-WRAP-VERIFY | `authenticate` and C's adapter are proved; `KeyLookup`'s kid-URL → account-index mapping is tested only |
+| I-8, I-9, I-R, I-D, I-L | reviewed | (I-8: C-EUF-CMA-MLDSA65, C-TLS13-HANDSHAKE, C-AEAD-AESGCM, A-KEY; I-9: H-MLDSA-VERIFY, C-EUF-CMA-MLDSA65, A-KEY; I-R: H-MLDSA-VERIFY, C-EUF-CMA-MLDSA87, A-KEY) | paper steps of THEOREM.md, reviewed by Astra (W0-R1/W0-R2) over the mechanized parts (A's H8/H5/H6, the dispatcher's (d)/H8, the client's T5-lost and denial clauses, the signer's root confinement) |
+| H1–H12 | proved | — | A's laws, linked by `acmecli` |
+| RETRY | tested_only | — | A's side proved (`Retry.RETRY`), F's AUTH-AFTER lemmas proved; the composition over two signed requests is tested (memrun) |
+
 ## Commands
 
 | Stage | Command (from this directory) | Expected result now | Remaining trust assumptions |
