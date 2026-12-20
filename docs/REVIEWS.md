@@ -181,3 +181,21 @@ should-fix and three minor. **Disposition:** `docs/PLAN-F.md` revision 2 (`3620c
 finding; change requests F-CR6..F-CR9 filed (rattle-http `3b37c09`). F-M1, F-M2 and F-M4 ran during
 the review and answer B3, B4 (in part), B6 (in part) and S2. Not re-reviewed: revision 2 goes to the
 F conformance review at F-M7.
+
+## astra-final-2026-12-20: Astra 6.3 (high), final programme composition conformance review
+
+**What was reviewed:** the composition at the phase-1 gate's pins (rattle-cat `d4e4335`).
+**The run:** `/home/ubuntu/code/rattle/logs/astra-final-composition/`, which is read-only.
+**Verdict: "Does not conform."** The reviewer found the three gate runs to be credible integration
+successes. The 17 findings concern how strong the claims are, the evidence contract, and departures
+from the frozen profile. The orchestrator ruled on them in rattle-http's WORKSTREAMS.md (CR-9).
+
+**Disposition:** `docs/HANDOFF.md`, "Final review dispositions", finding by finding, with the commits.
+
+- **Fixed:** 3, 4, 5, 7 (the record), 9, 11–17.
+- **Narrowed:** 1, 2 and 6 (the run invariant and the I-5/I-6 refinements are Open), and 8 (the send
+  row).
+- **Open (owner F):** the account-key association (10).
+
+The gate was re-run after the round, at `080745a`: all three cases passed, and the outputs are
+archived. Not re-reviewed.
