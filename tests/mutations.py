@@ -126,6 +126,25 @@ MODEL_BUGS = {
             (M_ACME, "        Input::OpIn(i) => op_transition(s, cfg, i, now),\n    }\n}",
                      "        Input::OpIn(i) => op_transition(s, cfg, i, now),\n    };\n    expire(s, now);\n    out\n}")]),
 }
+BUGS.update({
+    10: ("Deny emits a Sign effect and counts it (P2 returns Sign with emitted = 1)",
+         [(OP, "  (fail_order (put_op s o (record p { stage = Denied; decision = Some Deny })) p.order unauthorized,\n"
+               "   [], Reply (Fail 403 unauthorized))",
+               "  (fail_order (put_op s o (record p { stage = Denied; decision = Some Deny; emitted = 1 })) p.order unauthorized,\n"
+               "   [ Sign (record { op = o; tbs = leaf_tbs p.request.csr s.next_serial.intermediate "
+               "(record { nb = 0; na = 1 }) }) ], Reply (Fail 403 unauthorized))")]),
+    11: ("Deny emits a Sign effect without counting it (P2 returns Sign, emitted stays 0)",
+         [(OP, "  (fail_order (put_op s o (record p { stage = Denied; decision = Some Deny })) p.order unauthorized,\n"
+               "   [], Reply (Fail 403 unauthorized))",
+               "  (fail_order (put_op s o (record p { stage = Denied; decision = Some Deny })) p.order unauthorized,\n"
+               "   [ Sign (record { op = o; tbs = leaf_tbs p.request.csr s.next_serial.intermediate "
+               "(record { nb = 0; na = 1 }) }) ], Reply (Fail 403 unauthorized))")]),
+    12: ("The actual reserved name accepted by newOrder under the normal configuration (R2 accepts the "
+         "allowed or the reserved name)",
+         [(ACME, "      cond (bytes_eqb n cfg.reserved || not (bytes_eqb n cfg.allowed))",
+                 "      cond (not (bytes_eqb n cfg.allowed || bytes_eqb n cfg.reserved))")]),
+})
+
 BUGS.update(MODEL_BUGS)
 
 

@@ -733,3 +733,8 @@ pub same_order_no_second_sign :
   effects approve_cfg (to_signing ++ [ at (finalize_with good_csr) 1003 ])
     (OpIn (PolicyResult (record { ix = 1 }) (Approve ApprovedLeafProfile))) 1003 ≡ []
 same_order_no_second_sign = refl
+
+-- ---- DenyAll at the effect level: the denial emits no effect at all
+
+pub deny_no_effects : effects deny_cfg to_policy (OpIn (PolicyResult op0 Deny)) 1003 ≡ []
+deny_no_effects = refl
