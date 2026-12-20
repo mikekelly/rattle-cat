@@ -4,9 +4,9 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.cat_acme.crate.given use
     op-copy-given, op-copy_names-given, op-bytes_eq-given, op-names_eq-given, op-invoked-given,
     op-not_invoked-given, op-failed_record-given, op-ok_record-given, op-token_for-given,
-    op-without-given
+    op-without-given, view-actions-given, view-successes-given
 from Rattle.cat_acme_twin.specs.State use bytes_eqb, names_eqb
-from Rattle.cat_acme_twin.specs.Op use invoked, not_invoked, failed_record, ok_record, token_for, without
+from Rattle.cat_acme_twin.specs.Op use invoked, not_invoked, failed_record, ok_record, token_for, without, actions, successes
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], drop, length, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌
@@ -67,4 +67,18 @@ op-token_for = record {
 abbrev pub op-without {𝓁} : op-without-given {𝓁, _}
 op-without = record {
   loop-t = λ now. now.out ++ without now.o now.t-iterator ≡ without now.o now.tokens.now;
+}
+
+-- The count so far, then the count of what is left, is the count of the whole; and it stays
+-- below the length, so it never overflows.
+abbrev pub view-actions {𝓁} : view-actions-given {𝓁, _}
+view-actions = record {
+  loop-h = λ now. (now.n + actions now.o now.h-iterator ≡ actions now.o now.history.now)
+    × (now.n + length now.h-iterator ≤ length now.history.now);
+}
+
+abbrev pub view-successes {𝓁} : view-successes-given {𝓁, _}
+view-successes = record {
+  loop-r = λ now. (now.n + successes now.o now.r-iterator ≡ successes now.o now.records.now)
+    × (now.n + length now.r-iterator ≤ length now.records.now);
 }

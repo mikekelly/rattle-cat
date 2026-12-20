@@ -1,6 +1,10 @@
 -- The vocabulary of cat_acme's contracts: the twin's modules (acme/twin/specs), re-exported so
--- that clauses name them `specs.st` (State.antt), `specs.op` (Op.antt) and `specs.acme`.
+-- that clauses name them `specs.st` (State.antt), `specs.op` (Op.antt) and `specs.acme`
+-- (Acme.antt); and `specs.fixture`, the driver's starting state.
+
+pub mod Fixture
 
 pub use Rattle.cat_acme_twin.specs.State as st
 pub use Rattle.cat_acme_twin.specs.Op as op
 pub use Rattle.cat_acme_twin.specs.Acme as acme
+pub use Rattle.cat_acme.specs.Fixture as fixture

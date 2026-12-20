@@ -1,0 +1,134 @@
+//! What the driver may read of a state, each read with its meaning in the twin: the counters of
+//! an operation (Acme.antt `counters`), an order, a stored certificate, and the number of issued
+//! serials and of outstanding authorizations. Nothing here changes a state.
+
+use core::marker::Model;
+use crate::{CertId, OpId, Order, OrderId, State, Stored};
+
+ghost { from native.List use get_elem? };
+
+/// The five counters of an operation, and `acks` (Acme.antt `Counters`).
+#[derive(Drop, Copy, Clone)]
+pub struct Counters {
+    pub emitted: u64,
+    pub actions: u64,
+    pub successes: u64,
+    pub signatures: u64,
+    pub commits: u64,
+    pub acks: u64,
+}
+
+impl Model for Counters {
+    ghost Value = { specs.acme.Counters };
+    ghost Counters = {
+        λ emitted actions successes signatures commits acks. record {
+            emitted = emitted; actions = actions; successes = successes; signatures = signatures;
+            commits = commits; acks = acks }
+    };
+}
+
+/// `sign_actions`: the number of `Invoked(op)` in the signer's history.
+#[total]
+fn actions(o: OpId, history: &[crate::HistEntry]) -> u64
+    ensures { result ≡ specs.op.actions o history.now }
+{
+    let mut n: u64 = 0;
+    for &h in history {
+        match h {
+            crate::HistEntry::Invoked(x) => {
+                if x.ix == o.ix {
+                    n += 1;
+                }
+            }
+            crate::HistEntry::NotInvoked(_) => {}
+        }
+    }
+    n
+}
+
+/// `sign_successes`: the number of `ok` production records of op.
+#[total]
+fn successes(o: OpId, records: &[crate::SignRecord]) -> u64
+    ensures { result ≡ specs.op.successes o records.now }
+{
+    let mut n: u64 = 0;
+    for r in records {
+        if r.op.ix == o.ix && r.ok {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Exactly the twin's `counters s o`.
+#[total]
+pub fn counters(s: &State, o: OpId) -> Counters
+    ensures { result ≡ specs.acme.counters s.now o }
+{
+    let a = actions(o, &s.history);
+    let k = successes(o, &s.records);
+    if o.ix >= s.ops.len() {
+        return Counters { emitted: 0, actions: a, successes: k, signatures: 0, commits: 0, acks: 0 };
+    }
+    let p = &s.ops[o.ix];
+    Counters { emitted: p.emitted, actions: a, successes: k, signatures: p.signatures, commits: p.commits, acks: p.acks }
+}
+
+/// Order o, as the twin has it.
+#[total]
+pub fn order(s: &State, o: OrderId) -> Option<&Order>
+    ensures { elim result [ None ↦ get_elem? s.now.orders o.ix ≡ None | Some x ↦ get_elem? s.now.orders o.ix ≡ Some x.now ] }
+{
+    if o.ix >= s.orders.len() {
+        return None;
+    }
+    Some(&s.orders[o.ix])
+}
+
+/// Stored certificate k, as the twin has it.
+#[total]
+pub fn stored(s: &State, k: CertId) -> Option<&Stored>
+    ensures { elim result [ None ↦ get_elem? s.now.store k.ix ≡ None | Some x ↦ get_elem? s.now.store k.ix ≡ Some x.now ] }
+{
+    if k.ix >= s.store.len() {
+        return None;
+    }
+    Some(&s.store[k.ix])
+}
+
+/// The number of issued serials (bootstrap's and ACME's).
+#[total]
+pub fn issued_count(s: &State) -> usize
+    ensures { result ≡ length s.now.issued }
+{
+    s.issued.len()
+}
+
+/// The number of store entries.
+#[total]
+pub fn store_count(s: &State) -> usize
+    ensures { result ≡ length s.now.store }
+{
+    s.store.len()
+}
+
+/// The number of outstanding `SignAuthorization`s that the state records (the twin's `tokens`).
+#[total]
+pub fn token_count(s: &State) -> usize
+    ensures { result ≡ length s.now.tokens }
+{
+    s.tokens.len()
+}
+
+/// Whether the state records an outstanding `SignAuthorization` for op (the twin's
+/// `token_for o s.tokens` is some): when it does not, the signer's inputs for op are stale
+/// (`signer_step`'s `Stale NoToken`, the state unchanged).
+#[total]
+pub fn has_token(s: &State, o: OpId) -> bool
+    ensures { elim (specs.op.token_for o s.now.tokens) [ None ↦ result ≡ false | Some t ↦ result ≡ true ] }
+{
+    match crate::op::token_for(o, &s.tokens) {
+        None => false,
+        Some(_) => true,
+    }
+}

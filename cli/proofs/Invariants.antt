@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.acmecli.crate.given use text-unhex-given
+from RattleGenerated.Prelude use length, ◌%◌, ◌≡◌, ◌≤◌
+
+-- Pairs of digits: i stays even, and so does the length, so i < length gives i + 1 < length.
+abbrev pub text-unhex {𝓁} : text-unhex-given {𝓁, _}
+text-unhex = record {
+  loop-i = λ now. (now.i % 2 ≡ 0) × (length now.text.now % 2 ≡ 0) × (now.i ≤ length now.text.now);
+}

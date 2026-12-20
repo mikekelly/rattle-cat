@@ -574,7 +574,7 @@ pub fn op_transition(s: &mut State, cfg: &Config, input: OpInput, now: u64) -> (
 // ---- The signer stand-in (row S): only `tokens`, `history` and `records` change
 
 #[total]
-fn token_for(o: OpId, tokens: &[Token]) -> Option<Token>
+pub(crate) fn token_for(o: OpId, tokens: &[Token]) -> Option<Token>
     ensures { result ≡ specs.op.token_for o tokens.now }
 {
     for t in tokens {
