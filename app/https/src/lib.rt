@@ -29,7 +29,9 @@
 //!   `HandshakeComplete`: no byte reaches E, and no E byte reaches `AppSend`, without one in
 //!   hand. That it is this connection's own is `conn`'s (tested).
 //! - **Bounded buffers.** At most `ADMIT_MAX` bytes are ever admitted to one E engine (the
-//!   pending bytes are a suffix of them); at most `SEND_CHUNK` bytes are offered per `AppSend`
+//!   pending bytes are a suffix of them); at most `NET_IN_MAX` network bytes wait for TLS
+//!   (`NetIn`: TLS's consumption is applied only if it is at most what was presented); at most
+//!   `SEND_CHUNK` bytes are offered per `AppSend`
 //!   (D2's queue is 49,920 bytes and accepts 49,808 on an empty queue).
 //!
 //! The connection state machines over these (`conn`, in the Rust dialect: safe, no functional
@@ -124,6 +126,85 @@ impl Model for Sent {
     ghost Blocked = { specs.Blocked };
     ghost Accepted = { λ k st. specs.Accepted k st };
     ghost Broken = { specs.Broken };
+}
+
+// ---- The network input buffer
+
+/// The most network bytes kept for TLS (`specs.NET_IN_MAX`): two whole records (5 + 2^14 + 256
+/// each) and slack.
+pub const NET_IN_MAX: usize = 34314;
+
+/// The bytes read from the transport that TLS has not consumed yet (TLS consumes whole records
+/// only). Invariant: at most `NET_IN_MAX` bytes.
+#[derive(Drop)]
+pub struct NetIn {
+    buf: Vec<u8>,
+    ghost bound: { length buf ≤ specs.NET_IN_MAX },
+}
+
+impl Model for NetIn {
+    ghost Value = { List ℕ };
+    ghost NetIn = { λ buf. buf };
+}
+
+impl NetIn {
+    #[total]
+    pub fn new() -> NetIn
+        ensures { result ≡ [] }
+    {
+        NetIn { buf: Vec::new() }
+    }
+
+    /// How many more bytes fit.
+    #[total]
+    pub fn room(&self) -> usize
+        ensures { result ≡ specs.NET_IN_MAX - length self.now }
+    {
+        NET_IN_MAX - self.buf.len()
+    }
+
+    /// The bytes kept, to present to TLS.
+    #[total]
+    pub fn bytes(&self) -> &[u8]
+        ensures { result.now ≡ self.now }
+    {
+        self.buf.as_slice()
+    }
+
+    /// Appends b if it fits; otherwise false and nothing changes.
+    #[total]
+    pub fn push(&mut self, b: &[u8]) -> bool
+        ensures pushed { result ≡ true → self.new ≡ self.old ++ b.now }
+        ensures refused { result ≡ false → self.new ≡ self.old }
+    {
+        if NET_IN_MAX - self.buf.len() < b.len() {
+            return false;
+        }
+        put(&mut self.buf, b);
+        true
+    }
+
+    /// TLS consumed the first k bytes: only the rest is kept. False, with nothing changed, if k
+    /// is more than was presented.
+    #[total]
+    pub fn consume(&mut self, k: usize) -> bool
+        ensures consumed { result ≡ true → (k ≤ length self.old) × (self.new ≡ drop k self.old) }
+        ensures refused { result ≡ false → self.new ≡ self.old }
+    {
+        if self.buf.len() < k {
+            return false;
+        }
+        self.buf = dropped(&self.buf, k);
+        true
+    }
+
+    /// After `Fail`, `Close` or `AppEof`: TLS consumes no more input; the rest is discarded.
+    #[total]
+    pub fn clear(&mut self)
+        ensures { self.new ≡ [] }
+    {
+        self.buf = Vec::new();
+    }
 }
 
 // ---- The server's read side

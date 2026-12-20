@@ -26,7 +26,8 @@
 // is the one place that hands a configuration to a new server connection: switch it when F-CR7
 // is ruled (a borrowed configuration, or `Server::retire`).
 
-use crate::{server_send, ClientRead, Sent, ServerRead};
+use crate::{server_send, ClientRead, NetIn, Sent, ServerRead};
+pub use crate::NET_IN_MAX;
 use http1_engine::{Action as HAction, Client as HClient, Reason, Server as HServer, Step as HStep};
 use http1_types::{Request, Response};
 use rattle_http_shared::sig::CryptoLog;
@@ -34,9 +35,6 @@ use tls_engine::{
     Client as TClient, ClientConfig, ClientEntropy, HandshakeFacts, Server as TServer, ServerConfig, ServerEntropy,
     Step as TStep, TlsAction, TlsEvent,
 };
-
-/// The most network bytes kept for TLS: two whole records (5 + 2^14 + 256 each) and slack.
-pub const NET_IN_MAX: usize = 34314;
 
 /// Why the adapter stopped a connection that TLS had not ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -103,7 +101,7 @@ pub struct Conn {
     side: Side,
     auth: Vec<u8>,
     facts: Option<HandshakeFacts>,
-    net_in: Vec<u8>,
+    net_in: NetIn,
     exposed: usize,
     sent: Vec<u8>,
     request: Option<Request>,
@@ -155,7 +153,7 @@ fn new_conn(tls: Tls, side: Side, auth: &[u8]) -> Conn {
         side,
         auth: auth.to_vec(),
         facts: None,
-        net_in: Vec::new(),
+        net_in: NetIn::new(),
         exposed: 0,
         sent: Vec::new(),
         request: None,
@@ -249,7 +247,7 @@ impl Conn {
         if self.read_closed() {
             return NET_IN_MAX;
         }
-        NET_IN_MAX - self.net_in.len()
+        self.net_in.room()
     }
     /// Whether TLS takes no more input (failed, closed, or the peer's close_notify or EOF).
     pub fn read_closed(&self) -> bool {
@@ -319,26 +317,23 @@ impl Conn {
         if self.finished() || self.read_closed() {
             return;
         }
-        if b.len() > NET_IN_MAX - self.net_in.len() {
+        if !self.net_in.push(b) {
             self.broken = Some(Broken::NetInputFull);
             return;
         }
-        self.net_in.extend_from_slice(b);
         loop {
             if self.read_closed() {
                 self.net_in.clear();
                 return;
             }
-            let input = core::mem::replace(&mut self.net_in, Vec::new());
-            let st = self.tls.step(TlsEvent::NetInput(input.as_slice()), now);
-            if st.consumed > input.len() {
+            let st = self.tls.step(TlsEvent::NetInput(self.net_in.bytes()), now);
+            if !self.net_in.consume(st.consumed) {
                 self.broken = Some(Broken::ConsumedTooMuch);
                 return;
             }
-            self.net_in = input[st.consumed..].to_vec();
             let completed = self.apply(st.actions, now);
             self.pump(now);
-            if !completed || self.net_in.is_empty() {
+            if !completed || self.net_in.bytes().is_empty() {
                 break;
             }
         }

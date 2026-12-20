@@ -15,6 +15,10 @@ from Rattle.rfc9112theorems.specs.Lemmas.AgreeClient use ccons_of, client_after
 abbrev pub ADMIT_MAX : ℕ
 ADMIT_MAX = 98304
 
+-- At most this many network bytes wait for TLS: two whole records (5 + 2^14 + 256) and slack.
+abbrev pub NET_IN_MAX : ℕ
+NET_IN_MAX = 34314
+
 -- At most this many bytes of E's output go to TLS in one `AppSend` (one full record).
 abbrev pub SEND_CHUNK : ℕ
 SEND_CHUNK = 16384
