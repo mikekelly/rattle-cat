@@ -1,0 +1,5 @@
+//! A's ACME lifecycle as a specification. This crate has no code: its `specs/` hold the twin that
+//! the transition of `cat_acme` refines, as `Rattle.cat_acme_twin.specs.Op` (the operation
+//! sub-machine) and `Rattle.cat_acme_twin.specs.Acme` (the whole table, `step` and `run`).
+
+#![targets("x86_64-linux")]

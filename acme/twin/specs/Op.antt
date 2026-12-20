@@ -1,0 +1,305 @@
+-- The operation sub-machine (rattle-cat docs/PLAN.md §A.4 rows P0–P10 and S; INTERFACES.md I4):
+-- policy, reservation, signing, reconciliation and commit for one finalized order, and the signer
+-- as the environment (§A.3). `op_step` reads the state after expiry (row X, in Acme.antt); the
+-- P rows never touch an order that expiry can change (`processing` orders never expire).
+--
+-- Conventions: "op at S" is `with_op s o S`; a failing guard is P0, `Stale reason` with the state
+-- unchanged. The finalize reply of a row (the table's `F:`) is its `Reply` outcome.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, min, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌||◌, ◌∷◌, ◌≡◌
+from native.List use get_elem?, set
+from Rattle.cat_acme_twin.specs.State use
+    AccountId, ApproveAll, Approve, ApprovedLeafProfile, Applied, CertId, Committed, Config, Csr,
+    Decision, Deny, DenyAll, Denied, EntryId, Executed, Fail, Failed, HistEntry, Intermediate,
+    Invoked, Issued, Lost, Mismatch, NoReply, NoSerial, NoSuchId, NoToken, NotExecuted, NotInvoked,
+    Ok200, Op, OpId, Order, OrderId, OrderInvalid, OrderR, OrderValid, Outcome, PolicyPending,
+    Problem, Reply, Reservation, Serial, SignRecord, Signing, Stage, Stale, StaleReason, State,
+    Stored, Tbs, Token, Uncertain, WrongStage, Acme, bytes_eqb, decide, op_at, order_at, put_op,
+    put_order, serverInternal, stage_is, tbs_eqb, unauthorized
+
+-- ---- Effects
+
+pub data Effect : Type 0 where
+  -- the challenge and the attempt to validate
+  ValidateChallenge : Rattle.cat_acme_twin.specs.State.ChallengeId → ℕ → Effect
+  -- the stored `PolicyRequest` of this operation
+  EvaluatePolicy : OpId → Effect
+  -- `Sign(SignAuthorization)`
+  Sign : Token → Effect
+
+-- ---- Inputs of the sub-machine (I4's `Input`, but for `Request` and `ChallengeResult`)
+
+pub record SignError : Type 0 where
+  pub code : ℕ
+
+pub data Completion : Type 0 where
+  Signed : List ℕ → EntryId → Completion
+  SignFailed : SignError → Completion
+  SignUncertain : Completion
+
+pub data Finding : Type 0 where
+  FoundSignature : List ℕ → EntryId → Finding
+  NotSigned : Finding
+
+pub data OpInput : Type 0 where
+  PolicyResult : OpId → Decision → OpInput
+  -- injection point before_reservation
+  PolicyLost : OpId → OpInput
+  -- the signer called sign_tbs_intermediate
+  SignExecuted : OpId → OpInput
+  -- the token was dropped unexecuted (after_reservation)
+  SignNotExecuted : OpId → OpInput
+  SignCompleted : OpId → Completion → OpInput
+  -- operator input, never from HTTP
+  Reconcile : OpId → Finding → OpInput
+
+-- ---- The signer as environment (§A.3, row S)
+
+pub data SignerResult : Type 0 where
+  Produced : List ℕ → SignerResult
+  SignerError : SignerResult
+
+pub data SignerInput : Type 0 where
+  SignerRun : OpId → SignerResult → SignerInput
+  SignerDrop : OpId → SignerInput
+
+-- ---- Counters read from the signer's history and records
+
+abbrev pub invoked_of : OpId → HistEntry → Bool
+invoked_of o (Invoked x) = eqb x.ix o.ix
+invoked_of o (NotInvoked x) = false
+
+abbrev pub not_invoked_of : OpId → HistEntry → Bool
+not_invoked_of o (Invoked x) = false
+not_invoked_of o (NotInvoked x) = eqb x.ix o.ix
+
+-- `sign_actions` (A-CR1): the number of `Invoked(op)` in the history.
+abbrev pub actions : OpId → List HistEntry → ℕ
+actions o [] = 0
+actions o (h ∷ hs) = cond (invoked_of o h) 1 0 + actions o hs
+
+-- `sign_successes`: the number of `ok` production records of op.
+abbrev pub successes : OpId → List SignRecord → ℕ
+successes o [] = 0
+successes o (r ∷ rs) = cond (eqb r.op.ix o.ix && r.ok) 1 0 + successes o rs
+
+abbrev pub invoked : OpId → List HistEntry → Bool
+invoked o [] = false
+invoked o (h ∷ hs) = invoked_of o h || invoked o hs
+
+abbrev pub not_invoked : OpId → List HistEntry → Bool
+not_invoked o [] = false
+not_invoked o (h ∷ hs) = not_invoked_of o h || not_invoked o hs
+
+-- A production record of op with `ok = false`.
+abbrev pub failed_record : OpId → List SignRecord → Bool
+failed_record o [] = false
+failed_record o (r ∷ rs) = (eqb r.op.ix o.ix && not r.ok) || failed_record o rs
+
+-- Record e is op's `ok` production record, with this TBS and this signature (P6, P9).
+abbrev pub record_matches : OpId → Tbs → List ℕ → SignRecord → Bool
+record_matches o t sig r = eqb r.op.ix o.ix && (r.ok && (tbs_eqb r.tbs t && bytes_eqb r.sig sig))
+
+abbrev pub entry_matches : State → EntryId → OpId → Tbs → List ℕ → Bool
+entry_matches s e o t sig = elim (get_elem? s.records e.ix) [
+  None ↦ false
+  | Some r ↦ record_matches o t sig r ]
+
+-- ---- Helpers
+
+abbrev pub Step : Type 0
+Step = State × List Effect × Outcome
+
+abbrev pub stale : State → StaleReason → State × List Effect × Outcome
+stale s r = (s, [], Stale r)
+
+abbrev pub decision_is : Decision → Decision → Bool
+decision_is (Approve a) (Approve b) = true
+decision_is (Approve a) Deny = false
+decision_is Deny (Approve b) = false
+decision_is Deny Deny = true
+
+-- "op is at stage S": op exists and `op.stage = S`; else P0.
+abbrev pub with_op : State → OpId → Stage → (Op → State × List Effect × Outcome) → State × List Effect × Outcome
+with_op s o st k = elim (op_at s o) [
+  None ↦ stale s NoSuchId
+  | Some p ↦ cond (stage_is p.stage st) (k p) (stale s WrongStage) ]
+
+-- Order o, if it exists, made `invalid` with this error.
+abbrev pub fail_order : State → OrderId → Problem → State
+fail_order s o e = elim (order_at s o) [
+  None ↦ s
+  | Some x ↦ put_order s o (record x { status = OrderInvalid; error = Some e }) ]
+
+abbrev pub internal : Outcome
+internal = Reply (Fail 500 serverInternal)
+
+-- notBefore and notAfter of a leaf (INTERFACES.md I2 `prepare_leaf`).
+pub record Window : Type 0 where
+  pub nb : ℕ
+  pub na : ℕ
+
+-- `(now − 60, min (now + 86400) issuer.not_after)`, none unless notBefore < notAfter.
+abbrev pub tbs_window : Config → ℕ → Option Window
+tbs_window cfg now =
+  cond (ltb (now - 60) (min (now + 86400) cfg.issuer_not_after))
+    (Some (record { nb = now - 60; na = min (now + 86400) cfg.issuer_not_after }))
+    None
+
+-- The serial that P1 allocates, and the state after allocating (and burning) it for op o.
+abbrev pub fresh_serial : State → Serial
+fresh_serial s = s.next_serial.intermediate
+
+abbrev pub allocate : State → OpId → State
+allocate s o = record s {
+  next_serial = record s.next_serial { intermediate = record { value = s.next_serial.intermediate.value + 1 } };
+  issued = s.issued ++ [ record { issuer = Intermediate; serial = s.next_serial.intermediate; origin = Acme o } ] }
+
+abbrev pub leaf_tbs : Csr → Serial → Window → Tbs
+leaf_tbs c n w = record {
+  issuer = Intermediate; serial = n; public = c.public; names = c.names; not_before = w.nb; not_after = w.na }
+
+-- Built from the stored request (I4, "Approval").
+abbrev pub reservation_of : Op → Serial → Window → Reservation
+reservation_of p n w = record {
+  op = p.request.op; order = p.request.order; account = p.request.account; issuer = Intermediate;
+  serial = n; csr = p.request.csr; profile = p.request.profile; tbs = leaf_tbs p.request.csr n w }
+
+abbrev pub token_of : OpId → Reservation → Token
+token_of o r = record { op = o; tbs = r.tbs }
+
+-- ---- P1, P1a, P1b, P2: `PolicyResult`
+
+-- P1: allocate, reserve, emit `Sign`.
+abbrev pub p1_state : State → OpId → Op → Decision → Reservation → State
+p1_state s o p d r =
+  let s1 : State = put_op (allocate s o) o
+        (record p { stage = Signing; decision = Some d; reservation = Some r; emitted = 1 }) in
+  record s1 { tokens = s.tokens ++ [ token_of o r ] }
+
+abbrev pub approve : Config → State → OpId → Decision → ℕ → Op → State × List Effect × Outcome
+approve cfg s o d now p =
+  cond (ltb s.next_serial.intermediate.value cfg.serial_limit)
+    (elim (tbs_window cfg now) [
+      None ↦
+        -- P1b: the serial is allocated and burned
+        (fail_order (put_op (allocate s o) o (record p { stage = NoSerial; decision = Some d }))
+            p.order serverInternal, [], internal)
+    | Some w ↦
+        (p1_state s o p d (reservation_of p (fresh_serial s) w),
+         [ Sign (token_of o (reservation_of p (fresh_serial s) w)) ], NoReply) ])
+    -- P1a: the serial counter is exhausted
+    (fail_order (put_op s o (record p { stage = NoSerial; decision = Some d })) p.order serverInternal,
+     [], internal)
+
+-- P2.
+abbrev pub deny : State → OpId → Op → State × List Effect × Outcome
+deny s o p =
+  (fail_order (put_op s o (record p { stage = Denied; decision = Some Deny })) p.order unauthorized,
+   [], Reply (Fail 403 unauthorized))
+
+abbrev pub policy_result : Config → State → OpId → Decision → ℕ → State × List Effect × Outcome
+policy_result cfg s o d now = with_op s o PolicyPending λ p.
+  cond (decision_is (decide cfg.policy) d)
+    (elim d [ Approve q ↦ approve cfg s o (Approve q) now p | Deny ↦ deny s o p ])
+    (stale s Mismatch)
+
+-- ---- P3: `PolicyLost` (before_reservation)
+
+abbrev pub policy_lost : State → OpId → State × List Effect × Outcome
+policy_lost s o = with_op s o PolicyPending λ p.
+  (fail_order (put_op s o (record p { stage = Lost })) p.order serverInternal, [], internal)
+
+-- ---- P4: `SignExecuted`
+
+abbrev pub sign_executed : State → OpId → State × List Effect × Outcome
+sign_executed s o = with_op s o Signing λ p.
+  cond (invoked o s.history)
+    (put_op s o (record p { acks = 1; stage = Executed }), [], Applied)
+    (stale s Mismatch)
+
+-- ---- P5: `SignNotExecuted` (after_reservation)
+
+abbrev pub sign_not_executed : State → OpId → State × List Effect × Outcome
+sign_not_executed s o = with_op s o Signing λ p.
+  cond (not_invoked o s.history)
+    (fail_order (put_op s o (record p { stage = NotExecuted })) p.order serverInternal, [], internal)
+    (stale s Mismatch)
+
+-- ---- Commit (P6, P9): accept the signature and insert the DER in the same transition
+
+abbrev pub commit : State → OpId → Op → Reservation → List ℕ → State
+commit s o p r sig =
+  let s1 : State = put_op s o (record p { signatures = 1; commits = 1; stage = Committed }) in
+  let s2 : State = record s1 {
+        store = s.store ++ [ record { order = p.order; cert = record { tbs = r.tbs; sig = sig } } ] } in
+  elim (order_at s2 p.order) [
+    None ↦ s2
+  | Some x ↦ put_order s2 p.order
+      (record x { status = OrderValid; cert = Some (record { ix = length s.store }) }) ]
+
+-- The commit if record e matches op's reservation and sig; else P0.
+abbrev pub commit_if : State → OpId → Op → List ℕ → EntryId → Outcome → State × List Effect × Outcome
+commit_if s o p sig e out = elim p.reservation [
+  None ↦ stale s Mismatch
+  | Some r ↦ cond (entry_matches s e o r.tbs sig) (commit s o p r sig, [], out) (stale s Mismatch) ]
+
+-- ---- P6, P7, P8: `SignCompleted`
+
+abbrev pub sign_completed : State → OpId → Completion → State × List Effect × Outcome
+sign_completed s o c = with_op s o Executed λ p. elim c [
+  Signed sig e ↦ commit_if s o p sig e (Reply (Ok200 (OrderR p.order)))
+  | SignFailed err ↦
+    cond (failed_record o s.records)
+      (fail_order (put_op s o (record p { stage = Failed })) p.order serverInternal, [], internal)
+      (stale s Mismatch)
+  | SignUncertain ↦ (put_op s o (record p { stage = Uncertain }), [], internal) ]
+
+-- ---- P9, P10: `Reconcile`
+
+abbrev pub reconcile : State → OpId → Finding → State × List Effect × Outcome
+reconcile s o f = with_op s o Uncertain λ p. elim f [
+  FoundSignature sig e ↦ commit_if s o p sig e Applied
+  | NotSigned ↦
+    cond (not_invoked o s.history)
+      (fail_order (put_op s o (record p { stage = NotExecuted })) p.order serverInternal, [], Applied)
+      (stale s Mismatch) ]
+
+-- ---- The sub-machine
+
+abbrev pub op_step : Config → State → OpInput → ℕ → State × List Effect × Outcome
+op_step cfg s (PolicyResult o d) now = policy_result cfg s o d now
+op_step cfg s (PolicyLost o) now = policy_lost s o
+op_step cfg s (SignExecuted o) now = sign_executed s o
+op_step cfg s (SignNotExecuted o) now = sign_not_executed s o
+op_step cfg s (SignCompleted o c) now = sign_completed s o c
+op_step cfg s (Reconcile o f) now = reconcile s o f
+
+-- ---- The signer (row S): only `tokens`, `history` and `records` change
+
+abbrev pub token_for : OpId → List Token → Option Token
+token_for o [] = None
+token_for o (t ∷ ts) = cond (eqb t.op.ix o.ix) (Some t) (token_for o ts)
+
+-- Every token of op removed (there is at most one: Laws `Inv`).
+abbrev pub without : OpId → List Token → List Token
+without o [] = []
+without o (t ∷ ts) = cond (eqb t.op.ix o.ix) (without o ts) (t ∷ without o ts)
+
+abbrev pub run_record : OpId → Token → SignerResult → SignRecord
+run_record o t (Produced sig) = record { op = o; tbs = t.tbs; sig = sig; ok = true }
+run_record o t SignerError = record { op = o; tbs = t.tbs; sig = []; ok = false }
+
+abbrev pub signer_step : State → SignerInput → State × List Effect × Outcome
+signer_step s (SignerRun o r) = elim (token_for o s.tokens) [
+  None ↦ stale s NoToken
+  | Some t ↦
+    (record s {
+       tokens = without o s.tokens; history = s.history ++ [ Invoked o ];
+       records = s.records ++ [ run_record o t r ] }, [], Applied) ]
+signer_step s (SignerDrop o) = elim (token_for o s.tokens) [
+  None ↦ stale s NoToken
+  | Some t ↦ (record s { tokens = without o s.tokens; history = s.history ++ [ NotInvoked o ] }, [], Applied) ]

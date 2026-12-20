@@ -1,0 +1,386 @@
+-- The twin's vocabulary and state (rattle-cat docs/PLAN.md §A.2, §A.3; INTERFACES.md I4).
+--
+-- Every identifier is a distinct one-field record, an index into the state's list of that kind.
+-- Keys, names, DER and signatures are byte lists (§A.2). `Tbs` and `Cert` are free constructors:
+-- records, so two are equal exactly when every field is (B's `encode_tbs` is injective, so this
+-- is equality of TBS bytes). Times are seconds, as natural numbers.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, min, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌||◌, ◌∷◌, ◌≡◌
+from native.List use get_elem?, set
+
+-- ---- Identifiers (§A.2: distinct newtypes, never interchangeable)
+
+pub record AccountId : Type 0 where
+  pub ix : ℕ
+
+pub record OrderId : Type 0 where
+  pub ix : ℕ
+
+pub record AuthzId : Type 0 where
+  pub ix : ℕ
+
+pub record ChallengeId : Type 0 where
+  pub ix : ℕ
+
+pub record OpId : Type 0 where
+  pub ix : ℕ
+
+pub record CertId : Type 0 where
+  pub ix : ℕ
+
+-- An index into the signer's production records (I4's `entry`).
+pub record EntryId : Type 0 where
+  pub ix : ℕ
+
+pub record Serial : Type 0 where
+  pub value : ℕ
+
+pub data IssuerId : Type 0 where
+  Root : IssuerId
+  Intermediate : IssuerId
+
+-- ---- Abstract types (§A.2)
+
+-- A public key's bytes (`Public65` / `Public87`).
+abbrev pub Key : Type 0
+Key = List ℕ
+
+-- A canonical DNS name's bytes; `Names` has length 1 in phase 1.
+abbrev pub Name : Type 0
+Name = List ℕ
+
+abbrev pub Names : Type 0
+Names = List (List ℕ)
+
+-- `Sig87` bytes.
+abbrev pub Sig : Type 0
+Sig = List ℕ
+
+-- B's `VerifiedCsr`: its DER, its key and its names.
+pub record Csr : Type 0 where
+  pub der : List ℕ
+  pub public : List ℕ
+  pub names : List (List ℕ)
+
+-- B's `CsrError` kinds (INTERFACES.md I2).
+pub data CsrError : Type 0 where
+  CsrMalformed : CsrError
+  CsrUnsupportedProfile : CsrError
+  CsrNameMismatch : CsrError
+  CsrKeyProhibited : CsrError
+  CsrBadSignature : CsrError
+
+-- `prepare_leaf(csr, issuer, serial, now, profile).tbs`.
+pub record Tbs : Type 0 where
+  pub issuer : IssuerId
+  pub serial : Serial
+  pub public : List ℕ
+  pub names : List (List ℕ)
+  pub not_before : ℕ
+  pub not_after : ℕ
+
+-- `encode_cert(tbs, alg87, sig)`.
+pub record Cert : Type 0 where
+  pub tbs : Tbs
+  pub sig : List ℕ
+
+-- ---- Configuration (§A.3)
+
+pub data Policy : Type 0 where
+  ApproveAll : Policy
+  DenyAll : Policy
+
+-- Phase 1 has one profile.
+pub data Profile : Type 0 where
+  ApprovedLeafProfile : Profile
+
+pub data Decision : Type 0 where
+  Approve : Profile → Decision
+  Deny : Decision
+
+pub record Config : Type 0 where
+  pub policy : Policy
+  pub allowed : List ℕ
+  pub reserved : List ℕ
+  pub lifetime : ℕ
+  pub max_accounts : ℕ
+  pub max_orders : ℕ
+  pub max_outstanding : ℕ
+  pub serial_limit : ℕ
+  -- The intermediate's notAfter, which caps a leaf's (INTERFACES.md I2 `prepare_leaf`).
+  pub issuer_not_after : ℕ
+
+-- Phase 1's constants: lifetime 3600 s; 64 accounts, 256 orders, 16 outstanding operations;
+-- serials below 2^63 (at most 8 octets, positive).
+abbrev pub phase1 : Policy → List ℕ → List ℕ → ℕ → Config
+phase1 p allowed reserved not_after = record {
+  policy = p; allowed = allowed; reserved = reserved; lifetime = 3600; max_accounts = 64;
+  max_orders = 256; max_outstanding = 16; serial_limit = 9223372036854775808;
+  issuer_not_after = not_after }
+
+-- The configured policy's decision on a stored request (I-D: the policy's output is the
+-- configured one; F's binding).
+abbrev pub decide : Policy → Decision
+decide ApproveAll = Approve ApprovedLeafProfile
+decide DenyAll = Deny
+
+-- ---- Replies, effects and outcomes (§A.4)
+
+pub data CsrFault : Type 0 where
+  Kind : CsrError → CsrFault
+  DerMismatch : CsrFault
+
+-- ACME problem types (RFC 8555 §6.7) that A produces.
+pub data Problem : Type 0 where
+  malformed : Problem
+  badPublicKey : Problem
+  serverInternal : Problem
+  accountDoesNotExist : Problem
+  rejectedIdentifier : Problem
+  unauthorized : Problem
+  orderNotReady : Problem
+  badCSR : CsrFault → Problem
+
+-- A resource named by reference; F renders it from the state at the end of the dispatch.
+pub data Resource : Type 0 where
+  AccountR : AccountId → Resource
+  OrderR : OrderId → Resource
+  AuthzR : AuthzId → Resource
+  ChallengeR : ChallengeId → Resource
+  CertR : CertId → Resource
+  OrderListR : AccountId → Resource
+
+pub data HttpReply : Type 0 where
+  Ok200 : Resource → HttpReply
+  Created201 : Resource → HttpReply
+  -- an HTTP status and a problem
+  Fail : ℕ → Problem → HttpReply
+
+-- Why an input was a no-op (H3).
+pub data StaleReason : Type 0 where
+  NoSuchId : StaleReason
+  WrongStage : StaleReason
+  Mismatch : StaleReason
+  NoToken : StaleReason
+
+pub data Outcome : Type 0 where
+  Reply : HttpReply → Outcome
+  NoReply : Outcome
+  Applied : Outcome
+  Stale : StaleReason → Outcome
+
+-- ---- State (§A.3)
+
+pub data OrderStatus : Type 0 where
+  OrderPending : OrderStatus
+  OrderReady : OrderStatus
+  OrderProcessing : OrderStatus
+  OrderValid : OrderStatus
+  OrderInvalid : OrderStatus
+
+pub data AuthzStatus : Type 0 where
+  AuthzPending : AuthzStatus
+  AuthzValid : AuthzStatus
+  AuthzInvalid : AuthzStatus
+
+pub data ChallengeStatus : Type 0 where
+  ChallengePending : ChallengeStatus
+  ChallengeProcessing : ChallengeStatus
+  ChallengeValid : ChallengeStatus
+  ChallengeInvalid : ChallengeStatus
+
+pub data Stage : Type 0 where
+  PolicyPending : Stage
+  Signing : Stage
+  Executed : Stage
+  Uncertain : Stage
+  Committed : Stage
+  Denied : Stage
+  Lost : Stage
+  NotExecuted : Stage
+  Failed : Stage
+  NoSerial : Stage
+
+-- Status in phase 1 is always valid.
+pub record Account : Type 0 where
+  pub key : List ℕ
+
+pub record Order : Type 0 where
+  pub account : AccountId
+  pub names : List (List ℕ)
+  pub status : OrderStatus
+  pub created : ℕ
+  pub expires : ℕ
+  pub authzs : List AuthzId
+  pub op : Option OpId
+  pub cert : Option CertId
+  pub error : Option Problem
+
+pub record Authz : Type 0 where
+  pub order : OrderId
+  pub account : AccountId
+  pub name : List ℕ
+  pub status : AuthzStatus
+  pub created : ℕ
+  pub expires : ℕ
+  pub challenge : ChallengeId
+
+pub record Challenge : Type 0 where
+  pub authz : AuthzId
+  pub status : ChallengeStatus
+  pub attempt : ℕ
+  pub validated : Option ℕ
+  pub error : Option Problem
+
+-- Immutable once stored.
+pub record PolicyRequest : Type 0 where
+  pub op : OpId
+  pub account : AccountId
+  pub order : OrderId
+  pub csr : Csr
+  pub profile : Profile
+
+pub record Reservation : Type 0 where
+  pub op : OpId
+  pub order : OrderId
+  pub account : AccountId
+  pub issuer : IssuerId
+  pub serial : Serial
+  pub csr : Csr
+  pub profile : Profile
+  pub tbs : Tbs
+
+-- `SignAuthorization`: linear, consumed once.
+pub record Token : Type 0 where
+  pub op : OpId
+  pub tbs : Tbs
+
+-- The signer log's `(Sign, CertIssue)` entry: the production record.
+pub record SignRecord : Type 0 where
+  pub op : OpId
+  pub tbs : Tbs
+  pub sig : List ℕ
+  pub ok : Bool
+
+pub data HistEntry : Type 0 where
+  Invoked : OpId → HistEntry
+  NotInvoked : OpId → HistEntry
+
+pub record Stored : Type 0 where
+  pub order : OrderId
+  pub cert : Cert
+
+pub data Origin : Type 0 where
+  Bootstrap : Origin
+  Acme : OpId → Origin
+
+pub record Issued : Type 0 where
+  pub issuer : IssuerId
+  pub serial : Serial
+  pub origin : Origin
+
+pub record NextSerial : Type 0 where
+  pub root : Serial
+  pub intermediate : Serial
+
+pub record IssuerKeys : Type 0 where
+  pub root : List ℕ
+  pub intermediate : List ℕ
+
+-- `emitted` is `sign_effects_emitted`; `acks` counts the accepted `SignExecuted` inputs (A-CR1);
+-- `signatures` and `commits` as in I4. `sign_actions` and `sign_successes` are counted from the
+-- signer's history and records (Op.antt `actions`, `successes`).
+pub record Op : Type 0 where
+  pub order : OrderId
+  pub account : AccountId
+  pub request : PolicyRequest
+  pub payload_der : List ℕ
+  pub finalized_at : ℕ
+  pub stage : Stage
+  pub decision : Option Decision
+  pub reservation : Option Reservation
+  pub emitted : ℕ
+  pub acks : ℕ
+  pub signatures : ℕ
+  pub commits : ℕ
+
+-- The signer's `history` and `records` are append-only (new entries at the end); only the
+-- signer inputs (Op.antt `signer_step`) change them and `tokens`.
+pub record State : Type 0 where
+  pub accounts : List Account
+  pub orders : List Order
+  pub authzs : List Authz
+  pub challenges : List Challenge
+  pub ops : List Op
+  pub store : List Stored
+  pub issued : List Issued
+  pub next_serial : NextSerial
+  pub issuer_keys : IssuerKeys
+  pub leaf_keys : List (List ℕ)
+  pub csr_keys : List (List ℕ)
+  pub tokens : List Token
+  pub history : List HistEntry
+  pub records : List SignRecord
+
+-- ---- Decidable equalities
+
+abbrev pub bytes_eqb : List ℕ → List ℕ → Bool
+bytes_eqb [] [] = true
+bytes_eqb [] (y ∷ ys) = false
+bytes_eqb (x ∷ xs) [] = false
+bytes_eqb (x ∷ xs) (y ∷ ys) = eqb x y && bytes_eqb xs ys
+
+abbrev pub names_eqb : List (List ℕ) → List (List ℕ) → Bool
+names_eqb [] [] = true
+names_eqb [] (y ∷ ys) = false
+names_eqb (x ∷ xs) [] = false
+names_eqb (x ∷ xs) (y ∷ ys) = bytes_eqb x y && names_eqb xs ys
+
+abbrev pub issuer_eqb : IssuerId → IssuerId → Bool
+issuer_eqb Root Root = true
+issuer_eqb Root Intermediate = false
+issuer_eqb Intermediate Root = false
+issuer_eqb Intermediate Intermediate = true
+
+abbrev pub tbs_eqb : Tbs → Tbs → Bool
+tbs_eqb a b =
+  issuer_eqb a.issuer b.issuer && (eqb a.serial.value b.serial.value
+  && (bytes_eqb a.public b.public && (names_eqb a.names b.names
+  && (eqb a.not_before b.not_before && eqb a.not_after b.not_after))))
+
+-- Whether a key is in a list of keys.
+abbrev pub key_in : List ℕ → List (List ℕ) → Bool
+key_in k [] = false
+key_in k (x ∷ xs) = bytes_eqb k x || key_in k xs
+
+abbrev pub stage_code : Stage → ℕ
+stage_code PolicyPending = 0
+stage_code Signing = 1
+stage_code Executed = 2
+stage_code Uncertain = 3
+stage_code Committed = 4
+stage_code Denied = 5
+stage_code Lost = 6
+stage_code NotExecuted = 7
+stage_code Failed = 8
+stage_code NoSerial = 9
+
+abbrev pub stage_is : Stage → Stage → Bool
+stage_is a b = eqb (stage_code a) (stage_code b)
+
+-- ---- Access by identifier
+
+abbrev pub order_at : State → OrderId → Option Order
+order_at s o = get_elem? s.orders o.ix
+
+abbrev pub op_at : State → OpId → Option Op
+op_at s o = get_elem? s.ops o.ix
+
+abbrev pub put_order : State → OrderId → Order → State
+put_order s o x = record s { orders = set s.orders o.ix x }
+
+abbrev pub put_op : State → OpId → Op → State
+put_op s o x = record s { ops = set s.ops o.ix x }

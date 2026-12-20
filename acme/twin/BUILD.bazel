@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The twin of A's ACME lifecycle (rattle-cat docs/PLAN.md §A.2–§A.4), in AnTT (specs/). Written
+# from the transition table, ACME.md, INTERFACES.md I4 and RFC 8555, never from the
+# implementation. The crate has no code: a build checks every definition and every known answer.
+rattle_library(
+    name = "cat_acme_twin",
+    deps = ["@rattle//library/std"],
+    visibility = ["//visibility:public"],
+)

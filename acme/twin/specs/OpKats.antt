@@ -1,0 +1,111 @@
+-- Known answers of the operation sub-machine alone, by evaluation: one finalized order driven
+-- through P1, the signer, P4 and P6, and the stale inputs around it.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, length, true, ℕ, ◌++◌, ◌∷◌, ◌≡◌
+from std.Path use refl
+from Rattle.cat_acme_twin.specs.State use
+    ApproveAll, Approve, ApprovedLeafProfile, Applied, Committed, Config, Deny, Executed, Fail,
+    Mismatch, NoReply, NoSuchId, NoToken, Ok200, Op, OpId, Order, OrderProcessing, OrderR,
+    OrderValid, OrderInvalid, Outcome, PolicyPending, Reply, Signing, Stage, Stale, State, WrongStage,
+    phase1, Uncertain, Intermediate
+from Rattle.cat_acme_twin.specs.Op use
+    Effect, OpInput, PolicyResult, Produced, SignCompleted, SignExecuted, SignerRun, Signed,
+    SignUncertain, Reconcile, FoundSignature, NotSigned, actions, successes, op_step, signer_step,
+    SignerDrop, SignNotExecuted
+
+abbrev k_root : List ℕ
+k_root = [ 1 ]
+
+abbrev cfg : Config
+cfg = phase1 ApproveAll [ 101 ] [ 99 ] 100000
+
+abbrev o0 : OpId
+o0 = record { ix = 0 }
+
+abbrev op0 : Op
+op0 = record {
+  order = record { ix = 0 }; account = record { ix = 0 };
+  request = record { op = record { ix = 0 }; account = record { ix = 0 }; order = record { ix = 0 };
+                     csr = record { der = [ 7 ]; public = [ 9 ]; names = [ [ 101 ] ] };
+                     profile = ApprovedLeafProfile };
+  payload_der = [ 7 ]; finalized_at = 1000; stage = PolicyPending; decision = None;
+  reservation = None; emitted = 0; acks = 0; signatures = 0; commits = 0 }
+
+abbrev order0 : Order
+order0 = record {
+  account = record { ix = 0 }; names = [ [ 101 ] ]; status = OrderProcessing; created = 0;
+  expires = 3600; authzs = []; op = Some (record { ix = 0 }); cert = None; error = None }
+
+abbrev s0 : State
+s0 = record {
+  accounts = [ record { key = [ 5 ] } ]; orders = [ order0 ]; authzs = []; challenges = [];
+  ops = [ op0 ]; store = []; issued = [];
+  next_serial = record { root = record { value = 3 }; intermediate = record { value = 2 } };
+  issuer_keys = record { root = [ 1 ]; intermediate = [ 2 ] }; leaf_keys = [ [ 3 ] ];
+  csr_keys = [ [ 9 ] ]; tokens = []; history = []; records = [] }
+
+abbrev s1 : State
+s1 = (op_step cfg s0 (PolicyResult o0 (Approve ApprovedLeafProfile)) 1000).0
+
+abbrev s2 : State
+s2 = (signer_step s1 (SignerRun o0 (Produced [ 42 ]))).0
+
+abbrev s3 : State
+s3 = (op_step cfg s2 (SignExecuted o0) 1000).0
+
+pub p1_reply : (op_step cfg s0 (PolicyResult o0 (Approve ApprovedLeafProfile)) 1000).2 ≡ NoReply
+p1_reply = refl
+
+pub p1_one_token : length s1.tokens ≡ 1
+p1_one_token = refl
+
+pub p2_stale_under_approve : (op_step cfg s0 (PolicyResult o0 Deny) 1000).2 ≡ Stale Mismatch
+p2_stale_under_approve = refl
+
+pub p4_before_run_stale : (op_step cfg s1 (SignExecuted o0) 1000).2 ≡ Stale Mismatch
+p4_before_run_stale = refl
+
+pub signer_twice_stale : (signer_step s2 (SignerRun o0 (Produced [ 42 ]))).2 ≡ Stale NoToken
+signer_twice_stale = refl
+
+pub p6_reply : (op_step cfg s3 (SignCompleted o0 (Signed [ 42 ] (record { ix = 0 }))) 1000).2
+  ≡ Reply (Ok200 (OrderR (record { ix = 0 })))
+p6_reply = refl
+
+pub p6_wrong_sig : (op_step cfg s3 (SignCompleted o0 (Signed [ 43 ] (record { ix = 0 }))) 1000).2
+  ≡ Stale Mismatch
+p6_wrong_sig = refl
+
+abbrev s4 : State
+s4 = (op_step cfg s3 (SignCompleted o0 (Signed [ 42 ] (record { ix = 0 }))) 1000).0
+
+pub counters_success : s4.ops ≡ [ record op0 {
+         stage = Committed; decision = Some (Approve ApprovedLeafProfile); emitted = 1; acks = 1;
+         signatures = 1; commits = 1;
+         reservation = Some (record {
+           op = o0; order = record { ix = 0 }; account = record { ix = 0 }; issuer = Intermediate;
+           serial = record { value = 2 }; csr = op0.request.csr; profile = ApprovedLeafProfile;
+           tbs = record { issuer = Intermediate; serial = record { value = 2 }; public = [ 9 ];
+                          names = [ [ 101 ] ]; not_before = 940; not_after = 87400 } }) } ]
+counters_success = refl
+
+pub signer_counts_success : actions o0 s4.history ≡ 1
+signer_counts_success = refl
+
+pub successes_success : successes o0 s4.records ≡ 1
+successes_success = refl
+
+pub store_success : length s4.store ≡ 1
+store_success = refl
+
+pub success_order_valid : s4.orders ≡ [ record order0 { status = OrderValid; cert = Some (record { ix = 0 }) } ]
+success_order_valid = refl
+
+pub repeat_completion_stale : (op_step cfg s4 (SignCompleted o0 (Signed [ 42 ] (record { ix = 0 }))) 1000).2
+  ≡ Stale WrongStage
+repeat_completion_stale = refl
+
+pub unknown_op_stale : (op_step cfg s4 (SignExecuted (record { ix = 5 })) 1000).2 ≡ Stale NoSuchId
+unknown_op_stale = refl
