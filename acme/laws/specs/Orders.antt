@@ -1,0 +1,246 @@
+-- H7's order facts: an operation's order has the CSR's names and the operation's account, and
+-- every authorization of that order was `valid` and unexpired at the finalize's time. Orders never
+-- change their names or account; a `valid` authorization never changes.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, not, true, ℕ, ltb,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.Bool use eqb-eq-true_iff
+from native.List use get_elem?, set, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_twin.specs.State use
+    AccountId, Authz, AuthzId, Challenge, ChallengeId, Config, Csr, CsrError, Op, Order, OrderId, State, names_eqb, order_at
+from Rattle.cat_acme_twin.specs.Op use
+    OpInput, PolicyLost, PolicyResult, Reconcile, SignCompleted, SignExecuted, SignNotExecuted, SignerInput,
+    op_step, signer_step
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ChallengeResult, Event, Input, OpIn, Request, SignerIn, Validity, all_authzs_valid,
+    authz_is_valid, authz_is_pending, bootstrap, bootstrap_state, challenge_result, dispatch, expire,
+    expire_authz, expire_authzs, request, run, same_account, step, chal_is_processing, challenge_applies,
+    Valid, Invalid
+from Rattle.cat_acme_laws.specs.Keys use last-any, none-any
+from Rattle.cat_acme_laws.specs.Inv1 use bootstrap-is, op-len, req-old
+from Rattle.cat_acme_laws.specs.Link use expire-at, chal-len, os-len
+from Rattle.cat_acme_laws.specs.Retry use authzs-at
+from Rattle.cat_acme_laws.specs.Denial use StatusOnly, chal-status
+from Rattle.cat_acme_laws.specs.Stable use expire-len
+
+-- ---- Authorizations: a valid one never changes
+
+abbrev pub AzKeep : List Authz → List Authz → Type 0
+AzKeep zs zs' = (k : ℕ) (z : Authz) → get_elem? zs k ≡ Some z → authz_is_valid z.status ≡ true → get_elem? zs' k ≡ Some z
+
+pub avalid-keep : (t : ℕ) (zs zs' : List Authz) (ids : List AuthzId) → AzKeep zs zs'
+  → all_authzs_valid t zs ids ≡ true → all_authzs_valid t zs' ids ≡ true
+avalid-keep t zs zs' [] kp h = refl
+avalid-keep t zs zs' (i ∷ is) kp h =
+  go (get_elem? zs i.ix) refl (avalid-keep t zs zs' is kp (grind only h))
+  where
+    go : (y : Option Authz) → get_elem? zs i.ix ≡ y → all_authzs_valid t zs' is ≡ true → all_authzs_valid t zs' (i ∷ is) ≡ true
+    go None r tl = absurd (grind only (h, r))
+    go (Some z) r tl =
+      let v : authz_is_valid z.status ≡ true = grind only (h, r) in
+      grind only (h, r, kp i.ix z r v, tl)
+
+pub az-expire : (now : ℕ) (zs : List Authz) → AzKeep zs (expire_authzs now zs)
+az-expire now zs k z e v = grind (authzs-at now zs k, e, v)
+
+pub az-request : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → AzKeep s.authzs (request cfg s q c now).0.authzs
+az-request cfg s q c now k z e v = grind (at_front, at_bound, e)
+
+pub az-op : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) → AzKeep s.authzs (op_step cfg s i t).0.authzs
+az-op cfg s i t k z e v = grind_qf only (e)
+
+pub az-signer : (s : State) (i : SignerInput) → AzKeep s.authzs (signer_step s i).0.authzs
+az-signer s i k z e v = grind_qf only (e)
+
+pub applies-az : (s : State) (zz : Authz) (zi : AuthzId) (c : ChallengeId) (v : Validity) (now : ℕ) (ch : Challenge)
+  → (k : ℕ) (z : Authz) → get_elem? s.authzs zi.ix ≡ Some zz → authz_is_pending zz.status ≡ true
+  → get_elem? s.authzs k ≡ Some z → authz_is_valid z.status ≡ true
+  → get_elem? (challenge_applies s zz zi c v now ch).authzs k ≡ Some z
+applies-az s zz zi c Valid now ch k z r p e va = grind (at_set_other, at_set_same, at_bound, eqb-eq-true_iff)
+applies-az s zz zi c Invalid now ch k z r p e va = grind (at_set_other, at_set_same, at_bound, eqb-eq-true_iff)
+
+pub az-chal : (s : State) (c : ChallengeId) (n : ℕ) (v : Validity) (now : ℕ) → AzKeep s.authzs (challenge_result s c n v now).0.authzs
+az-chal s c n v now k z e va = g1 (get_elem? s.challenges c.ix) refl
+  where
+    g1 : (y : Option Challenge) → get_elem? s.challenges c.ix ≡ y → get_elem? (challenge_result s c n v now).0.authzs k ≡ Some z
+    g1 None r = grind only (e, r)
+    g1 (Some ch) r = g2 (get_elem? s.authzs ch.authz.ix) refl
+      where
+        g2 : (y : Option Authz) → get_elem? s.authzs ch.authz.ix ≡ y → get_elem? (challenge_result s c n v now).0.authzs k ≡ Some z
+        g2 None r2 = grind only (e, r, r2)
+        g2 (Some zz) r2 = g3 (chal_is_processing ch.status && (eqb n ch.attempt && authz_is_pending zz.status)) refl
+          where
+            g3 : (b : Bool) → (chal_is_processing ch.status && (eqb n ch.attempt && authz_is_pending zz.status)) ≡ b
+              → get_elem? (challenge_result s c n v now).0.authzs k ≡ Some z
+            g3 false r3 = grind only (e, r, r2, r3)
+            g3 true r3 =
+              let pend : authz_is_pending zz.status ≡ true = grind only (r3) in
+              let eq : (challenge_result s c n v now).0.authzs ≡ (challenge_applies s zz ch.authz c v now ch).authzs = grind_qf only (r, r2, r3) in
+              rw eq (applies-az s zz ch.authz c v now ch k z r2 pend e va)
+
+-- ---- Orders: names, account and authorizations never change
+
+abbrev pub OrdSame : Order → Order → Type 0
+OrdSame x x' = (x'.names ≡ x.names) × (x'.account ≡ x.account) × (x'.authzs ≡ x.authzs)
+
+pub ord-expire : (now : ℕ) (s : State) (j : ℕ) (x' x : Order) → get_elem? (expire now s).orders j ≡ Some x'
+  → get_elem? s.orders j ≡ Some x → OrdSame x x'
+ord-expire now s j x' x e f =
+  (grind (e, f, expire-at now s.authzs s.orders j), grind (e, f, expire-at now s.authzs s.orders j),
+   grind (e, f, expire-at now s.authzs s.orders j))
+
+pub ord-request : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (j : ℕ) (x' x : Order) → get_elem? (request cfg s q c now).0.orders j ≡ Some x' → get_elem? s.orders j ≡ Some x
+  → OrdSame x x'
+ord-request cfg s q c now j x' x e f =
+  (grind (at_front, at_bound, at_set_same, at_set_other), grind (at_front, at_bound, at_set_same, at_set_other),
+   grind (at_front, at_bound, at_set_same, at_set_other))
+
+pub ord-chal : (s : State) (c : ChallengeId) (n : ℕ) (v : Validity) (now : ℕ) (j : ℕ) (x' x : Order)
+  → get_elem? (challenge_result s c n v now).0.orders j ≡ Some x' → get_elem? s.orders j ≡ Some x → OrdSame x x'
+ord-chal s c n v now j x' x e f =
+  let st : StatusOnly x x' = chal-status s c n v now j x' x e f in
+  (grind only (st), grind only (st), grind only (st))
+
+pub ord-op : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) (j : ℕ) (x' x : Order)
+  → get_elem? (op_step cfg s i t).0.orders j ≡ Some x' → get_elem? s.orders j ≡ Some x → OrdSame x x'
+ord-op cfg s (PolicyResult o d) t j x' x e f = (grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound))
+ord-op cfg s (PolicyLost o) t j x' x e f = (grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound))
+ord-op cfg s (SignExecuted o) t j x' x e f = (grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound))
+ord-op cfg s (SignNotExecuted o) t j x' x e f = (grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound))
+ord-op cfg s (SignCompleted o c) t j x' x e f = (grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound))
+ord-op cfg s (Reconcile o ff) t j x' x e f = (grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound))
+
+-- ---- Operations: order, request and finalize time never change
+
+abbrev pub OpSame : Op → Op → Type 0
+OpSame p p' = (p'.order ≡ p.order) × (p'.request ≡ p.request) × (p'.finalized_at ≡ p.finalized_at)
+
+pub opsame-op : (cfg : Config) (s : State) (i : OpInput) (t : ℕ) (k : ℕ) (p' p : Op)
+  → get_elem? (op_step cfg s i t).0.ops k ≡ Some p' → get_elem? s.ops k ≡ Some p → OpSame p p'
+opsame-op cfg s (PolicyResult o d) t k p' p e f = (grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound))
+opsame-op cfg s (PolicyLost o) t k p' p e f = (grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound))
+opsame-op cfg s (SignExecuted o) t k p' p e f = (grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound))
+opsame-op cfg s (SignNotExecuted o) t k p' p e f = (grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound))
+opsame-op cfg s (SignCompleted o c) t k p' p e f = (grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound))
+opsame-op cfg s (Reconcile o ff) t k p' p e f = (grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound), grind (at_set_same, at_set_other, at_bound))
+
+-- ---- The invariant
+
+abbrev pub order_facts : State → Op → Bool
+order_facts s p = elim (order_at s p.order) [
+    None ↦ false
+  | Some x ↦ names_eqb p.request.csr.names x.names && (same_account x.account p.request.account
+      && (eqb p.request.order.ix p.order.ix && all_authzs_valid p.finalized_at s.authzs x.authzs)) ]
+
+abbrev pub InvO : State → Type 0
+InvO s = (i : ℕ) (p : Op) → get_elem? s.ops i ≡ Some p → order_facts s p ≡ true
+
+pub rq-newop : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  (k : ℕ) (p' : Op) → length s.ops ≤ k → get_elem? (request cfg s q c now).0.ops k ≡ Some p'
+  → order_facts (request cfg s q c now).0 p' ≡ true
+rq-newop cfg s q c now k p' h e = grind (last-any, none-any, at_set_same, at_bound)
+
+pub invo-trans : (s s' : State) → length s.orders ≤ length s'.orders
+  → ((j : ℕ) (x' x : Order) → get_elem? s'.orders j ≡ Some x' → get_elem? s.orders j ≡ Some x → OrdSame x x')
+  → AzKeep s.authzs s'.authzs
+  → ((k : ℕ) (p' p : Op) → get_elem? s'.ops k ≡ Some p' → get_elem? s.ops k ≡ Some p → OpSame p p')
+  → ((k : ℕ) (p' : Op) → length s.ops ≤ k → get_elem? s'.ops k ≡ Some p' → order_facts s' p' ≡ true)
+  → InvO s → InvO s'
+invo-trans s s' lo os az ps nw inv k p' e' =
+  let cases : (k < length s.ops) ⊎ (length s.ops ≤ k) = omega in
+  elim cases [
+      inl lt ↦
+        let f = has_some s.ops k lt in
+        old f.0 f.1 (ps k p' f.0 e' f.1) (inv k f.0 f.1)
+    | inr ge ↦ nw k p' ge e' ]
+  where
+    old : (p : Op) → get_elem? s.ops k ≡ Some p → OpSame p p' → order_facts s p ≡ true → order_facts s' p' ≡ true
+    old p ep same fp = go (get_elem? s.orders p.order.ix) refl
+      where
+        go : (y : Option Order) → get_elem? s.orders p.order.ix ≡ y → order_facts s' p' ≡ true
+        go None r = absurd (grind only (fp, r))
+        go (Some x) r =
+          let b : p.order.ix < length s'.orders = omega only (at_bound s.orders p.order.ix r, lo) in
+          let x' = has_some s'.orders p.order.ix b in
+          let sm : OrdSame x x'.0 = os p.order.ix x'.0 x x'.1 r in
+          let av : all_authzs_valid p.finalized_at s.authzs x.authzs ≡ true = grind only (fp, r) in
+          let av' : all_authzs_valid p.finalized_at s'.authzs x.authzs ≡ true =
+                avalid-keep p.finalized_at s.authzs s'.authzs x.authzs az av in
+          grind only (fp, r, x'.1, sm, same, av')
+
+pub invo-expire : (now : ℕ) (s : State) → InvO s → InvO (expire now s)
+invo-expire now s =
+  invo-trans s (expire now s) (omega only (expire-len now s.authzs s.orders)) (ord-expire now s) (az-expire now s.authzs)
+    (λ k p' p e f. let same : p' ≡ p = grind only (e, f) in rw same (refl, refl, refl))
+    (λ k p' h e. absurd (none-any s.ops k p' h e))
+
+pub invo-dispatch : (cfg : Config) (s : State) (i : Input) (now : ℕ) → InvO s → InvO (dispatch cfg s i now).0
+invo-dispatch cfg s (Request q c) now =
+  invo-trans s (request cfg s q c now).0 (grind (lengths)) (ord-request cfg s q c now) (az-request cfg s q c now)
+    (λ k p' p e f. let same : p' ≡ p = grind only (e, f, req-old cfg s q c now k (at_bound s.ops k f)) in rw same (refl, refl, refl))
+    (rq-newop cfg s q c now)
+invo-dispatch cfg s (ChallengeResult c n v) now =
+  let fo : (challenge_result s c n v now).0.ops ≡ s.ops = grind_qf in
+  invo-trans s (challenge_result s c n v now).0 (omega only (chal-len s c n v now)) (ord-chal s c n v now) (az-chal s c n v now)
+    (λ k p' p e f. let same : p' ≡ p = grind only (e, f, fo) in rw same (refl, refl, refl))
+    (λ k p' h e. absurd (none-any s.ops k p' h (rw (← fo) e)))
+invo-dispatch cfg s (OpIn i) now =
+  invo-trans s (op_step cfg s i now).0 (omega only (os-len cfg s i now)) (ord-op cfg s i now) (az-op cfg s i now)
+    (opsame-op cfg s i now)
+    (λ k p' h e. absurd (grind only (at_bound (op_step cfg s i now).0.ops k e, op-len cfg s i now, h)))
+invo-dispatch cfg s (SignerIn i) now =
+  let fo : (signer_step s i).0.ops ≡ s.ops = grind_qf in
+  let fr : (signer_step s i).0.orders ≡ s.orders = grind_qf in
+  invo-trans s (signer_step s i).0 (grind only (fr)) (λ j x' x e f. let same : x' ≡ x = grind only (e, f, fr) in rw same (refl, refl, refl))
+    (az-signer s i)
+    (λ k p' p e f. let same : p' ≡ p = grind only (e, f, fo) in rw same (refl, refl, refl))
+    (λ k p' h e. absurd (none-any s.ops k p' h (rw (← fo) e)))
+
+pub invo-run : (cfg : Config) (s : State) (es : List Event) → InvO s → InvO (run cfg s es)
+invo-run cfg s [] inv = inv
+invo-run cfg s (e ∷ es) inv =
+  invo-run cfg (step cfg s e.input e.now).0 es (invo-dispatch cfg (expire e.now s) e.input e.now (invo-expire e.now s inv))
+
+-- ---- Each operation's CSR key is the CSR key list's entry at its index
+
+abbrev pub InvK : State → Type 0
+InvK s = (length s.csr_keys ≡ length s.ops)
+  × ((i : ℕ) (p : Op) → get_elem? s.ops i ≡ Some p → get_elem? s.csr_keys i ≡ Some p.request.csr.public)
+
+pub invk-request : (cfg : Config) (s : State) (q : AcmeRequest) (c : Option (Result Csr CsrError)) (now : ℕ)
+  → InvK s → InvK (request cfg s q c now).0
+invk-request cfg s q c now inv =
+  (grind (lengths, inv.0), λ i p e.
+    let cases : (i < length s.ops) ⊎ (length s.ops ≤ i) = omega in
+    elim cases [
+        inl lt ↦
+          let e0 : get_elem? s.ops i ≡ Some p = sym (req-old cfg s q c now i lt) ∙ e in
+          grind (inv.1 i p e0, inv.0, at_front)
+      | inr ge ↦ grind (inv.0, last-any, none-any, at_end, lengths) ])
+
+pub invk-dispatch : (cfg : Config) (s : State) (i : Input) (now : ℕ) → InvK s → InvK (dispatch cfg s i now).0
+invk-dispatch cfg s (Request q c) now inv = invk-request cfg s q c now inv
+invk-dispatch cfg s (ChallengeResult c n v) now inv =
+  let fo : (challenge_result s c n v now).0.ops ≡ s.ops = grind_qf in
+  let fk : (challenge_result s c n v now).0.csr_keys ≡ s.csr_keys = grind_qf in
+  rw (fo, fk) inv
+invk-dispatch cfg s (SignerIn i) now inv =
+  let fo : (signer_step s i).0.ops ≡ s.ops = grind_qf in
+  let fk : (signer_step s i).0.csr_keys ≡ s.csr_keys = grind_qf in
+  rw (fo, fk) inv
+invk-dispatch cfg s (OpIn i) now inv =
+  let fk : (op_step cfg s i now).0.csr_keys ≡ s.csr_keys = grind_qf in
+  (omega only (inv.0, op-len cfg s i now, ap length fk), λ k p' e'.
+    let f = has_some s.ops k (omega only (at_bound (op_step cfg s i now).0.ops k e', op-len cfg s i now)) in
+    let sm : OpSame f.0 p' = opsame-op cfg s i now k p' f.0 e' f.1 in
+    grind only (inv.1 k f.0 f.1, sm, fk))
+
+pub invk-run : (cfg : Config) (s : State) (es : List Event) → InvK s → InvK (run cfg s es)
+invk-run cfg s [] inv = inv
+invk-run cfg s (e ∷ es) inv = invk-run cfg (step cfg s e.input e.now).0 es (invk-dispatch cfg (expire e.now s) e.input e.now inv)

@@ -10,10 +10,11 @@ from std.Path use refl, sym, ap, subst, ◌∙◌
 from native.List use get_elem?
 from Rattle.cat_acme_twin.specs.State use
     Account, Config, DenyAll, Ok200, Op, OpId, Order, OrderId, OrderR, Reply, State, Uncertain, bytes_eqb,
-    Decision, Deny, unauthorized, key_in, order_at, stage_is, Issued, Intermediate, Token, Acme, issuer_eqb, IssuerId, Root
+    Approve, ApprovedLeafProfile, Reservation, Decision, Deny, unauthorized, key_in, order_at, stage_is, Issued, Intermediate, Token, Acme, issuer_eqb, IssuerId, Root
 from Rattle.cat_acme_twin.specs.Op use
+    reservation_of,
     NotSigned, OpInput, Reconcile, Sign, actions, invoked, not_invoked, op_step, successes
-from Rattle.cat_acme_twin.specs.Acme use Event, Input, OpIn, bootstrap, bootstrap_state, dispatch, expire, run, step
+from Rattle.cat_acme_twin.specs.Acme use all_authzs_valid, known_keys, Event, Input, OpIn, bootstrap, bootstrap_state, dispatch, expire, run, step
 from Rattle.cat_acme_laws.specs.Link use eqb_cert-eq, links, InvL, invl-all, invl-bootstrap, invl-expire, invl-op, is_valid, reply-valid
 from Rattle.cat_acme_laws.specs.Sound use Committed5, valid_ok-sound
 from Rattle.cat_acme_laws.specs.Ops use AllOps, allops-reached, q4, q4-new, q4-self
@@ -25,7 +26,10 @@ from Rattle.cat_acme_laws.specs.Denial use InvD, denied-sound, invd-run, q8
 from Rattle.cat_acme_laws.specs.Stable use
     OpKept, dispatch-len, dispatch-ops-len, expire-len, keep-issued, keep-ops, keep-records, keep-store, q6, q6-new,
     q6-self, vkeep, vkeep-dispatch, vkeep-expire
-from Rattle.cat_acme_laws.specs.Keys use Inv11, inv11-all, inv11-bootstrap, issuer_leaf, keys-fixed
+from Rattle.cat_acme_laws.specs.Request use approve-is, built-is, q7, q7-new, q7-self, window_of
+from Rattle.cat_acme_laws.specs.Orders use InvK, InvO, invk-run, invo-run, order_facts
+from Rattle.cat_acme_laws.specs.Sound use bytes_eqb-sound, names_eqb-sound
+from Rattle.cat_acme_laws.specs.Keys use csr-unknown, Inv11, inv11-all, inv11-bootstrap, issuer_leaf, keys-fixed
 from Rattle.cat_acme_laws.specs.Deny use Inv8, approves, inv8-all
 from Rattle.cat_acme_laws.specs.Inv1 use Inv1, OpOk, bootstrap-is, inv1-all, inv1-bootstrap, oid
 
@@ -299,3 +303,41 @@ H6 cfg root inter leaf s0 es b i now =
      let v1 : vkeep x xe.0 ≡ true = vkeep-expire now (run cfg s0 es) j xe.0 x xe.1 e in
      let v2 : vkeep xe.0 xd.0 ≡ true = vkeep-dispatch cfg (expire now (run cfg s0 es)) i now il j xd.0 xe.0 xd.1 xe.1 in
      (xd.0, xd.1, grind only (v, v1, v2), eqb_cert-eq xd.0.cert x.cert (grind only (v, v1, v2))))
+
+-- H7: at every state reached, an operation with a `Sign` emitted has: decision `Approve`; a
+-- stored CSR whose DER is the finalize payload's; an order with exactly the CSR's names, owned by
+-- the operation's account, every authorization of which was `valid` and unexpired at the
+-- finalize's time; a CSR key outside `known_keys` of this state (I2's prohibited set: account,
+-- issuer and leaf keys); and a reservation built from the stored request.
+pub H7 : (cfg : Config) (root inter leaf : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ≡ Some s0
+  → (i : ℕ) (p : Op) → get_elem? (run cfg s0 es).ops i ≡ Some p → p.emitted ≡ 1
+  → (p.decision ≡ Some (Approve ApprovedLeafProfile))
+    × (p.request.csr.der ≡ p.payload_der)
+    × ((x : Order) × (order_at (run cfg s0 es) p.order ≡ Some x) × (p.request.csr.names ≡ x.names)
+       × (x.account ≡ p.request.account) × (p.request.order.ix ≡ p.order.ix)
+       × (all_authzs_valid p.finalized_at (run cfg s0 es).authzs x.authzs ≡ true))
+    × (key_in p.request.csr.public (known_keys (run cfg s0 es)) ≡ false)
+    × ((r : Reservation) × (p.reservation ≡ Some r) × (r ≡ reservation_of p r.serial (window_of r.tbs)))
+H7 cfg root inter leaf s0 es b i p e em =
+  let e0 = bootstrap-is cfg root inter leaf s0 b in
+  let a7 : q7 cfg p ≡ true = allops-reached q7 q7-new q7-self cfg root inter leaf s0 es b i p e in
+  let io : InvO (run cfg s0 es) = invo-run cfg s0 es (λ j y f. absurd (grind only (e0, f))) in
+  let ik : InvK (run cfg s0 es) = invk-run cfg s0 es (rw e0 (refl, λ j y f. absurd (grind only f))) in
+  let i11 : Inv11 (run cfg s0 es) = inv11-all cfg s0 es (rw e0 (inv11-bootstrap root inter leaf)) in
+  let of : order_facts (run cfg s0 es) p ≡ true = io i p e in
+  (approve-is p.decision (grind only (a7, em)),
+   bytes_eqb-sound p.request.csr.der p.payload_der (grind only a7),
+   go (order_at (run cfg s0 es) p.order) refl of,
+   csr-unknown (run cfg s0 es) i11 i p.request.csr.public (ik.1 i p e),
+   built-is p (grind only (a7, em)))
+  where
+    go : (y : Option Order) → order_at (run cfg s0 es) p.order ≡ y → order_facts (run cfg s0 es) p ≡ true
+      → (x : Order) × (order_at (run cfg s0 es) p.order ≡ Some x) × (p.request.csr.names ≡ x.names)
+        × (x.account ≡ p.request.account) × (p.request.order.ix ≡ p.order.ix)
+        × (all_authzs_valid p.finalized_at (run cfg s0 es).authzs x.authzs ≡ true)
+    go None r of = absurd (grind only (r, of))
+    go (Some x) r of =
+      (x, r, names_eqb-sound p.request.csr.names x.names (grind only (r, of)),
+       let a : x.account.ix ≡ p.request.account.ix = grind only (r, of) in grind only a,
+       grind only (r, of), grind only (r, of))

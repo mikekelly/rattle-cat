@@ -1,0 +1,105 @@
+-- H7: what an operation with a `Sign` emitted carries. The per-operation tests: its CSR's DER is
+-- the finalize payload's, and once `Sign` is emitted its decision is `Approve` and its
+-- reservation is built from its stored request (I4, "Approval").
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, not, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.Bool use eqb-eq-true_iff
+from native.List use get_elem?, set, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_twin.specs.State use
+    Approve, ApprovedLeafProfile, Config, Csr, CsrError, Decision, Deny, Op, Profile, Reservation, State,
+    PolicyPending, Tbs, bytes_eqb, issuer_eqb, names_eqb, stage_is, tbs_eqb
+from Rattle.cat_acme_twin.specs.Op use
+    OpInput, PolicyLost, PolicyResult, Reconcile, SignCompleted, SignExecuted, SignNotExecuted, Window,
+    op_step, reservation_of
+from Rattle.cat_acme_laws.specs.Ops use AllOps, NewOk, SelfOk
+from Rattle.cat_acme_laws.specs.Keys use last-any, none-any, bytes_eqb-sym
+from Rattle.cat_acme_laws.specs.Link use bytes_eqb-refl, names_eqb-refl, tbs_eqb-refl
+from Rattle.cat_acme_laws.specs.Sound use bytes_eqb-sound, issuer_eqb-sound, names_eqb-sound, tbs_eqb-sound
+
+abbrev pub csr_eqb : Csr → Csr → Bool
+csr_eqb a b = bytes_eqb a.der b.der && (bytes_eqb a.public b.public && names_eqb a.names b.names)
+
+abbrev pub res_eqb : Reservation → Reservation → Bool
+res_eqb a b =
+  eqb a.op.ix b.op.ix && (eqb a.order.ix b.order.ix && (eqb a.account.ix b.account.ix
+  && (issuer_eqb a.issuer b.issuer && (eqb a.serial.value b.serial.value && (csr_eqb a.csr b.csr
+  && tbs_eqb a.tbs b.tbs)))))
+
+abbrev pub is_approve : Option Decision → Bool
+is_approve None = false
+is_approve (Some (Approve q)) = true
+is_approve (Some Deny) = false
+
+abbrev pub window_of : Tbs → Window
+window_of t = record { nb = t.not_before; na = t.not_after }
+
+-- The reservation is the one built from the stored request, at its own serial and window.
+abbrev pub res_built : Op → Bool
+res_built p = elim p.reservation [
+    None ↦ false
+  | Some r ↦ res_eqb r (reservation_of p r.serial (window_of r.tbs)) ]
+
+abbrev pub q7 : Config → Op → Bool
+q7 cfg p = bytes_eqb p.request.csr.der p.payload_der
+  && ((not (eqb p.emitted 1) || (is_approve p.decision && res_built p))
+  && (not (stage_is p.stage PolicyPending) || eqb p.emitted 0))
+
+pub q7-new : NewOk q7
+q7-new cfg s q c now i p h e = grind (last-any, none-any, bytes_eqb-sym)
+
+pub csr_eqb-refl : (c : Csr) → csr_eqb c c ≡ true
+csr_eqb-refl c = grind (bytes_eqb-refl c.der, bytes_eqb-refl c.public, names_eqb-refl c.names)
+
+pub res_eqb-refl : (r : Reservation) → res_eqb r r ≡ true
+res_eqb-refl r = grind (csr_eqb-refl r.csr, tbs_eqb-refl r.tbs)
+
+pub q7-self : SelfOk q7
+q7-self cfg s (PolicyResult o d) t p p' e old e' = grind (at_set_same, at_bound, res_eqb-refl)
+q7-self cfg s (PolicyLost o) t p p' e old e' = grind (at_set_same, at_bound)
+q7-self cfg s (SignExecuted o) t p p' e old e' = grind (at_set_same, at_bound)
+q7-self cfg s (SignNotExecuted o) t p p' e old e' = grind (at_set_same, at_bound)
+q7-self cfg s (SignCompleted o c) t p p' e old e' = grind (at_set_same, at_bound)
+q7-self cfg s (Reconcile o f) t p p' e old e' = grind (at_set_same, at_bound)
+
+-- ---- Read back
+
+pub csr_eqb-sound : (a b : Csr) → csr_eqb a b ≡ true → a ≡ b
+csr_eqb-sound a b h =
+  let d : a.der ≡ b.der = bytes_eqb-sound a.der b.der (grind only h) in
+  let p : a.public ≡ b.public = bytes_eqb-sound a.public b.public (grind only h) in
+  let n : a.names ≡ b.names = names_eqb-sound a.names b.names (grind only h) in
+  grind only (d, p, n)
+
+pub profile-unique : (a b : Profile) → a ≡ b
+profile-unique ApprovedLeafProfile ApprovedLeafProfile = refl
+
+pub res_eqb-sound : (a b : Reservation) → res_eqb a b ≡ true → a ≡ b
+res_eqb-sound a b h =
+  let o : a.op.ix ≡ b.op.ix = (eqb-eq-true_iff a.op.ix b.op.ix).0 (grind only h) in
+  let r : a.order.ix ≡ b.order.ix = (eqb-eq-true_iff a.order.ix b.order.ix).0 (grind only h) in
+  let c : a.account.ix ≡ b.account.ix = (eqb-eq-true_iff a.account.ix b.account.ix).0 (grind only h) in
+  let i : a.issuer ≡ b.issuer = issuer_eqb-sound a.issuer b.issuer (grind only h) in
+  let n : a.serial.value ≡ b.serial.value = (eqb-eq-true_iff a.serial.value b.serial.value).0 (grind only h) in
+  let s : a.csr ≡ b.csr = csr_eqb-sound a.csr b.csr (grind only h) in
+  let t : a.tbs ≡ b.tbs = tbs_eqb-sound a.tbs b.tbs (grind only h) in
+  let f : a.profile ≡ b.profile = profile-unique a.profile b.profile in
+  grind only (o, r, c, i, n, s, t, f)
+
+pub approve-is : (d : Option Decision) → is_approve d ≡ true → d ≡ Some (Approve ApprovedLeafProfile)
+approve-is None h = absurd (grind only h)
+approve-is (Some (Approve ApprovedLeafProfile)) h = refl
+approve-is (Some Deny) h = absurd (grind only h)
+
+pub built-is : (p : Op) → res_built p ≡ true
+  → (r : Reservation) × (p.reservation ≡ Some r) × (r ≡ reservation_of p r.serial (window_of r.tbs))
+built-is p h = go p.reservation refl
+  where
+    go : (y : Option Reservation) → p.reservation ≡ y
+      → (r : Reservation) × (p.reservation ≡ Some r) × (r ≡ reservation_of p r.serial (window_of r.tbs))
+    go None q = absurd (grind only (h, q))
+    go (Some r) q = (r, q, res_eqb-sound r (reservation_of p r.serial (window_of r.tbs)) (grind only (h, q)))

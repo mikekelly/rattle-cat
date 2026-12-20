@@ -10,4 +10,6 @@ pub mod Ops
 pub mod Serials
 pub mod Denial
 pub mod Stable
+pub mod Request
+pub mod Orders
 pub mod Laws

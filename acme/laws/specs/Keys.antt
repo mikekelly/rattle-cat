@@ -209,3 +209,20 @@ pub inv11-bootstrap : (root inter leaf : List ℕ) → Inv11 (bootstrap_state ro
 inv11-bootstrap root inter leaf =
   (λ i a e. absurd (grind only e), λ i j a b e f g. absurd (grind only e), λ i k e. absurd (grind only e),
    λ i j a k e f. absurd (grind only e))
+
+pub account_keys-get : (l : List Account) (i : ℕ) (k : List ℕ) → get_elem? (account_keys l) i ≡ Some k
+  → (a : Account) × (get_elem? l i ≡ Some a) × (a.key ≡ k)
+account_keys-get [] i k e = absurd (grind only e)
+account_keys-get (x ∷ l) zero k e = (x, refl, grind only e)
+account_keys-get (x ∷ l) (suc i) k e = account_keys-get l i k e
+
+-- A CSR key accepted at finalize is outside `known_keys` (I2's `prohibited`) at every later state.
+pub csr-unknown : (s : State) → Inv11 s → (i : ℕ) (k : List ℕ) → get_elem? s.csr_keys i ≡ Some k
+  → key_in k (known_keys s) ≡ false
+csr-unknown s inv i k e =
+  let il : key_in k (issuer_leaf s) ≡ false = inv.2 i k e in
+  let ac : key_in k (account_keys s.accounts) ≡ false = key_in-all k (account_keys s.accounts) (λ j x f.
+        let g = account_keys-get s.accounts j x f in
+        let d : bytes_eqb g.0.key k ≡ false = inv.3 j i g.0 k g.1 e in
+        grind only (d, g.2, bytes_eqb-sym g.0.key k)) in
+  grind only (il, ac, key_in-append k (account_keys s.accounts) (issuer_leaf s))
