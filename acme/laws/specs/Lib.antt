@@ -18,4 +18,5 @@ pub mod Accept
 pub mod Grow
 pub mod Uncertain
 pub mod Invalid
+pub mod History
 pub mod Laws

@@ -1,0 +1,214 @@
+-- H7 over the input sequence: every operation was created by an accepted finalize at a definite
+-- position of the input list, from the order's owner, with the operation's own order, payload
+-- DER and CSR.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, not, take, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌∷◌, ◌≡◌, ◌<◌, ◌≤◌, ◌≢◌, ◌⊎◌, inl, inr
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from native.List use get_elem?, set, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_end, at_front, at_set_same, at_set_other, has_some
+from Rattle.cat_acme_twin.specs.State use Deny, Approve, ApprovedLeafProfile, Config, Csr, CsrError, NoReply, Op, State, Token
+from Rattle.cat_acme_twin.specs.Op use
+    OpInput, PolicyLost, PolicyResult, Reconcile, SignCompleted, SignExecuted, SignNotExecuted, op_step
+from Rattle.cat_acme_twin.specs.Acme use
+    AcmeRequest, ByAccount, ChallengeResult, Event, Finalize, Input, OpIn, Request, SignerIn, dispatch,
+    prepare, request, run, step
+from Rattle.cat_acme_laws.specs.Keys use last-any, none-any
+from Rattle.cat_acme_laws.specs.Inv1 use oid, op-len, req-old
+from Rattle.cat_acme_laws.specs.Serials use sign_of
+from Rattle.cat_acme_laws.specs.Stable use dispatch-ops-len, prepare-frame
+
+-- The facts of an operation that never change.
+abbrev pub Same : Op → Op → Type 0
+Same p0 p = (p.order ≡ p0.order) × (p.request ≡ p0.request) × (p.payload_der ≡ p0.payload_der)
+
+pub same-step : (cfg : Config) (s : State) (inp : Input) (now : ℕ) (i : ℕ) (p0 p : Op)
+  → get_elem? s.ops i ≡ Some p0 → get_elem? (step cfg s inp now).0.ops i ≡ Some p → Same p0 p
+same-step cfg s (Request q c) now i p0 p e f =
+  let same : p ≡ p0 = grind only (e, f, req-old cfg (prepare now s (Request q c)) q c now i (at_bound s.ops i e)) in
+  rw same (refl, refl, refl)
+same-step cfg s (ChallengeResult c n v) now i p0 p e f =
+  let same : p ≡ p0 = grind (e, f) in rw same (refl, refl, refl)
+same-step cfg s (SignerIn x) now i p0 p e f =
+  let same : p ≡ p0 = grind (e, f) in rw same (refl, refl, refl)
+same-step cfg s (OpIn (PolicyResult o d)) now i p0 p e f =
+  (grind (e, f, at_set_same, at_set_other, at_bound), grind (e, f, at_set_same, at_set_other, at_bound), grind (e, f, at_set_same, at_set_other, at_bound))
+same-step cfg s (OpIn (PolicyLost o)) now i p0 p e f =
+  (grind (e, f, at_set_same, at_set_other, at_bound), grind (e, f, at_set_same, at_set_other, at_bound), grind (e, f, at_set_same, at_set_other, at_bound))
+same-step cfg s (OpIn (SignExecuted o)) now i p0 p e f =
+  (grind (e, f, at_set_same, at_set_other, at_bound), grind (e, f, at_set_same, at_set_other, at_bound), grind (e, f, at_set_same, at_set_other, at_bound))
+same-step cfg s (OpIn (SignNotExecuted o)) now i p0 p e f =
+  (grind (e, f, at_set_same, at_set_other, at_bound), grind (e, f, at_set_same, at_set_other, at_bound), grind (e, f, at_set_same, at_set_other, at_bound))
+same-step cfg s (OpIn (SignCompleted o c)) now i p0 p e f =
+  (grind (e, f, at_set_same, at_set_other, at_bound), grind (e, f, at_set_same, at_set_other, at_bound), grind (e, f, at_set_same, at_set_other, at_bound))
+same-step cfg s (OpIn (Reconcile o ff)) now i p0 p e f =
+  (grind (e, f, at_set_same, at_set_other, at_bound), grind (e, f, at_set_same, at_set_other, at_bound), grind (e, f, at_set_same, at_set_other, at_bound))
+
+pub step-same : (cfg : Config) (s : State) (inp : Input) (now : ℕ) (i : ℕ) (p0 : Op) → get_elem? s.ops i ≡ Some p0
+  → (p : Op) × (get_elem? (step cfg s inp now).0.ops i ≡ Some p) × Same p0 p
+step-same cfg s inp now i p0 e =
+  let below : i < length (step cfg s inp now).0.ops =
+        omega only (at_bound s.ops i e, dispatch-ops-len cfg (prepare now s inp) inp now, ap length (prepare-frame now s inp).0) in
+  let f = has_some (step cfg s inp now).0.ops i below in
+  (f.0, f.1, same-step cfg s inp now i p0 f.0 e f.1)
+
+-- The step that creates the operation at index i is an accepted finalize (outcome NoReply) of
+-- that operation's order and payload DER, by its account, with its CSR.
+pub created-by : (cfg : Config) (s : State) (inp : Input) (now : ℕ) (i : ℕ) (p : Op)
+  → length s.ops ≤ i → get_elem? (step cfg s inp now).0.ops i ≡ Some p
+  → (inp ≡ Request (record { principal = ByAccount p.request.account; operation = Finalize p.order p.payload_der })
+                   (Some (Ok p.request.csr)))
+    × ((step cfg s inp now).2 ≡ NoReply) × (i ≡ length s.ops)
+created-by cfg s (Request q c) now i p h e =
+  (grind (h, e, last-any, none-any), grind (h, e, last-any, none-any), grind (h, e, last-any, none-any))
+created-by cfg s (ChallengeResult c n v) now i p h e = absurd (grind (h, e, at_bound, lengths))
+created-by cfg s (SignerIn x) now i p h e = absurd (grind (h, e, at_bound, lengths))
+created-by cfg s (OpIn x) now i p h e = absurd (grind only (h, at_bound (op_step cfg (prepare now s (OpIn x)) x now).0.ops i e, op-len cfg (prepare now s (OpIn x)) x now))
+
+pub run-same : (cfg : Config) (s : State) (es : List Event) (i : ℕ) (p0 : Op) → get_elem? s.ops i ≡ Some p0
+  → (p : Op) × (get_elem? (run cfg s es).ops i ≡ Some p) × Same p0 p
+run-same cfg s [] i p0 e = (p0, e, (refl, refl, refl))
+run-same cfg s (ev ∷ es) i p0 e =
+  let w = step-same cfg s ev.input ev.now i p0 e in
+  let v = run-same cfg (step cfg s ev.input ev.now).0 es i w.0 w.1 in
+  (v.0, v.1, (v.2.0 ∙ w.2.0, v.2.1 ∙ w.2.1, v.2.2 ∙ w.2.2))
+
+-- Every operation not in s was created at a position k of es by an accepted finalize of its own
+-- order and payload DER, from its account, with its CSR; the operation is the one appended then.
+pub created : (cfg : Config) (s : State) (es : List Event) (i : ℕ) (p : Op)
+  → get_elem? (run cfg s es).ops i ≡ Some p → length s.ops ≤ i
+  → (k : ℕ) × (ev : Event) × (get_elem? es k ≡ Some ev)
+    × (ev.input ≡ Request (record { principal = ByAccount p.request.account; operation = Finalize p.order p.payload_der })
+                         (Some (Ok p.request.csr)))
+    × ((step cfg (run cfg s (take k es)) ev.input ev.now).2 ≡ NoReply)
+    × (length (run cfg s (take k es)).ops ≡ i)
+created cfg s [] i p e h = absurd (none-any s.ops i p h e)
+created cfg s (ev ∷ es) i p e h =
+  let cases : (i < length (step cfg s ev.input ev.now).0.ops) ⊎ (length (step cfg s ev.input ev.now).0.ops ≤ i) = omega in
+  elim cases [
+      inl lt ↦
+        let f = has_some (step cfg s ev.input ev.now).0.ops i lt in
+        let c = created-by cfg s ev.input ev.now i f.0 h f.1 in
+        let v = run-same cfg (step cfg s ev.input ev.now).0 es i f.0 f.1 in
+        let pp : v.0 ≡ p = grind only (v.1, e) in
+        let sm : Same f.0 p = subst (λ y. Same f.0 y) pp v.2 in
+        (zero, ev, refl, rw (sm.0, sm.1, sm.2) c.0, c.1, sym c.2)
+    | inr ge ↦
+        let w = created cfg (step cfg s ev.input ev.now).0 es i p e ge in
+        (suc w.0, w.1, w.2, w.3, w.4, w.5) ]
+
+-- ---- Approval
+
+-- The step that brings an operation's emitted counter from 0 (or from no operation) to 1 is an
+-- accepted `PolicyResult(op, Approve)`: the operation existed before it and the step emits its Sign.
+pub approved-by : (cfg : Config) (s : State) (inp : Input) (now : ℕ) (i : ℕ) (p' : Op)
+  → ((p0 : Op) → get_elem? s.ops i ≡ Some p0 → p0.emitted ≡ 1 → ⊥)
+  → get_elem? (step cfg s inp now).0.ops i ≡ Some p' → p'.emitted ≡ 1
+  → (inp ≡ OpIn (PolicyResult (oid i) (Approve ApprovedLeafProfile))) × (i < length s.ops)
+    × (t : Token) × (sign_of (step cfg s inp now).1 ≡ Some t) × (t.op.ix ≡ i)
+approved-by cfg s (Request q c) now i p' z e' em =
+  let cases : (i < length s.ops) ⊎ (length s.ops ≤ i) = omega in
+  elim cases [
+      inl lt ↦
+        let f = has_some s.ops i lt in
+        absurd (z f.0 f.1 (grind only (e', em, f.1, req-old cfg (prepare now s (Request q c)) q c now i lt)))
+    | inr ge ↦ absurd (grind (e', em, ge, last-any, none-any)) ]
+approved-by cfg s (ChallengeResult c n v) now i p' z e' em =
+  let f = has_some s.ops i (grind (e', at_bound, lengths)) in absurd (z f.0 f.1 (grind (e', em, f.1)))
+approved-by cfg s (SignerIn x) now i p' z e' em =
+  let f = has_some s.ops i (grind (e', at_bound, lengths)) in absurd (z f.0 f.1 (grind (e', em, f.1)))
+approved-by cfg s (OpIn (PolicyResult o Deny)) now i p' z e' em =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (PolicyResult o Deny))) (PolicyResult o Deny) now).0.ops i e', op-len cfg (prepare now s (OpIn (PolicyResult o Deny))) (PolicyResult o Deny) now) in
+  let f = has_some s.ops i lt in
+  let z0 : f.0.emitted ≡ 1 → ⊥ = z f.0 f.1 in
+  absurd (grind (z0, e', em, f.1, at_set_same, at_set_other, at_bound))
+approved-by cfg s (OpIn (PolicyLost o)) now i p' z e' em =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (PolicyLost o))) (PolicyLost o) now).0.ops i e', op-len cfg (prepare now s (OpIn (PolicyLost o))) (PolicyLost o) now) in
+  let f = has_some s.ops i lt in
+  let z0 : f.0.emitted ≡ 1 → ⊥ = z f.0 f.1 in
+  absurd (grind (z0, e', em, f.1, at_set_same, at_set_other, at_bound))
+approved-by cfg s (OpIn (SignExecuted o)) now i p' z e' em =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (SignExecuted o))) (SignExecuted o) now).0.ops i e', op-len cfg (prepare now s (OpIn (SignExecuted o))) (SignExecuted o) now) in
+  let f = has_some s.ops i lt in
+  let z0 : f.0.emitted ≡ 1 → ⊥ = z f.0 f.1 in
+  absurd (grind (z0, e', em, f.1, at_set_same, at_set_other, at_bound))
+approved-by cfg s (OpIn (SignNotExecuted o)) now i p' z e' em =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (SignNotExecuted o))) (SignNotExecuted o) now).0.ops i e', op-len cfg (prepare now s (OpIn (SignNotExecuted o))) (SignNotExecuted o) now) in
+  let f = has_some s.ops i lt in
+  let z0 : f.0.emitted ≡ 1 → ⊥ = z f.0 f.1 in
+  absurd (grind (z0, e', em, f.1, at_set_same, at_set_other, at_bound))
+approved-by cfg s (OpIn (SignCompleted o c)) now i p' z e' em =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (SignCompleted o c))) (SignCompleted o c) now).0.ops i e', op-len cfg (prepare now s (OpIn (SignCompleted o c))) (SignCompleted o c) now) in
+  let f = has_some s.ops i lt in
+  let z0 : f.0.emitted ≡ 1 → ⊥ = z f.0 f.1 in
+  absurd (grind (z0, e', em, f.1, at_set_same, at_set_other, at_bound))
+approved-by cfg s (OpIn (Reconcile o ff)) now i p' z e' em =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (Reconcile o ff))) (Reconcile o ff) now).0.ops i e', op-len cfg (prepare now s (OpIn (Reconcile o ff))) (Reconcile o ff) now) in
+  let f = has_some s.ops i lt in
+  let z0 : f.0.emitted ≡ 1 → ⊥ = z f.0 f.1 in
+  absurd (grind (z0, e', em, f.1, at_set_same, at_set_other, at_bound))
+approved-by cfg s (OpIn (PolicyResult o (Approve ApprovedLeafProfile))) now i p' z e' em =
+  let lt : i < length s.ops = omega only (at_bound (op_step cfg (prepare now s (OpIn (PolicyResult o (Approve ApprovedLeafProfile)))) (PolicyResult o (Approve ApprovedLeafProfile)) now).0.ops i e', op-len cfg (prepare now s (OpIn (PolicyResult o (Approve ApprovedLeafProfile)))) (PolicyResult o (Approve ApprovedLeafProfile)) now) in
+  let f = has_some s.ops i lt in
+  let z0 : f.0.emitted ≡ 1 → ⊥ = z f.0 f.1 in
+  go lt f.0 f.1 z0 (sign_of (step cfg s (OpIn (PolicyResult o (Approve ApprovedLeafProfile))) now).1) refl
+  where
+    go : i < length s.ops → (fp : Op) → get_elem? s.ops i ≡ Some fp → (fp.emitted ≡ 1 → ⊥)
+      → (w : Option Token) → sign_of (step cfg s (OpIn (PolicyResult o (Approve ApprovedLeafProfile))) now).1 ≡ w
+      → (OpIn (PolicyResult o (Approve ApprovedLeafProfile)) ≡ OpIn (PolicyResult (oid i) (Approve ApprovedLeafProfile))) × (i < length s.ops)
+        × (t : Token) × (sign_of (step cfg s (OpIn (PolicyResult o (Approve ApprovedLeafProfile))) now).1 ≡ Some t) × (t.op.ix ≡ i)
+    go lt fp f1 z0 None w = absurd (grind (z0, e', em, f1, at_set_same, at_set_other, at_bound, w))
+    go lt fp f1 z0 (Some t) w =
+      (grind (z0, e', em, f1, at_set_same, at_set_other, at_bound, w), lt, t, w,
+       grind (z0, e', em, f1, at_set_same, at_set_other, at_bound, w))
+
+pub step-len : (cfg : Config) (s : State) (inp : Input) (now : ℕ) → length s.ops ≤ length (step cfg s inp now).0.ops
+step-len cfg s inp now = omega only (dispatch-ops-len cfg (prepare now s inp) inp now, ap length (prepare-frame now s inp).0)
+
+pub approved : (cfg : Config) (s : State) (es : List Event) (i : ℕ) (p : Op)
+  → get_elem? (run cfg s es).ops i ≡ Some p → p.emitted ≡ 1
+  → ((p0 : Op) → get_elem? s.ops i ≡ Some p0 → p0.emitted ≡ 1 → ⊥)
+  → (k : ℕ) × (ev : Event) × (get_elem? es k ≡ Some ev)
+    × (ev.input ≡ OpIn (PolicyResult (oid i) (Approve ApprovedLeafProfile)))
+    × (i < length (run cfg s (take k es)).ops)
+    × (t : Token) × (sign_of (step cfg (run cfg s (take k es)) ev.input ev.now).1 ≡ Some t) × (t.op.ix ≡ i)
+approved cfg s [] i p e em z = absurd (z p e em)
+approved cfg s (ev ∷ es) i p e em z =
+  go (get_elem? (step cfg s ev.input ev.now).0.ops i) refl (approved cfg (step cfg s ev.input ev.now).0 es i p e em)
+  where
+    go : (y : Option Op) → get_elem? (step cfg s ev.input ev.now).0.ops i ≡ y
+      → (((p0 : Op) → get_elem? (step cfg s ev.input ev.now).0.ops i ≡ Some p0 → p0.emitted ≡ 1 → ⊥)
+          → (k : ℕ) × (ev' : Event) × (get_elem? es k ≡ Some ev')
+            × (ev'.input ≡ OpIn (PolicyResult (oid i) (Approve ApprovedLeafProfile)))
+            × (i < length (run cfg (step cfg s ev.input ev.now).0 (take k es)).ops)
+            × (t : Token) × (sign_of (step cfg (run cfg (step cfg s ev.input ev.now).0 (take k es)) ev'.input ev'.now).1 ≡ Some t) × (t.op.ix ≡ i))
+      → (k : ℕ) × (ev' : Event) × (get_elem? (ev ∷ es) k ≡ Some ev')
+        × (ev'.input ≡ OpIn (PolicyResult (oid i) (Approve ApprovedLeafProfile)))
+        × (i < length (run cfg s (take k (ev ∷ es))).ops)
+        × (t : Token) × (sign_of (step cfg (run cfg s (take k (ev ∷ es))) ev'.input ev'.now).1 ≡ Some t) × (t.op.ix ≡ i)
+    go None r rec = let w = rec (λ p0 f g. absurd (grind only (f, r))) in (suc w.0, w.1, w.2, w.3, w.4, w.5, w.6, w.7)
+    go (Some p1) r rec = g (eqb p1.emitted 1) refl
+      where
+        g : (b : Bool) → eqb p1.emitted 1 ≡ b
+          → (k : ℕ) × (ev' : Event) × (get_elem? (ev ∷ es) k ≡ Some ev')
+            × (ev'.input ≡ OpIn (PolicyResult (oid i) (Approve ApprovedLeafProfile)))
+            × (i < length (run cfg s (take k (ev ∷ es))).ops)
+            × (t : Token) × (sign_of (step cfg (run cfg s (take k (ev ∷ es))) ev'.input ev'.now).1 ≡ Some t) × (t.op.ix ≡ i)
+        g true d =
+          let a = approved-by cfg s ev.input ev.now i p1 z r (grind only d) in
+          (zero, ev, refl, a.0, a.1, a.2, a.3, a.4)
+        g false d =
+          let w = rec (λ p0 f h. absurd (grind only (f, r, d, h))) in (suc w.0, w.1, w.2, w.3, w.4, w.5, w.6, w.7)
+
+pub run-len : (cfg : Config) (s : State) (es : List Event) → length s.ops ≤ length (run cfg s es).ops
+run-len cfg s [] = omega
+run-len cfg s (ev ∷ es) = omega only (step-len cfg s ev.input ev.now, run-len cfg (step cfg s ev.input ev.now).0 es)
+
+pub prefix-mono : (cfg : Config) (s : State) (es : List Event) (k k' : ℕ) → k' ≤ k
+  → length (run cfg s (take k' es)).ops ≤ length (run cfg s (take k es)).ops
+prefix-mono cfg s [] k k' h = grind
+prefix-mono cfg s (ev ∷ es) k zero h = run-len cfg s (take k (ev ∷ es))
+prefix-mono cfg s (ev ∷ es) zero (suc k') h = absurd (omega only h)
+prefix-mono cfg s (ev ∷ es) (suc k) (suc k') h = prefix-mono cfg (step cfg s ev.input ev.now).0 es k k' (omega only h)
