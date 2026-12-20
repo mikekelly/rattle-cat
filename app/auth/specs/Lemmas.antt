@@ -7,6 +7,10 @@ from std.Path use ap, refl, sym, ◌∙◌
 from Rattle.cat_nonce.specs.Model use same
 from Rattle.cat_auth.specs.Auth use lowered, lower, ct_count, is_ct
 from Rattle.rfc9112.specs.Message use Field
+from Rattle.cat_nonce.specs.Model use Store, mem, push_bounded, MAX_OUTSTANDING
+from Rattle.cat_nonce.specs.Lemmas use mem-push_bounded-self
+from Rattle.cat_nonce.specs.Trace use Ev, Steps, NoReissue, IssueStep, stays-out
+
 
 pub same-lengths : (x y : List ℕ) → same x y ≡ true → length x ≡ length y
 same-lengths [] [] _ = refl
@@ -21,3 +25,26 @@ length-lowered (c ∷ cs) = grind (length-lowered cs)
 pub ct_count-length : (fs : List Field) → ct_count fs ≤ length fs
 ct_count-length [] = omega
 ct_count-length (f ∷ fs) = grind (ct_count-length fs)
+
+-- ---- AUTH-BEFORE and AUTH-AFTER (rattle-cat docs/SPEC-REVIEW.md §A.5), F's side at this level.
+--
+-- AUTH-BEFORE: a request dropped before `authenticate` makes no call, so the store is as it was
+-- and the retry is an ordinary first call. Rows 1–4 refusals (clauses row1–row4, row5_missing,
+-- row5_not_text, row5_malformed) also leave the store and the log unchanged.
+--
+-- AUTH-AFTER: a call that reached the nonce (`Early`, a nonce text t with value n) leaves n not
+-- outstanding, whatever its outcome (clause `gone`). Then:
+--   1. while no `issue` returns n, n stays not outstanding (`auth-after-old`), so the retry with
+--      the old nonce meets clause `row5_unknown`: `badNonce`, store and log unchanged;
+--   2. the `badNonce` reply carries a nonce m from `issue`, which is outstanding afterwards
+--      (`auth-after-fresh`), so the retry with m meets clause `consumed`: never `badNonce`, and
+--      m is consumed; the lifecycle effect is then A's (RETRY, at the retry's own time).
+-- (A's state is not an argument of `authenticate`, so no step of either changes it.)
+
+
+pub auth-after-old : (n : List ℕ) (es : List Ev) (s1 s2 : Store)
+  → mem n s1.outstanding ≡ false → NoReissue n es → Steps s1 es s2 → mem n s2.outstanding ≡ false
+auth-after-old n es s1 s2 out nr st = stays-out n es s1 s2 out nr st
+
+pub auth-after-fresh : (s s2 : Store) (m : List ℕ) → IssueStep s (Some m) s2 → mem m s2.outstanding ≡ true
+auth-after-fresh s s2 m st = let e = st.1 m refl in rw e.2 (mem-push_bounded-self MAX_OUTSTANDING s.outstanding m)
