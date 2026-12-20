@@ -1,0 +1,38 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from std.List use append-nil, append_assoc
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.cat_auth.specs.Lemmas use same-lengths, length-lowered, ct_count-length
+from Rattle.cat_auth.crate.needs use lower_is-returns-then-len-len-goal, lower_is-returns-then-lower-b-goal, lower_is-loop-i-preserved-goal
+from Rattle.cat_auth.specs.Auth use lowered
+from Rattle.cat_nonce.specs.Model use same
+from Rattle.cat_nonce.specs.Lemmas use bcases
+from RattleGenerated.Prelude use inl, inr
+from std.Path use ap, sym
+
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, length-lowered, ct_count-length)
+
+
+pub lower_is-returns-then-len-len {𝓁} : lower_is-returns-then-len-len-goal {𝓁}
+lower_is-returns-then-len-len known =
+  elim (bcases (same (lowered known.args.a.now) known.args.b.now)) [
+    inl t ↦ absurd (known.if-len-len.is (grind (same-lengths (lowered known.args.a.now) known.args.b.now t, length-lowered known.args.a.now, known.len.ensures.value, known.len-2.ensures.value)))
+  | inr f ↦ sym f ]
+
+pub lower_is-returns-then-lower-b {𝓁} : lower_is-returns-then-lower-b-goal {𝓁}
+lower_is-returns-then-lower-b known =
+  let inv = known.loop-i.invariant in
+  let da = ap lowered (drop_next known.args.a.now known.loop-i.i known.element-a.is) in
+  let db = drop_next known.args.b.now known.loop-i.i known.element-b.is in
+  grind (inv.2, da, db, known.if-lower-b.is, known.lower.ensures.value)
+
+pub lower_is-loop-i-preserved {𝓁} : lower_is-loop-i-preserved-goal {𝓁}
+lower_is-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let da = ap lowered (drop_next known.args.a.now known.loop-i.i known.element-a.is) in
+  let db = drop_next known.args.b.now known.loop-i.i known.element-b.is in
+  (omega (known.i.is, known.loop-i-test.is, known.len-3.ensures.value), inv.1,
+   grind (inv.2, da, db, known.if-lower-b.is, known.lower.ensures.value, known.i.is))

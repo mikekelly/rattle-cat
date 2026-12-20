@@ -1,0 +1,6 @@
+-- The vocabulary of cat_auth's contracts (Auth.antt), re-exported as `specs.NAME`.
+
+pub mod Auth
+pub mod Lemmas
+
+pub from Rattle.cat_auth.specs.Auth use *

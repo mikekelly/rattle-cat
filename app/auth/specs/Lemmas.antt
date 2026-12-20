@@ -1,0 +1,23 @@
+-- Lemmas about cat_auth's specs, for its proofs and its callers'.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, length, true, ℕ, ◌&&◌, ◌≡◌, ◌⊎◌, ◌∷◌, ◌≤◌
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.cat_nonce.specs.Model use same
+from Rattle.cat_auth.specs.Auth use lowered, lower, ct_count, is_ct
+from Rattle.rfc9112.specs.Message use Field
+
+pub same-lengths : (x y : List ℕ) → same x y ≡ true → length x ≡ length y
+same-lengths [] [] _ = refl
+same-lengths [] (b ∷ ys) h = absurd (cc h)
+same-lengths (a ∷ xs) [] h = absurd (cc h)
+same-lengths (a ∷ xs) (b ∷ ys) h = grind (same-lengths xs ys (grind_qf only (h)))
+
+pub length-lowered : (x : List ℕ) → length (lowered x) ≡ length x
+length-lowered [] = refl
+length-lowered (c ∷ cs) = grind (length-lowered cs)
+
+pub ct_count-length : (fs : List Field) → ct_count fs ≤ length fs
+ct_count-length [] = omega
+ct_count-length (f ∷ fs) = grind (ct_count-length fs)

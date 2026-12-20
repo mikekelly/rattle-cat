@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.cat_auth.crate.given use copy-given, lower_is-given, jose_json-given
+from Rattle.cat_auth.specs.Auth use lowered, ct_count, ct_values
+from Rattle.cat_nonce.specs.Model use same
+from RattleGenerated.Prelude use List, drop, length, ℕ, ◌++◌, ◌-◌, ◌+◌, ◌≡◌, ◌≤◌, ◌&&◌
+
+abbrev pub copy {𝓁} : copy-given {𝓁, _}
+copy = record {
+  loop-b = λ now. now.out ++ now.b-iterator ≡ now.bytes.now;
+}
+
+abbrev pub lower_is {𝓁} : lower_is-given {𝓁, _}
+lower_is = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now)
+    × (same (lowered now.a.now) now.b.now ≡ same (lowered (drop now.i now.a.now)) (drop now.i now.b.now));
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub jose_json {𝓁} : jose_json-given {𝓁, _}
+jose_json = record {
+  loop-f = λ now. (now.count + ct_count now.f-iterator ≡ ct_count now.fields.now)
+    × ((now.values && ct_values now.f-iterator) ≡ ct_values now.fields.now)
+    × (ct_count now.fields.now ≤ length now.fields.now);
+}

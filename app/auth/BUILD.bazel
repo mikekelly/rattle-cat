@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# F's `authenticate` (rattle-cat docs/PLAN-F.md §2.3; rattle-http ACME.md "Request errors, in
+# dispatch order", rows 1-12; INTERFACES.md "F's binding" and I4 `AuthenticatedRequest`),
+# generic over C's frozen contract (`cat_jose_api`) and an F-local abstract payload decoder.
+rattle_library(
+    name = "cat_auth",
+    deps = [
+        "//app/jose_api:cat_jose_api",
+        "//app/nonce:cat_nonce",
+        "@rattle//library/std",
+        "@rattle_http1//rfc9112",
+        "@rattle_http1//types:http1_types",
+        "@rattle_http_shared//rattle_http_shared",
+    ],
+    visibility = ["//visibility:public"],
+)

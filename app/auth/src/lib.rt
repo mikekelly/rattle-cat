@@ -1,0 +1,521 @@
+//! F's `authenticate` (rattle-cat docs/PLAN-F.md §2.3), generic over C's frozen contract
+//! (`cat_jose_api::Jose`, `KeyLookup`) and an F-local abstract payload decoder (`Payloads`).
+//!
+//! It runs rattle-http ACME.md "Request errors, in dispatch order", rows 1–12 (row 13 is A's):
+//!
+//! | # | Check | Refusal |
+//! |---|---|---|
+//! | 1 | POST (every authenticated resource refuses GET and HEAD) | `MethodNotAllowed` (405) |
+//! | 2 | exactly one `Content-Type`, `application/jose+json` | `UnsupportedMediaType` (415) |
+//! | 3 | body ≤ 32,768 bytes | `TooLarge` (413) |
+//! | 4 | `Jose::decode_protected`: the bounded parse of the protected header | `Malformed` |
+//! | 5 | the nonce, **consumed now**: missing, unknown or used is `BadNonce`; a malformed one (no JSON string, not 16 bytes of base64url) `Malformed` | |
+//! | 6–11 | `Jose::verify_jws(log, body, route URL, keys)` | its `JwsError`, mapped |
+//! | 8, 10 | the key form (`jwk` only on newAccount) and `kid`'s account, again, before the principal is built | `Malformed`, `AccountDoesNotExist` |
+//! | 12 | the typed payload | `Malformed` |
+//!
+//! It opens no log: it works in the dispatch's own `CryptoLog`, whose length at the call's start
+//! the `ok` clause compares with. A's lifecycle state is not an argument, so no refusal (and no
+//! acceptance) can change it.
+
+#![targets("x86_64-linux")]
+#![never_panics]
+
+use core::marker::Model;
+use cat_jose_api::{Jose, JwsError, JwsVerified, KeyLookup, KeyRef, ProtectedNonce};
+use cat_nonce::{Consume, NonceStore};
+use http1_types::{Field, Method, Request};
+use rattle_http_shared::keys::Public65;
+use rattle_http_shared::sig::CryptoLog;
+
+ghost { use Rattle.rfc9112.specs.Message as msg };
+ghost { use Rattle.cat_nonce.specs.Model as nonces };
+ghost { use Rattle.cat_jose_api.specs.Model as jm };
+ghost { from native.List use get_elem? as entry_at };
+ghost { from Rattle.rattle_http_shared.specs.Sig use Entry as SigEntry };
+ghost { from Rattle.cat_nonce.specs.Model use same as bytes_same };
+
+/// The largest body that `authenticate` reads (PROFILE.md "Size limits": the JWS flattened JSON).
+pub const MAX_BODY: usize = 32768;
+
+/// The ACME resource that a route names, with A's index for it.
+#[derive(Clone, Copy)]
+pub enum Target {
+    NewAccount,
+    NewOrder,
+    Account(usize),
+    Orders(usize),
+    Order(usize),
+    Authz(usize),
+    Challenge(usize),
+    Finalize(usize),
+    Cert(usize),
+}
+
+impl Model for Target {
+    ghost Value = { specs.Target };
+    ghost NewAccount = { specs.TNewAccount };
+    ghost NewOrder = { specs.TNewOrder };
+    ghost Account = { λ a. specs.TAccount a };
+    ghost Orders = { λ a. specs.TOrders a };
+    ghost Order = { λ o. specs.TOrder o };
+    ghost Authz = { λ z. specs.TAuthz z };
+    ghost Challenge = { λ c. specs.TChallenge c };
+    ghost Finalize = { λ o. specs.TFinalize o };
+    ghost Cert = { λ c. specs.TCert c };
+}
+
+/// A route: its resource, and the absolute URL that the server advertises for it (PROFILE.md
+/// "ACME profile": "A JWS `url` must equal that byte string exactly").
+#[derive(Drop)]
+pub struct Route {
+    pub target: Target,
+    pub url: Vec<u8>,
+}
+
+/// INTERFACES.md I4: `Principal = Account(AccountId) | NewAccountKey(Public65)`.
+#[derive(Drop)]
+pub enum Principal {
+    Account(usize),
+    NewAccountKey(Public65),
+}
+
+impl Model for Principal {
+    ghost Value = { specs.Principal };
+    ghost Account = { λ a. specs.PAccount a };
+    ghost NewAccountKey = { λ k. specs.PNewAccountKey k };
+}
+
+/// The typed payload (ACME.md row 12).
+#[derive(Drop)]
+pub enum Payload {
+    /// POST-as-GET: exactly the empty payload.
+    Empty,
+    /// newAccount.
+    NewAccount,
+    /// newOrder: the one DNS identifier's value.
+    NewOrder(Vec<u8>),
+    /// A challenge response: any JSON object.
+    Respond,
+    /// finalize: the CSR's DER.
+    Finalize(Vec<u8>),
+}
+
+impl Model for Payload {
+    ghost Value = { specs.Payload };
+    ghost Empty = { specs.PEmpty };
+    ghost NewAccount = { specs.PNewAccount };
+    ghost NewOrder = { λ n. specs.PNewOrder n };
+    ghost Respond = { specs.PRespond };
+    ghost Finalize = { λ d. specs.PFinalize d };
+}
+
+/// F's typed payload decoders (ACME.md row 12), abstract here: C's bounded JSON gives the
+/// instance at F-M5 (through `cat_wire`), the fixture before. Each decodes the JWS payload's
+/// bytes.
+pub trait Payloads {
+    /// A newAccount object for a new key: `termsOfServiceAgreed` accepted and ignored;
+    /// `onlyReturnExisting`, `contact` and unknown members refused.
+    ghost account_ok: { List ℕ → Bool };
+    /// A newOrder object: exactly one `{"type":"dns","value":NAME}`; unknown members refused.
+    ghost order_name: { List ℕ → Option (List ℕ) };
+    /// Any JSON object (RFC 8555 §7.5.1).
+    ghost is_object: { List ℕ → Bool };
+    /// A finalize object: exactly `csr`, base64url of the DER; unknown members refused.
+    ghost csr_of: { List ℕ → Option (List ℕ) };
+
+    fn new_account(&self, p: &[u8]) -> bool
+        ensures { result ≡ account_ok p.now };
+    fn new_order(&self, p: &[u8]) -> Option<Vec<u8>>
+        ensures { result ≡ order_name p.now };
+    fn object(&self, p: &[u8]) -> bool
+        ensures { result ≡ is_object p.now };
+    fn finalize(&self, p: &[u8]) -> Option<Vec<u8>>
+        ensures { result ≡ csr_of p.now };
+}
+
+/// Why `authenticate` refused, by ACME.md row. The dispatcher renders each (and adds the one
+/// fresh `Replay-Nonce`).
+#[derive(Clone, Copy)]
+pub enum Refusal {
+    /// row 1: 405 with `Allow: POST`
+    MethodNotAllowed,
+    /// row 2: 415
+    UnsupportedMediaType,
+    /// row 3: 413
+    TooLarge,
+    /// rows 4, 5 (a malformed nonce), 8, 12: 400 `malformed`
+    Malformed,
+    /// row 5: 400 `badNonce`
+    BadNonce,
+    /// row 6: 400 `badSignatureAlgorithm`
+    BadSignatureAlgorithm,
+    /// row 7: 400 `badPublicKey`
+    BadPublicKey,
+    /// rows 9 and 11: 401 `unauthorized` with `WWW-Authenticate`
+    Unauthorized,
+    /// row 10: 400 `accountDoesNotExist`
+    AccountDoesNotExist,
+    /// the dispatch's log was full: 500 `serverInternal`
+    ServerInternal,
+}
+
+/// INTERFACES.md I4's authenticated request. Only `authenticate` makes one; its ghost `bound`
+/// holds the field relation `url ≡ jws.header.url`, and `authenticate`'s `ok` clause the rest of
+/// I4's `bound` (payload, principal, route) and the log entry.
+#[derive(Drop)]
+pub struct AuthenticatedRequest {
+    jws: JwsVerified,
+    principal: Principal,
+    target: Target,
+    url: Vec<u8>,
+    payload: Payload,
+    ghost bound: { url ≡ jws.header.url },
+}
+
+impl Model for AuthenticatedRequest {
+    ghost Value = { specs.AuthReq };
+    ghost AuthenticatedRequest = { λ jws principal target url payload. specs.auth_req jws principal target url payload };
+}
+
+impl AuthenticatedRequest {
+    /// Its parts, for the dispatcher (A's `AcmeRequest` is built from the principal, the target
+    /// and the payload).
+    #[total]
+    pub fn into_parts(self) -> (JwsVerified, Principal, Target, Vec<u8>, Payload)
+        ensures {
+            (result.0 ≡ self.jws) × (result.1 ≡ self.principal) × (result.2 ≡ self.target)
+            × (result.3 ≡ self.url) × (result.4 ≡ self.payload) × (self.url ≡ self.jws.header.url)
+        }
+    {
+        let AuthenticatedRequest { jws, principal, target, url, payload } = self;
+        (jws, principal, target, url, payload)
+    }
+}
+
+/// A copy of the bytes.
+#[total]
+fn copy(bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ bytes.now }
+{
+    let mut out = Vec::new();
+    for &b in bytes {
+        out.push(b);
+    }
+    out
+}
+
+#[total]
+fn lower(c: u8) -> u8
+    ensures { result ≡ specs.lower c }
+{
+    if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+/// Whether `a`, in lower case, is exactly `b`.
+#[total]
+fn lower_is(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ bytes_same (specs.lowered a.now) b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if lower(a[i]) != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const CONTENT_TYPE: [u8; 12] = [99, 111, 110, 116, 101, 110, 116, 45, 116, 121, 112, 101];
+const JOSE_JSON: [u8; 21] = [97, 112, 112, 108, 105, 99, 97, 116, 105, 111, 110, 47, 106, 111, 115, 101, 43, 106, 115, 111, 110];
+
+/// Row 2: exactly one `Content-Type` field, and its value is `application/jose+json`.
+#[total]
+fn jose_json(fields: &[Field]) -> bool
+    ensures { result ≡ specs.jose_json fields.now }
+{
+    let mut count: usize = 0;
+    let mut values = true;
+    for f in fields {
+        if lower_is(f.name.as_slice(), &CONTENT_TYPE) {
+            count += 1;
+            if !lower_is(f.value.as_slice(), &JOSE_JSON) {
+                values = false;
+            }
+        }
+    }
+    count == 1 && values
+}
+
+/// Row 1.
+#[total]
+fn is_post(m: Method) -> bool
+    ensures { result ≡ true ↔ m ≡ msg.POST }
+{
+    match m {
+        Method::Post => true,
+        Method::Get => false,
+        Method::Head => false,
+    }
+}
+
+#[total]
+fn is_new_account(t: Target) -> bool
+    ensures { result ≡ specs.is_new_account t }
+{
+    match t {
+        Target::NewAccount => true,
+        _ => false,
+    }
+}
+
+/// C's refusals, as ACME.md rows 6–11 (rattle-jose PLAN §5.1).
+#[total]
+fn from_jws(e: JwsError) -> Refusal
+    ensures { (result ≡ types.BadNonce) → ⊥ }
+{
+    match e {
+        JwsError::Malformed => Refusal::Malformed,
+        JwsError::BadSignatureAlgorithm => Refusal::BadSignatureAlgorithm,
+        JwsError::BadPublicKey => Refusal::BadPublicKey,
+        JwsError::WrongUrl => Refusal::Unauthorized,
+        JwsError::AccountDoesNotExist => Refusal::AccountDoesNotExist,
+        JwsError::BadSignature => Refusal::Unauthorized,
+        JwsError::LogFull => Refusal::ServerInternal,
+    }
+}
+
+/// The principal from the verified header's key: `jwk` only on newAccount, `kid` elsewhere and
+/// through `keys`.
+fn resolve<K: KeyLookup>(key: &KeyRef, keys: &K, t: Target) -> Option<Principal>
+    ensures { result ≡ specs.resolve key.now (K-KeyLookup.accounts_of keys.now) t }
+{
+    match key {
+        KeyRef::Jwk(pk) => {
+            if is_new_account(t) {
+                Some(Principal::NewAccountKey(Public65::from_bytes(pk.to_bytes())))
+            } else {
+                None
+            }
+        }
+        KeyRef::Kid(kid) => {
+            if is_new_account(t) {
+                return None;
+            }
+            match keys.account(kid.as_slice()) {
+                None => None,
+                Some((ix, _key)) => Some(Principal::Account(ix)),
+            }
+        }
+    }
+}
+
+#[total]
+fn is_empty(p: &[u8]) -> bool
+    ensures { result ≡ specs.is_empty p.now }
+{
+    p.len() == 0
+}
+
+#[total]
+fn get_only(p: &[u8]) -> Option<Payload>
+    ensures { result ≡ specs.get_only p.now }
+{
+    if is_empty(p) { Some(Payload::Empty) } else { None }
+}
+
+/// Row 12: the typed payload.
+fn typed<D: Payloads>(dec: &D, t: Target, known: bool, p: &[u8]) -> Option<Payload>
+    ensures {
+        result ≡ specs.typed D-Payloads.account_ok D-Payloads.order_name D-Payloads.is_object D-Payloads.csr_of t known p.now
+    }
+{
+    match t {
+        Target::NewAccount => {
+            if known || dec.new_account(p) { Some(Payload::NewAccount) } else { None }
+        }
+        Target::NewOrder => match dec.new_order(p) {
+            None => None,
+            Some(n) => Some(Payload::NewOrder(n)),
+        },
+        Target::Account(_) => get_only(p),
+        Target::Orders(_) => get_only(p),
+        Target::Order(_) => get_only(p),
+        Target::Authz(_) => get_only(p),
+        Target::Challenge(_) => {
+            if is_empty(p) {
+                Some(Payload::Empty)
+            } else if dec.object(p) {
+                Some(Payload::Respond)
+            } else {
+                None
+            }
+        }
+        Target::Finalize(_) => match dec.finalize(p) {
+            None => None,
+            Some(d) => Some(Payload::Finalize(d)),
+        },
+        Target::Cert(_) => get_only(p),
+    }
+}
+
+/// Whether the header's `jwk` is already an account's key (false for `kid`).
+fn known_jwk<K: KeyLookup>(key: &KeyRef, keys: &K) -> bool
+    ensures { result ≡ specs.known_jwk key.now (K-KeyLookup.known keys.now) }
+{
+    match key {
+        KeyRef::Jwk(pk) => keys.known_key(pk),
+        KeyRef::Kid(_) => false,
+    }
+}
+
+/// ACME.md rows 1–12, in order, in the dispatch's own log (`log`), with the dispatch's
+/// `NonceStore`. See the crate's documentation for the table.
+#[partial]
+pub fn authenticate<J: Jose, K: KeyLookup, D: Payloads>(
+    req: &Request,
+    route: &Route,
+    store: &mut NonceStore,
+    log: &mut CryptoLog,
+    keys: &K,
+    jose: &J,
+    dec: &D,
+) -> Result<AuthenticatedRequest, Refusal>
+    // Row 1.
+    ensures row1 {
+        (req.now.method ≡ msg.POST → ⊥)
+        → (result ≡ Err types.MethodNotAllowed) × (store.new ≡ store.old) × (log.new ≡ log.old)
+    }
+    // Row 2.
+    ensures row2 {
+        req.now.method ≡ msg.POST → specs.jose_json req.now.fields ≡ false
+        → (result ≡ Err types.UnsupportedMediaType) × (store.new ≡ store.old) × (log.new ≡ log.old)
+    }
+    // Row 3.
+    ensures row3 {
+        req.now.method ≡ msg.POST → specs.jose_json req.now.fields ≡ true → specs.MAX_BODY < length req.now.body
+        → (result ≡ Err types.TooLarge) × (store.new ≡ store.old) × (log.new ≡ log.old)
+    }
+    // Rows 4 and 5, up to the nonce's value: nothing is consumed and the log is untouched.
+    ensures row4 {
+        specs.Early req.now → J-Jose.protected_nonce req.now.body ≡ jm.Unparseable
+        → (result ≡ Err types.Malformed) × (store.new ≡ store.old) × (log.new ≡ log.old)
+    }
+    ensures row5_missing {
+        specs.Early req.now → J-Jose.protected_nonce req.now.body ≡ jm.Missing
+        → (result ≡ Err types.BadNonce) × (store.new ≡ store.old) × (log.new ≡ log.old)
+    }
+    ensures row5_not_text {
+        specs.Early req.now → J-Jose.protected_nonce req.now.body ≡ jm.NotText
+        → (result ≡ Err types.Malformed) × (store.new ≡ store.old) × (log.new ≡ log.old)
+    }
+    ensures row5_malformed {
+        (t : List ℕ) → specs.Early req.now → J-Jose.protected_nonce req.now.body ≡ jm.NonceText t
+        → J-Jose.nonce_value t ≡ None
+        → (result ≡ Err types.Malformed) × (store.new ≡ store.old) × (log.new ≡ log.old)
+    }
+    // Row 5: an unknown or used nonce is badNonce, with the store and log unchanged.
+    ensures row5_unknown {
+        (t n : List ℕ) → specs.Early req.now → J-Jose.protected_nonce req.now.body ≡ jm.NonceText t
+        → J-Jose.nonce_value t ≡ Some n → nonces.mem n store.old.outstanding ≡ false
+        → (result ≡ Err types.BadNonce) × (store.new ≡ store.old) × (log.new ≡ log.old)
+    }
+    // Nonce on receipt (RFC 8555 §6.5): once the header gives a nonce, it is consumed before any
+    // later check, whatever the outcome: afterwards it is not outstanding, and, if it was, it is
+    // in the record and the store changed exactly by `consume`'s Consumed step.
+    ensures consumed {
+        (t n : List ℕ) → specs.Early req.now → J-Jose.protected_nonce req.now.body ≡ jm.NonceText t
+        → J-Jose.nonce_value t ≡ Some n → nonces.mem n store.old.outstanding ≡ true
+        → (store.new.outstanding ≡ nonces.without n store.old.outstanding)
+          × (store.new.invalidated ≡ nonces.push_bounded nonces.MAX_INVALIDATED store.old.invalidated n)
+          × ((result ≡ Err types.BadNonce) → ⊥)
+    }
+    ensures gone {
+        (t n : List ℕ) → specs.Early req.now → J-Jose.protected_nonce req.now.body ≡ jm.NonceText t
+        → J-Jose.nonce_value t ≡ Some n → nonces.mem n store.new.outstanding ≡ false
+    }
+    // The store never gains a nonce here; the log keeps its id and its entries.
+    ensures store_shrinks {
+        (x : List ℕ) → nonces.mem x store.new.outstanding ≡ true → nonces.mem x store.old.outstanding ≡ true
+    }
+    ensures log_id { log.new.id ≡ log.old.id }
+    ensures log_kept {
+        (i : ℕ) (e : SigEntry) → entry_at log.old.entries i ≡ Some e → entry_at log.new.entries i ≡ Some e
+    }
+    // Ok means authenticated (INTERFACES.md I4's `bound`, and I1's O2 above the wrapper).
+    ensures ok {
+        (r : specs.AuthReq) → result ≡ Ok r
+        → specs.Early req.now
+          × ((t n : List ℕ) × (J-Jose.protected_nonce req.now.body ≡ jm.NonceText t) × (J-Jose.nonce_value t ≡ Some n)
+             × (nonces.mem n store.old.outstanding ≡ true))
+          × (J-Jose.decode req.now.body ≡ Some (r.jws.header, r.jws.payload))
+          × (r.url ≡ route.now.url) × (r.jws.header.url ≡ route.now.url) × (r.target ≡ route.now.target)
+          × (r.jws.header.alg ≡ jm.ML_DSA_65)
+          × (specs.resolve r.jws.header.key (K-KeyLookup.accounts_of keys.now) route.now.target ≡ Some r.principal)
+          × (specs.typed D-Payloads.account_ok D-Payloads.order_name D-Payloads.is_object D-Payloads.csr_of route.now.target
+               (specs.known_jwk r.jws.header.key (K-KeyLookup.known keys.now)) r.jws.payload ≡ Some r.payload)
+          × ((pk : List ℕ) × (jm.key_of r.jws.header (K-KeyLookup.accounts_of keys.now) ≡ Some pk)
+             × (length log.old.entries ≤ r.jws.entry)
+             × (entry_at log.new.entries r.jws.entry
+                ≡ Some (jm.verify_ok pk (J-Jose.signing_input req.now.body) (J-Jose.sig req.now.body))))
+    }
+{
+    // Row 1.
+    if !is_post(req.method) {
+        return Err(Refusal::MethodNotAllowed);
+    }
+    // Row 2.
+    if !jose_json(req.fields.as_slice()) {
+        return Err(Refusal::UnsupportedMediaType);
+    }
+    // Row 3.
+    if req.body.len() > MAX_BODY {
+        return Err(Refusal::TooLarge);
+    }
+    let body = req.body.as_slice();
+    // Row 4: the bounded parse of the protected header only.
+    let text = match jose.decode_protected(body) {
+        ProtectedNonce::Unparseable => return Err(Refusal::Malformed),
+        ProtectedNonce::Missing => return Err(Refusal::BadNonce),
+        ProtectedNonce::NotText => return Err(Refusal::Malformed),
+        ProtectedNonce::Nonce(t) => t,
+    };
+    let n = match jose.nonce_bytes(text.as_slice()) {
+        None => return Err(Refusal::Malformed),
+        Some(n) => n,
+    };
+    // Row 5: the nonce is invalidated now, before any later check.
+    match store.consume(&n) {
+        Consume::Unknown => return Err(Refusal::BadNonce),
+        Consume::Consumed => {}
+    }
+    // Rows 6–11: C, in this dispatch's log.
+    let j = match jose.verify_jws(log, body, route.url.as_slice(), keys) {
+        Err(e) => return Err(from_jws(e)),
+        Ok(j) => j,
+    };
+    // Rows 8 and 10 for the principal: the key form and the kid's account.
+    let principal = match resolve(&j.header.key, keys, route.target) {
+        None => {
+            return match &j.header.key {
+                KeyRef::Jwk(_) => Err(Refusal::Malformed),
+                KeyRef::Kid(_) => {
+                    if is_new_account(route.target) { Err(Refusal::Malformed) } else { Err(Refusal::AccountDoesNotExist) }
+                }
+            };
+        }
+        Some(p) => p,
+    };
+    // Row 12.
+    let known = known_jwk(&j.header.key, keys);
+    let payload = match typed(dec, route.target, known, j.payload.as_slice()) {
+        None => return Err(Refusal::Malformed),
+        Some(p) => p,
+    };
+    let url = copy(route.url.as_slice());
+    Ok(AuthenticatedRequest { jws: j, principal, target: route.target, url, payload })
+}
