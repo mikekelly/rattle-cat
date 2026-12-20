@@ -1,3 +1,50 @@
+# Evidence schema v3 (F-CR6, CR-9, CR-10)
+
+`evidence/schema-v3.json` is current; `evidence/validate.py` accepts schema v1 (old records) and
+v3, and refuses v2. Schema v2 is retired: CR-9 added required fields without changing the version,
+which rattle-http docs/CONVENTIONS.md, "Changing a frozen document" item 3, does not allow ("A
+change to I5, including any change to its required fields, bumps `schema_version`").
+The archived CR-9 evidence was validated by the validator at rattle-cat `080745a`.
+
+## v3 (CR-9 and CR-10)
+
+What changed from v2 as approved (`d4e4335`), exactly:
+
+**CR-9** (`git diff d4e4335 080745a -- evidence/schema-v2.json`; Astra final #11, #12, #13):
+- `handshakes[]`, `failures[]` and `closures[]` require `tuple` (`client_ip`/`server_ip` exactly
+  `127.0.0.1`, `client_port`/`server_port` 1–65535); `external_checks[].observed` gains an
+  optional `tuple` of the same shape.
+- `closures[]` requires `ending`: `orderly`, `truncated`, `timeout`, `broken_adapter` or
+  `injected_loss`.
+- `acme.orders[].csr_error` adds `der_mismatch`.
+- `http_responses[].body_sha256` (optional, 64 hex).
+- `claims[].hypotheses` adds `R-TLS-HIST` and `R-APP`; `claims[].review` is exactly
+  `astra-final-2026-12-20` (replacing `astra-w0-r1-r2-theorem-rev3`).
+
+**CR-10** (Astra's final re-review; the coordinator's CR-10 rulings):
+- `schema_version` is `3`.
+- `run.profile.revision` is `6`, the frozen profile's revision. The launcher reads it from
+  rattle-http `docs/PROFILE.md` and refuses the run (`profile_revision_unreadable`) when it
+  cannot; there is no literal fallback.
+- `boundaries[].crossed_by` adds `tested_adapter` (ruling 1(c)). The items of
+  `acceptance/cases.py` `ADAPTER_ITEMS` (`ca:socket`, `enroll:socket`, `ca:http_server`,
+  `enroll:http_client`, `enroll:http_server_origin`, `enroll:health`) are flagged by the tested
+  Rust adapter (conn.rs, the net adapter, the driver), not by proved code with functional
+  contracts tied to E's results. When attested they are `tested_adapter` ("observed by tested
+  adapter code"), never `checked`; an integration pass needs each required non-adapter item
+  `checked` and each required adapter item `tested_adapter`.
+- `failures[].decided_by` adds `unknown`; `failures[].category` adds `unknown` and drops `local`,
+  `peer_alert` and `transport_eof`. A driver writes `(decided_by: observer, category:
+  certificate)` only when the engine reports a certificate validation error at its endpoint;
+  otherwise `(unknown, unknown)` with the alert it saw (D2's alert name, or `no_alert_sent`).
+  The cases require `decided_by` `unknown` exactly when `category` is `unknown`, and compare the
+  two observers' side and alert only where both records know the side.
+
+Item 2's failure categories and item 1's profile revision below are superseded by the list
+above; the rest of the v2 change request stands as approved.
+
+---
+
 # Evidence schema v2: change request (F-CR6)
 
 Proposed text for rattle-http `docs/WORKSTREAMS.md`, "Changes affecting running workstreams"

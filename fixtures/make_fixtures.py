@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the three fixture traces (success, deny, lost_reply) as schema-v2 evidence.
+"""Generate the three fixture traces (success, deny, lost_reply) as schema-v3 evidence.
 
 Usage: python3 -I fixtures/make_fixtures.py   (rewrites fixtures/*.json)
 
@@ -57,7 +57,7 @@ def run_record(scenario, n):
         "pins": [{"module": m, "commit": c} for m, c in PINS],
         "rattle": {"commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
                    "compiler_sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0"},
-        "profile": {"id": "rattle-cat-phase1", "revision": 5, "deviations": DEVIATIONS},
+        "profile": {"id": "rattle-cat-phase1", "revision": 6, "deviations": DEVIATIONS},
         "fixture": {"entropy": True, "clock": True},
         "executables": [],
     }
@@ -257,7 +257,7 @@ def external(targets):
 
 def base(scenario, n):
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "run": run_record(scenario, n),
         "boundaries": [{"id": b, "item": i, "crossed_by": "fixture"} for b, i in ITEMS],
         "enrollment": {"account_spki_sha256": fp("account spki"),

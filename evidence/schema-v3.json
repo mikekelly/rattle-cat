@@ -1,8 +1,8 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
- "$id": "https://github.com/anthropics/rattle-cat/evidence/schema-v2.json",
- "title": "rattle-cat run evidence, schema v2",
- "description": "An allowlist (rattle-http docs/INTERFACES.md I5; F-CR6, evidence/SCHEMA-V2.md). Every object is closed; every string has an exact pattern or enum and is at most 64 characters; every number is bounded. Private keys, seeds, rnd and signature randomness, JWS material, nonces, challenge tokens, key authorizations, traffic and shared secrets, transcript hashes and HTTP bodies have no field. Integration evidence is assembled by the acceptance launcher from observation files of drivers it launched itself; external_checks and boundaries are the launcher's own. Every anchor_spki_sha256 is the SHA-256 of rattle-pki's TrustAnchor::spki() (the run root's SPKI TLV), not ValidatedPeer::anchor().",
+ "$id": "https://github.com/anthropics/rattle-cat/evidence/schema-v3.json",
+ "title": "rattle-cat run evidence, schema v3",
+ "description": "An allowlist (rattle-http docs/INTERFACES.md I5; F-CR6, CR-9, CR-10; evidence/SCHEMA-V3.md). Every object is closed; every string has an exact pattern or enum and is at most 64 characters; every number is bounded. Private keys, seeds, rnd and signature randomness, JWS material, nonces, challenge tokens, key authorizations, traffic and shared secrets, transcript hashes and HTTP bodies have no field. Integration evidence is assembled by the acceptance launcher from observation files of drivers it launched itself; external_checks and boundaries are the launcher's own. Every anchor_spki_sha256 is the SHA-256 of rattle-pki's TrustAnchor::spki() (the run root's SPKI TLV), not ValidatedPeer::anchor().",
  "type": "object",
  "additionalProperties": false,
  "required": [
@@ -25,7 +25,7 @@
  ],
  "properties": {
   "schema_version": {
-   "const": 2
+   "const": 3
   },
   "run": {
    "type": "object",
@@ -145,7 +145,7 @@
        "const": "rattle-cat-phase1"
       },
       "revision": {
-       "const": 5
+       "const": 6
       },
       "deviations": {
        "type": "array",
@@ -295,6 +295,7 @@
       "enum": [
        "fixture",
        "checked",
+       "tested_adapter",
        "unattested",
        "not_crossed"
       ]
@@ -504,7 +505,8 @@
      "decided_by": {
       "enum": [
        "client",
-       "server"
+       "server",
+       "unknown"
       ]
      },
      "category": {
@@ -520,9 +522,7 @@
        "certificate_verify",
        "finished",
        "post_handshake",
-       "local",
-       "peer_alert",
-       "transport_eof"
+       "unknown"
       ]
      },
      "alert": {

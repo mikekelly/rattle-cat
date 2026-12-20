@@ -7,7 +7,8 @@ CA Testing: the tracer bullet of the [rattle-http](../rattle-http) programme, wr
    post-quantum TLS 1.3 profile.
 2. A second HTTPS server, `example.test`, serves with that credential.
 3. A fresh authenticated connection gets `GET /health`.
-4. The run leaves evidence of which boundaries it actually crossed with checked code.
+4. The run leaves evidence of which boundaries it actually crossed with checked code, and which
+   it only observed through the tested HTTPS and socket adapter.
 
 **Status, 20 December 2026: phase 1 integration (A and F), final fix round CR-9.**
 
@@ -16,7 +17,7 @@ CA Testing: the tracer bullet of the [rattle-http](../rattle-http) programme, wr
   the twin's `step` (`acme/model`), driven by the proved driver `cli:acmecli`. A0 is released
   (Astra A-R5).
 - **F, the integration:** the `ca` and `enroll` drivers, the dispatcher, authentication, the
-  signer, the client and the HTTPS adapter (`app/`), evidence schema v2 and the launcher. The
+  signer, the client and the HTTPS adapter (`app/`), evidence schema v3 and the launcher. The
   phase-1 gate (`acceptance/run.py --provider command --require-integration`) passed `success`,
   `deny` and `lost_reply` at the pins recorded in `docs/HANDOFF.md`; the final programme review
   (Astra, `astra-final-2026-12-20`) found the composition claims overstated, and this round narrows
@@ -87,7 +88,7 @@ CONVENTIONS.md's; "given C's instance" until F-M5's adapter is linked by a prove
 | F's adapter over C (`cat_jose_c`): C's `verify_jws`, `protected_nonce`, `sign_jws` (rattle-jose `fa628ed`; `jws/src` unchanged at the pin `aa11b0d`) imply every clause of F's `Jose` trait, failures and log framing included; `sign_jws` also re-reads the body with C's `check` (fail closed) | **Proved** (the `kid`→account-index mapping of `KeyLookup`: Tested only) | `app/jose_c` |
 | SHA-256 fingerprints | **Proved, given H-SHA256** for one-shot `sha2::sha256` with length ≤ 2^61 − 1 (rattle-sha2-sha256 `cd39a31`; `sha2/src` unchanged at the pin `917a2f2`) | `app/wire` |
 | Signer: a fresh one-call log per execution; `Produced sig` iff entry 0 is the ok production entry; the TBS relation; the root key only in bootstrap; serials agree at bootstrap | **Proved** (I-R confinement by encapsulation: Reviewed) | `app/signer` |
-| Dispatcher, exactly as proved: (a) a `Response(_, Refused _)` result leaves the core and the transition counter unchanged; (b) every returned non-directory response has exactly one `Replay-Nonce` field (the field count, not the value's relation to the issued nonce); (c) the `Csr` passed to `transition` carries B's ok CsrSelf entry in this dispatch's fresh log and its DER equals the authenticated payload's; (e) B's intermediate serial counter equals A's after every step, P1b included; (f) the DER store relation and `cert_der` (rendered certificate bytes come only from the committed record's `encode_cert(prepared.tbs, 87, sig)`); (h) `step` samples the clock once and A's step ran at that time | **Proved** | `app/dispatch` |
+| Dispatcher, exactly as proved: (a) a `Response(_, Refused _)` result leaves the core and the transition counter unchanged; (b) every returned non-directory response has exactly one `Replay-Nonce` field (the field count, not the value's relation to the issued nonce); (c) the `Csr` passed to `transition` carries B's ok CsrSelf entry in this dispatch's fresh log and its DER equals the authenticated payload's; (e) B's intermediate serial counter equals A's after every step, P1b included; (f) the DER store relation and `cert_der`'s lookup relation (the committed record's `encode_cert(prepared.tbs, 87, sig)`); rendering the response is Tested only; (h) A's step ran at the time a `Clock::now` call returned (`stepped`; no sample count: `Clock::now` has no call-history contract) | **Proved** | `app/dispatch` |
 | The account-key association for T5 (3): that the account key of O_P, under which the finalize verified, is the key P generated | **Open** (owner F; final composition review finding 10) | THEOREM.md I-9 |
 | Dispatcher run invariant: authentication outcome (incl. `Dropped` after a failed nonce draw), the trace of transition calls, clock samples, preservation of the launch-selected policy across `bootstrap`/`step_plain`/`resolve`/`dispatch`, the issued-nonce relation, response construction; a postcondition tying a successful certificate response to the authenticated owner, the requested certificate id and the exact chain; the history refinement from the authenticated finalize through the stored CSR and the signer execution to the commit | **Open** (not required for phase 1; Astra final review findings 1 and 6) | `app/dispatch` |
 | Dispatcher (d) the configured policy is the only source of every stepped `PolicyResult` (a `requires` of `step`/`step_plain`, the only callers of `transition`), and H8 at the dispatcher (under `DenyAll` no step emits a `Sign`) | **Proved** (`a29e916`; plants f14, f14c, f14b refused by proof) | `app/dispatch`, `docs/PROOFS.md` §F.1 |
@@ -99,7 +100,7 @@ CONVENTIONS.md's; "given C's instance" until F-M5's adapter is linked by a prove
 
 ### Claims emitted in integration evidence (`ca`'s `claims` record)
 
-The `ca` driver emits exactly these records (schema v2 `claims`), the same in every scenario; the
+The `ca` driver emits exactly these records (schema v3 `claims`), the same in every scenario; the
 launcher validates **every** emitted claim against `acceptance/claims-matrix.json`, which equals this
 table, and refuses `open` in command evidence. Each status is the weakest link of the implication's
 chain in THEOREM.md, never stronger than the rows above, A's table or the providers' tables.
@@ -127,13 +128,13 @@ the named implementation refinements of THEOREM.md's ledger (CR-9) that the pape
 
 | Stage | Command (from this directory) | Expected result now | Remaining trust assumptions |
 |---|---|---|---|
-| Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. `required items crossed by checked code: 0/30`, `0/21` and `0/24`. Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
+| Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. Two lines each: `required items crossed by checked code: 0/24`, `0/17` and `0/20` (the non-adapter items), and `required items observed by tested adapter code: 0/6`, `0/4` and `0/4` (`cases.ADAPTER_ITEMS`; CR-10 1(c)). Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
 | Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Harness self-tests | `python3 -I tests/test_harness.py` | 160 tests OK (about 20 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v2 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
-| Validate evidence | `python3 -I evidence/validate.py [--v1 \| --v2] FILE.json` | `valid (schema v2)`, or the first problem. Rejected values are never echoed. `--v2` (the launcher's path) refuses v1 evidence and `--v1` refuses v2. | — |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 167 tests OK (about 20 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v3 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
+| Validate evidence | `python3 -I evidence/validate.py [--v1 \| --v3] FILE.json` | `valid (schema v3)`, or the first problem. Rejected values are never echoed. `--v3` (the launcher's path) refuses v1 evidence and `--v1` refuses v3. Schema v2 is retired and refused on every path (`--v2` exits 2); the archived CR-9 evidence was validated by the validator at rattle-cat `080745a`. | — |
 | The mixed-chain recipe (S5) | `python3 -I acceptance/mixed_chain.py [--keep DIR]` | `mixed chain: pass`: OpenSSL 3.5.5 builds and verifies a chain of the profile's shape, and refuses another root and the wrong name | A-LAUNCH (OpenSSL is trusted test code) |
 | Trusted build of the drivers, then their build manifest | `../rattle-http/tools/slice-lock 16-23 -- sh -c 'bazel build //app/ca:ca //app/enroll:enroll > bazel-bin/cat-build.log 2>&1 && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
-| **Phase-1 gate** | `../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each has every item its scenario requires, crossed by checked code, every claim matching the claims matrix (none `open`), and every external check passed; the result is archived with the merged evidence, the manifest and the build log (`docs/HANDOFF.md`). Without slice-lock or a matching build manifest it refuses before launch, and no driver starts. Every invocation archives its result (below). | THEOREM.md's ledger: H-WRAP-*, H-TAKEONCE, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
+| **Phase-1 gate** | `../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each prints `required items crossed by checked code: 24/24`, `17/17` and `20/20`, and `required items observed by tested adapter code: 6/6`, `4/4` and `4/4`: every required non-adapter item crossed by checked code and every required adapter item (`cases.ADAPTER_ITEMS`) observed by tested adapter code, never counted as checked (These six items' flags come from the tested Rust adapter (conn.rs, the net adapter, the driver), not from proved code with functional contracts tied to E's results (CR-10 ruling 1(c))). Each has every claim matching the claims matrix (none `open`), and every external check passed; the result is archived with the merged evidence, the manifest and the build log (`docs/HANDOFF.md`). Without slice-lock or a matching build manifest it refuses before launch, and no driver starts. Every invocation archives its result (below). | THEOREM.md's ledger: H-WRAP-*, H-TAKEONCE, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
 
 **Gate archive (Astra final #16).** Each `--provider command` invocation writes
 `acceptance/archive/<started_utc>/` (ignored by git): every case's validated merged evidence
@@ -157,7 +158,7 @@ Python's standard library and, for the external checks, OpenSSL 3.5.5. Run it wi
 
 ## The three cases
 
-The checks are in `acceptance/cases.py`, over schema-v2 evidence (`evidence/SCHEMA-V2.md`).
+The checks are in `acceptance/cases.py`, over schema-v3 evidence (`evidence/SCHEMA-V3.md`).
 They correlate events rather than test for their existence.
 
 **Every case.**
@@ -167,11 +168,13 @@ They correlate events rather than test for their existence.
   SNI. Each client record has the server's record of the same connection, agreeing, and a
   validated peer; a server record never claims one. Each (connection, observer) has exactly one
   terminal record, a `closures` or a `failures` record, and a handshake record exactly when
-  that terminal record is `after_handshake`. A failure names the deciding endpoint, a refusal
-  category (`peer_alert` and `transport_eof` exactly when the peer decided) and the deciding
-  alert from PLAN-D2 §4 or `no_alert_sent`; a certificate refusal's alert is PLAN-D2 §4.5's
-  mapping of its `validation_error`; both observers agree on the decider, and the receiver saw
-  the decider's alert or none. A `close_notify` received was sent, where both ends are Rattle
+  that terminal record is `after_handshake`. A failure names the deciding endpoint and the
+  `certificate` category only when the engine reported a certificate validation error at that
+  endpoint; otherwise both are `unknown` (CR-10: the drivers no longer infer the side), with the
+  alert from PLAN-D2 §4 or `no_alert_sent`. `decided_by` is `unknown` exactly when `category` is;
+  a certificate refusal's alert is PLAN-D2 §4.5's mapping of its `validation_error`; where both
+  observers' records know the side, they agree on the decider, and the receiver saw the
+  decider's alert or none. A `close_notify` received was sent, where both ends are Rattle
   drivers. Every record carries the connection's `tuple` (loopback addresses and ports, never
   port 0), the same on both sides, and `conn_id` is `c` + its client port. A closure's `ending`
   agrees with its flags, in PROFILE rev 6's D-T9 terms (`orderly`: this side's close_notify sent;
@@ -248,15 +251,17 @@ They correlate events rather than test for their existence.
 The launcher decides this from **how it obtained the evidence**, never from what the evidence
 says about itself.
 
-- **The fixture provider.** Every item counts as `fixture`. Claims of `checked` are reported
-  and ignored.
+- **The fixture provider.** Every item counts as `fixture`. Claims of `checked` or
+  `tested_adapter` are reported and ignored.
 - **The command provider.** It is the launcher (`acceptance/run.py`).
   - **Drivers.** It starts the `ca` and `enroll` drivers itself, from their Bazel verdict outputs.
     In Rattle the `.verdict` output is the compiled executable. It requires both to exit 0 and
     to echo a fresh run token.
   - **Evidence.** It merges their observation files into evidence, and fills `run.revisions`,
-    `run.pins`, `run.rattle` and `run.executables` itself, from git, `MODULE.bazel` and the
-    compiler.
+    `run.pins`, `run.rattle`, `run.executables` and `run.profile` itself, from git,
+    `MODULE.bazel`, the compiler and `../rattle-http/docs/PROFILE.md` (the profile's own
+    "**revision N**" statement; if it cannot be read or parsed the run is refused before launch
+    with `profile_revision_unreadable`, never filled from a literal).
   - **External checks** (S5). It runs the OpenSSL checks itself and records what OpenSSL
     reported, never just its exit status. First `openssl version`: tool and library must both be
     3.5.5, or no other check runs. Then the mixed-chain recipe (`acceptance/mixed_chain.py`).
@@ -270,11 +275,16 @@ says about itself.
     same. The cases compare these with the credentials and observations.
 - **What counts as checked.** An item counts only if the process that owns it reported it, and
   that process's executable is attested by the build manifest (below), checked before launch.
-  Otherwise the item is `unattested` or `not_crossed`.
+  Otherwise the item is `unattested` or `not_crossed`. The adapter items (`cases.ADAPTER_ITEMS`:
+  `ca:socket`, `enroll:socket`, `ca:http_server`, `enroll:http_client`,
+  `enroll:http_server_origin`, `enroll:health`) are then `tested_adapter`, "observed by tested
+  adapter code", and never `checked`. These six items' flags come from the tested Rust adapter (conn.rs, the net adapter, the driver), not from proved code with functional contracts tied to E's results (CR-10 ruling 1(c)). Integration needs each required
+  non-adapter item `checked` and each required adapter item `tested_adapter`; the summary prints
+  the two counts on separate lines.
 - **Who reported what** (B5). Before merging, the launcher checks each record's owner (Driver
   protocol, below). A misattributed record is not merged and the run cannot integrate
   (`fragment_ownership ROLE CATEGORY`). Fragments are closed and bounded first: every record
-  is checked against its schema-v2 definition and its category's bound, the items and flags
+  is checked against its schema-v3 definition and its category's bound, the items and flags
   against theirs, and duplicates are refused (`fragment_invalid`, `fragment_duplicate`); a
   fragment over 1 MiB is not read (`ROLE_observations_over_1_MiB`).
 - **The pathname heuristic is gone.** Until B4 an executable counted when its real path merely
@@ -376,7 +386,7 @@ Both drivers take `--run-dir D --token T --case C --bind 127.0.0.1`. `enroll` al
 4. Write `D/enroll.observations.json` and exit 0.
 
 **The observation files.** Each is a JSON object with `role`, `token`, `items` (`role:operation`
-strings from THEOREM.md) and `fixture` (`entropy` and `clock` flags). The rest are schema-v2
+strings from THEOREM.md) and `fixture` (`entropy` and `clock` flags). The rest are schema-v3
 evidence sections, each record from the one process that can observe it (B5):
 
 - `ca` provides the server side of its own connections (`handshakes`, `failures`, `closures`
@@ -394,14 +404,17 @@ the launcher's own; a driver cannot provide them.
 
 Each driver's emitter contract is in INTERFACES.md I5.
 
-## Evidence schema v2
+## Evidence schema v3
 
-`evidence/schema-v2.json` implements INTERFACES.md I5 as changed by F-CR6
-(`evidence/SCHEMA-V2.md`, the change request approved in CR-8: B5, B6, S4, S5, W0-D2-1 item 3, the 27 deviation
-identifiers). `evidence/schema-v1.json` stays only so that old records can be read;
+`evidence/schema-v3.json` implements INTERFACES.md I5 as changed by F-CR6
+(the change request approved in CR-8: B5, B6, S4, S5, W0-D2-1 item 3, the 27 deviation
+identifiers), CR-9 and CR-10 (`evidence/SCHEMA-V3.md`, whose top section lists exactly what
+changed from v2). CR-9 added required fields under version 2; rattle-http CONVENTIONS.md requires
+a version bump for that, so v3 replaces v2, which is retired. `evidence/schema-v1.json` stays only so that old records can be read;
 `fixtures/v1-success.json` is its last trace, kept for the version-refusal tests.
 
-- **Records.** `run` (with the profile's revision and its 27 deviations), `boundaries`,
+- **Records.** `run` (with the profile's revision, 6, and its 27 deviations), `boundaries`
+  (`crossed_by`: `fixture`, `checked`, `tested_adapter`, `unattested` or `not_crossed`),
   `handshakes`, `failures`, `closures`, `credentials`, `fingerprint_observations`,
   `enrollment`, `acme` (transitions, orders naming their resources, issuers, injections),
   `http_responses`, `http_deliveries`, `health`, `claims` (ids and the hypothesis registry of
@@ -413,8 +426,8 @@ identifiers). `evidence/schema-v1.json` stays only so that old records can be re
   transcript hashes and HTTP bodies. The health body appears only as its SHA-256.
 - **The validator.** It uses the standard library only, implements exactly the keywords that
   the schemas use, and refuses unknown keywords, duplicate JSON keys, and key names that suggest
-  secret material. It dispatches on `schema_version`; the v2 path (the launcher's) refuses v1
-  and the v1 path refuses v2. Its diagnostics name a path and a reason, never the rejected
+  secret material. It dispatches on `schema_version`; the v3 path (the launcher's) refuses v1
+  and the v1 path refuses v3; v2 is refused on every path. Its diagnostics name a path and a reason, never the rejected
   value.
 - **What it cannot check.** Whether a fingerprint field really holds the SHA-256 of the public
   object it names. That is the emitter's contract (F). Cross-record facts are the cases' job.
@@ -424,8 +437,8 @@ identifiers). `evidence/schema-v1.json` stays only so that old records can be re
 | Path | Contents | Owner |
 |---|---|---|
 | `acceptance/` | `cases.py` (the three cases, required items, claims and external checks), `run.py` (fixture provider and launcher), `manifest.py` (B4), `mixed_chain.py` (the S5 recipe), `command.json` (the launcher's configuration) | F |
-| `evidence/` | `schema-v2.json`, `SCHEMA-V2.md` (its change request), `validate.py`; `schema-v1.json` for old records | F |
-| `fixtures/` | generated schema-v2 traces and their generator; `v1-success.json`, the last v1 trace | F |
+| `evidence/` | `schema-v3.json`, `SCHEMA-V3.md` (its change requests), `validate.py`; `schema-v1.json` for old records | F |
+| `fixtures/` | generated schema-v3 traces and their generator; `v1-success.json`, the last v1 trace | F |
 | `tests/` | harness self-tests | F |
 | `acme/` (Wave 1) | the ACME model twin and the checked transition function | A |
 | `app/` (Waves 3–4) | binding, nonces, dispatcher, signer, HTTPS adapter, and the `ca` and `enroll` drivers | F |

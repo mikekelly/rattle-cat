@@ -1332,7 +1332,7 @@
     "D-J1"
    ],
    "id": "rattle-cat-phase1",
-   "revision": 5
+   "revision": 6
   },
   "provider": "fixture",
   "rattle": {
@@ -1350,5 +1350,5 @@
   "scenario": "deny",
   "started_utc": "2026-12-20T00:00:00Z"
  },
- "schema_version": 2
+ "schema_version": 3
 }

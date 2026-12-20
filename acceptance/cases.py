@@ -1,9 +1,10 @@
-"""The three phase-1 acceptance cases, as checks over run evidence (schema v2).
+"""The three phase-1 acceptance cases, as checks over run evidence (schema v3).
 
 Each case states what one run must show (rattle-http docs/THEOREM.md: T5, T5-deny, T5-lost;
-docs/ACME.md), which boundary items it must cross with checked code, and which external checks
-the launcher must have run. The checks read only evidence. Whether an item was crossed by
-checked code is decided by run.py from how it obtained the evidence.
+docs/ACME.md), which boundary items it must cross with checked code (or, for ADAPTER_ITEMS,
+observe through the tested adapter), and which external checks the launcher must have run. The
+checks read only evidence. Whether an item was crossed by checked code is decided by run.py from
+how it obtained the evidence.
 
 The checks correlate events rather than test for their existence. They look at unique and
 ordered sequence numbers; at the server-produced response and the client-observed delivery of
@@ -12,7 +13,7 @@ authenticated connections of the right server; at both observers' records of eac
 at lifecycle transitions that chain, under resource ids that the HTTP records and the order
 records name (B6); at the exact credential sets and observation points that each scenario
 requires; at the scenario's claims (S4); and at what OpenSSL itself observed (S5).
-Schema v1 evidence is not evaluated (evidence/SCHEMA-V2.md).
+Schema v1 evidence is not evaluated (evidence/SCHEMA-V3.md).
 """
 
 import hashlib
@@ -40,6 +41,11 @@ ALL_ITEMS = [i for _, items in BOUNDARIES.values() for i in items]
 ITEM_BOUNDARY = {i: b for b, (_, items) in BOUNDARIES.items() for i in items}
 ORIGIN_ITEMS = {"enroll:kem_origin", "enroll:tls_client_origin", "enroll:tls_server_origin",
                 "enroll:http_server_origin", "enroll:check_enrolled_health", "enroll:health"}
+# CR-10 ruling 1(c): these items' flags come from the tested Rust adapter (conn.rs, the net
+# adapter, the driver), not from proved code with functional contracts tied to E's results, so
+# they are "observed by tested adapter code" (`tested_adapter`) and never "crossed by checked code".
+ADAPTER_ITEMS = {"ca:socket", "enroll:socket", "ca:http_server", "enroll:http_client",
+                 "enroll:http_server_origin", "enroll:health"}
 REQUIRED_ITEMS = {
     "success": set(ALL_ITEMS),
     "deny": set(ALL_ITEMS) - ORIGIN_ITEMS - {"ca:issue_leaf", "ca:signer", "enroll:check_enrolled_download"},
@@ -71,7 +77,7 @@ REQUIRED_CLAIMS = {
     "deny": {"T5-deny", "I-D", "I-5", "I-8"},
     "lost_reply": {"T5-lost", "I-L", "I-4", "I-5", "I-6", "I-8"},
 }
-# The reviews a `reviewed` claim may name (schema v2 `claims[].review`).
+# The reviews a `reviewed` claim may name (schema v3 `claims[].review`).
 REVIEWS = {"astra-final-2026-12-20"}
 # Every claim command evidence may carry, exactly (acceptance/claims-matrix.json, README
 # "Claims emitted in integration evidence"; Astra final #13).
@@ -98,7 +104,6 @@ VALIDATION_ALERT = {"malformed": "bad_certificate", "chain_shape": "bad_certific
                     "ca_constraints": "unsupported_certificate", "wrong_anchor": "unknown_ca",
                     "linkage": "bad_certificate", "bad_signature": "bad_certificate",
                     "expired": "certificate_expired", "wrong_name": "bad_certificate", "log_full": "internal_error"}
-PEER_CATEGORIES = {"peer_alert", "transport_eof"}
 
 # Each operation fixes its method(s), route, POST-as-GET and the kind of resource it touches (B6).
 # post_as_get: True for POST-as-GET, False for a plain POST (absent counts as False), None for GET/HEAD.
@@ -284,14 +289,17 @@ def _connections(ev, f):
     for (cid, obs), t in terminal.items():
         other = terminal.get((cid, "server" if obs == "client" else "client"))
         if t["kind"] == "failures":
+            # CR-10: a driver names the deciding side only when the engine reports a certificate
+            # validation error at its endpoint; otherwise side and category are both `unknown`.
+            known = t["decided_by"] != "unknown"
             decided_here = t["decided_by"] == obs
-            f.require(decided_here == (t["category"] not in PEER_CATEGORIES)
+            f.require(known == (t["category"] != "unknown")
                       and (not decided_here or t["alert"] != "unlisted_alert"), "failure_category_inconsistent", cid)
             ve = t.get("validation_error")
             f.require(ve is None or (t["category"] == "certificate"
                                      and (not decided_here or t["alert"] == VALIDATION_ALERT[ve])),
                       "failure_alert_not_the_validation_mapping", cid)
-            if other is not None and other["kind"] == "failures":
+            if other is not None and other["kind"] == "failures" and known and other["decided_by"] != "unknown":
                 f.require(other["decided_by"] == t["decided_by"], "failure_deciding_endpoint_disagrees", cid)
                 if decided_here:
                     f.require(other["alert"] in {t["alert"], "no_alert_sent"}, "failure_alert_disagrees", cid)

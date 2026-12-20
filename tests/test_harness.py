@@ -5,7 +5,7 @@ Each test plants one defect in a known-good trace, or runs the launcher on drive
 not proved builds, and checks that the harness refuses the result. The harness's own checks
 are thus evidence that can fail. The seven counterexamples from Astra's Wave 0 review, which
 all passed the first harness, are kept here as regression tests, and every schema-v1 regression
-has its schema-v2 counterpart (the fixtures are v2; evidence/SCHEMA-V2.md).
+has its schema-v3 counterpart (the fixtures are v3; evidence/SCHEMA-V3.md).
 """
 
 import copy
@@ -50,7 +50,7 @@ def evaluate(case, ev):
 
 
 # ---------------------------------------------------------------------------------------------
-# Schema-v2 HTTP helpers. An exchange is a [delivery, response] pair; `put` renumbers the client's
+# Schema-v3 HTTP helpers. An exchange is a [delivery, response] pair; `put` renumbers the client's
 # sequence and each server's own, and adds both observers' connection records for new connections.
 
 _NEXT_CONN = [49000]
@@ -229,7 +229,7 @@ class Schema(unittest.TestCase):
         self.invalid(ev)
 
     def test_duplicate_keys_refused(self):
-        raw = json.dumps(load("deny")).replace('"schema_version": 2', '"schema_version": 2, "schema_version": 2', 1)
+        raw = json.dumps(load("deny")).replace('"schema_version": 3', '"schema_version": 3, "schema_version": 3', 1)
         with self.assertRaises(validate.Invalid):
             validate.validate_bytes(raw.encode())
 
@@ -239,38 +239,53 @@ class Schema(unittest.TestCase):
         self.assertEqual(validate.validate_bytes(v1)["schema_version"], 1)          # dispatch reads v1
         self.assertEqual(validate.validate_bytes(v1, version=1)["schema_version"], 1)
         with self.assertRaises(validate.Invalid) as cm:
-            validate.validate_bytes(v1, version=2)
-        self.assertIn("v2 path refuses schema v1", str(cm.exception))
-        v2 = json.dumps(load("success")).encode()
+            validate.validate_bytes(v1, version=3)
+        self.assertIn("v3 path refuses schema v1", str(cm.exception))
+        v3 = json.dumps(load("success")).encode()
         with self.assertRaises(validate.Invalid) as cm:
-            validate.validate_bytes(v2, version=1)
-        self.assertIn("v1 path refuses schema v2", str(cm.exception))
+            validate.validate_bytes(v3, version=1)
+        self.assertIn("v1 path refuses schema v3", str(cm.exception))
         # Each schema refuses the other's documents on its own, too.
         with self.assertRaises(validate.Invalid):
-            validate.check(json.loads(v2), validate.load_schema(1))
+            validate.check(json.loads(v3), validate.load_schema(1))
         with self.assertRaises(validate.Invalid):
-            validate.check(json.loads(v1), validate.load_schema(2))
-        for bad in (0, 3, "2", True, None):
+            validate.check(json.loads(v1), validate.load_schema(3))
+        for bad in (0, 4, "3", True, None):
             with self.subTest(schema_version=bad):
                 ev = load("success")
                 ev["schema_version"] = bad
                 self.invalid(ev, "not a known schema version")
+
+    def test_retired_v2_is_refused_on_every_path(self):
+        # CR-10: v2 (CR-9's evidence) is retired; its archive was validated at rattle-cat 080745a.
+        ev = load("success")
+        ev["schema_version"] = 2
+        for version in (None, 1, 3):
+            with self.subTest(version=version):
+                with self.assertRaises(validate.Invalid) as cm:
+                    validate.validate_bytes(json.dumps(ev).encode(), version=version)
+                self.assertIn("schema v2 is retired", str(cm.exception))
+                self.assertIn("080745a", str(cm.exception))
+        self.assertNotIn(2, validate.SCHEMA_PATHS)
 
     def test_the_launcher_and_the_cases_refuse_v1_evidence(self):
         with open(os.path.join(ROOT, "fixtures", "v1-success.json"), "rb") as f:
             raw = f.read()
         r = run.Run("success", "fixture")
         run.evaluate(r, raw)
-        self.assertIn("v2 path refuses schema v1", r.error)
+        self.assertIn("v3 path refuses schema v1", r.error)
         self.assertFalse(r.trace_ok)
 
     def test_validator_command(self):
         cmd = [sys.executable, "-I", os.path.join(ROOT, "evidence", "validate.py")]
-        v1, v2 = (os.path.join(ROOT, "fixtures", n) for n in ("v1-success.json", "success.json"))
-        self.assertEqual(subprocess.run(cmd + [v1, v2], capture_output=True).returncode, 0)
-        self.assertEqual(subprocess.run(cmd + ["--v2", v2], capture_output=True).returncode, 0)
-        self.assertEqual(subprocess.run(cmd + ["--v2", v1], capture_output=True).returncode, 1)
-        self.assertEqual(subprocess.run(cmd + ["--v1", v2], capture_output=True).returncode, 1)
+        v1, v3 = (os.path.join(ROOT, "fixtures", n) for n in ("v1-success.json", "success.json"))
+        self.assertEqual(subprocess.run(cmd + [v1, v3], capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run(cmd + ["--v3", v3], capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run(cmd + ["--v3", v1], capture_output=True).returncode, 1)
+        self.assertEqual(subprocess.run(cmd + ["--v1", v3], capture_output=True).returncode, 1)
+        retired = subprocess.run(cmd + ["--v2", v3], capture_output=True)
+        self.assertEqual(retired.returncode, 2)
+        self.assertIn(b"retired", retired.stderr)
 
     def test_deviation_registry(self):
         ev = load("success")
@@ -284,11 +299,11 @@ class Schema(unittest.TestCase):
         ev = load("success")
         ev["run"]["profile"]["deviations"].append("D-T1")
         self.invalid(ev, "not unique")
-        schema = validate.load_schema(2)
+        schema = validate.load_schema(3)
         self.assertEqual(schema["properties"]["run"]["properties"]["profile"]["properties"]["deviations"]["maxItems"], 32)
 
     def test_alert_enumeration(self):
-        alerts = validate.load_schema(2)["properties"]["failures"]["items"]["properties"]["alert"]["enum"]
+        alerts = validate.load_schema(3)["properties"]["failures"]["items"]["properties"]["alert"]["enum"]
         self.assertEqual(len(alerts), 19)
         self.assertIn("no_alert_sent", alerts)
         self.assertIn("unsupported_extension", alerts)
@@ -315,7 +330,7 @@ class Schema(unittest.TestCase):
         ev = load("success")
         ev["claims"][0]["hypotheses"] = ["H-WRAP-SIGN", "H-TAKEONCE", "A-TRANS-PROGRESS", "C-EUF-CMA-MLDSA87",
                                          "R-TLS-HIST", "R-APP"]
-        validate.validate_bytes(json.dumps(ev).encode(), version=2)
+        validate.validate_bytes(json.dumps(ev).encode(), version=3)
         # Implications are claim ids, never hypotheses (Astra F-R2 S2): I-R, I-8 and I-9 included.
         for bad in (["H-WRAP-ANY"], ["A-NONE"], ["I-1"], ["I-R"], ["I-8"], ["I-9"], ["T5"]):
             with self.subTest(hypotheses=bad):
@@ -335,16 +350,16 @@ class Schema(unittest.TestCase):
                     parent = parent[k]
                 records = parent[path[-1]]
                 parent[path[-1]] = (records * (256 // len(records) + 1))[:256]
-                validate.validate_bytes(json.dumps(ev).encode(), version=2)          # 256: in bounds
+                validate.validate_bytes(json.dumps(ev).encode(), version=3)          # 256: in bounds
                 parent[path[-1]].append(records[0])
                 self.invalid(ev, "more than 256 items")
         raw = json.dumps(load("success")).encode()
         padded = raw[:-1] + b" " * ((1 << 20) - len(raw) + 1) + b"}"
         self.assertEqual(len(padded), (1 << 20) + 1)
         with self.assertRaises(validate.Invalid) as cm:
-            validate.validate_bytes(padded, version=2)
+            validate.validate_bytes(padded, version=3)
         self.assertIn("larger than", str(cm.exception))
-        validate.validate_bytes(padded[:-2] + b"}", version=2)                        # exactly 1 MiB
+        validate.validate_bytes(padded[:-2] + b"}", version=3)                        # exactly 1 MiB
 
     def test_csr_error_kinds(self):
         # A's own binding failure (CSR DER differs from the authenticated payload; PLAN.md §R).
@@ -353,7 +368,7 @@ class Schema(unittest.TestCase):
             with self.subTest(kind=kind):
                 ev = load("deny")
                 ev["acme"]["orders"][0]["csr_error"] = kind
-                validate.validate_bytes(json.dumps(ev).encode(), version=2)
+                validate.validate_bytes(json.dumps(ev).encode(), version=3)
         ev = load("deny")
         ev["acme"]["orders"][0]["csr_error"] = "log_full"
         self.invalid(ev, "allowed values")
@@ -454,7 +469,7 @@ class CaseChecks(unittest.TestCase):
         self.assertIn("observation_points_wrong", self.failures("success", ev))
 
     def test_failed_health_connection_fails(self):
-        # v1 set the connection's outcome to failed; v2 records the failure apart from the facts.
+        # v1 set the connection's outcome to failed; v2 and v3 record the failure apart from the facts.
         ev = load("success")
         cid = ev["health"]["conn_id"]
         ev["handshakes"] = [c for c in ev["handshakes"] if c["conn_id"] != cid]
@@ -462,7 +477,8 @@ class CaseChecks(unittest.TestCase):
         for obs in ("client", "server"):
             ev["failures"].append({"conn_id": cid, "server_role": "origin", "observer": obs, "source": "fixture",
                                    "tuple": make_fixtures.tuple_of(cid, "origin"),
-                                   "decided_by": "client", "category": "certificate" if obs == "client" else "peer_alert",
+                                   "decided_by": "client" if obs == "client" else "unknown",
+                                   "category": "certificate" if obs == "client" else "unknown",
                                    "alert": "bad_certificate", "after_handshake": False})
         ev["failures"][0]["validation_error"] = "wrong_name"
         found = self.failures("success", ev)
@@ -797,7 +813,7 @@ class Launcher(unittest.TestCase):
             with open(os.path.join(out, f"{r.case}.evidence.json"), "rb") as f:
                 raw = f.read()
             self.assertEqual(raw, r.merged)
-            self.assertEqual(validate.validate_bytes(raw, version=2)["run"]["started_utc"], r.started_utc)
+            self.assertEqual(validate.validate_bytes(raw, version=3)["run"]["started_utc"], r.started_utc)
 
     def test_the_gate_needs_the_completed_build_log_and_archives_its_result(self):
         d = tempfile.mkdtemp()
@@ -817,7 +833,7 @@ class Launcher(unittest.TestCase):
         self.assertEqual(rows[0]["started_utc"].replace(":", ""), stamp)
 
     def test_fragments_are_closed_bounded_and_without_duplicates(self):
-        """Astra F-R2 S2: each record is checked against its schema-v2 definition and its
+        """Astra F-R2 S2: each record is checked against its schema-v3 definition and its
         category's bound before merging; a duplicate is refused; a fragment is at most 1 MiB."""
         plants = [
             ("ca", "frag['acme']['orders'][0]['note'] = 'x'", "fragment_invalid ca acme"),
@@ -923,6 +939,9 @@ class BuildManifest(unittest.TestCase):
         self.rattle = os.path.join(code, "rattle")
         self.out = os.path.join(self.tmp, "output-base", "execroot", "_main", "bazel-out", "k8-fastbuild", "bin")
         write(os.path.join(self.ws, "MODULE.bazel"), STAND_IN_MODULE)
+        # The launcher reads the profile's revision from the code root's rattle-http (CR-10).
+        write(os.path.join(code, "rattle-http", "docs", "PROFILE.md"),
+              "# Phase-1 profile\n\nFrozen by Wave 0, 20 December 2026, **revision 6** (stand-in).\n")
         write(os.path.join(self.ws, "app", "BUILD.bazel"), STAND_IN_APP_BUILD)
         write(os.path.join(self.ws, "app", "lib", "BUILD.bazel"), STAND_IN_LIB_BUILD.format(name="lib"))
         # As rattle-cat's own .gitignore: the generator imports tests/confinement.py, which leaves
@@ -1036,6 +1055,10 @@ class BuildManifest(unittest.TestCase):
             r = run.run_command(case, self.config(), keep=False)
             self.assertTrue(r.trace_ok, (case, r.error, r.trace and r.trace.failures))
             self.assertIn("checked", set(r.crossed.values()))
+            # CR-10 1(c): an attested adapter item is observed by tested adapter code, never checked.
+            for item in cases.ADAPTER_ITEMS & cases.REQUIRED_ITEMS[case]:
+                self.assertEqual(r.crossed[item], "tested_adapter", (case, item))
+            self.assertEqual(r.evidence["run"]["profile"]["revision"], 6)
             self.assertFalse(any(p.startswith("manifest_") or "_manifest_" in p or "not_a_bazel_output" in p
                                  for p in r.integration_problems), r.integration_problems)
             self.assertFalse(r.integration_ok)
@@ -1687,7 +1710,7 @@ class OrphanOrders(unittest.TestCase):
         # P5's cause is vocabulary too (`after_reservation`).
         ev = load("success")
         ev["acme"]["transitions"][-1]["cause"] = "sign_not_executed"
-        validate.validate_bytes(json.dumps(ev).encode(), version=2)
+        validate.validate_bytes(json.dumps(ev).encode(), version=3)
 
     def test_an_orphan_with_effects_is_refused(self):
         for case in ("success", "deny"):
@@ -1880,14 +1903,15 @@ class ConnectionRecords(unittest.TestCase):
                      "tuple": make_fixtures.tuple_of(cid, role), "decided_by": decided_by, "category": category, "alert": alert, "after_handshake": False}, **extra)
 
     def test_a_refused_handshake_beside_the_run_is_accepted(self):
-        # e.g. a client that offers no acceptable group: the CA decides, sends the alert, the client
-        # receives it; or the CA's view alone of a foreign client's attempt.
+        # e.g. a client that offers no acceptable group: neither engine reports a certificate error,
+        # so both sides are `unknown` with the alert each saw (CR-10); or a client's certificate
+        # validation error, the one case a driver names its own side.
         ev = load("deny")
-        ev["failures"] = [self.failure("c49990", "server", "server", "negotiation", "handshake_failure"),
-                          self.failure("c49990", "client", "server", "peer_alert", "handshake_failure"),
+        ev["failures"] = [self.failure("c49990", "server", "unknown", "unknown", "handshake_failure"),
+                          self.failure("c49990", "client", "unknown", "unknown", "handshake_failure"),
                           self.failure("c49993", "client", "client", "certificate", "unknown_ca",
                                        validation_error="wrong_anchor"),
-                          self.failure("c49993", "server", "client", "peer_alert", "no_alert_sent")]
+                          self.failure("c49993", "server", "unknown", "unknown", "no_alert_sent")]
         self.assertEqual(self.codes("deny", ev), [])
 
     def test_terminal_records(self):
@@ -1899,19 +1923,22 @@ class ConnectionRecords(unittest.TestCase):
         self.assertIn("handshake_and_terminal_disagree", self.codes("deny", ev))
         ev = load("deny")
         c = ev["closures"][0]
-        ev["failures"].append(self.failure(c["conn_id"], c["observer"], c["observer"], "local", "internal_error",
+        ev["failures"].append(self.failure(c["conn_id"], c["observer"], "unknown", "unknown", "internal_error",
                                            after_handshake=True))
         self.assertIn("connection_terminal_records_wrong", self.codes("deny", ev))
         ev = load("deny")
-        ev["failures"].append(self.failure("c49990", "server", "server", "negotiation", "handshake_failure",
+        ev["failures"].append(self.failure("c49990", "server", "unknown", "unknown", "handshake_failure",
                                            after_handshake=True))
         self.assertIn("handshake_and_terminal_disagree", self.codes("deny", ev))
 
     def test_failure_categories_and_alerts(self):
         for rec, code in [
-            (self.failure("c49990", "client", "server", "certificate", "bad_certificate"), "failure_category_inconsistent"),
-            (self.failure("c49990", "client", "client", "peer_alert", "bad_certificate"), "failure_category_inconsistent"),
-            (self.failure("c49990", "client", "client", "record", "unlisted_alert"), "failure_category_inconsistent"),
+            # CR-10: `unknown` side iff `unknown` category; an inferred side with an unknown category
+            # is refused, as is a known category without a side.
+            (self.failure("c49990", "client", "server", "unknown", "bad_certificate"), "failure_category_inconsistent"),
+            (self.failure("c49990", "client", "client", "unknown", "bad_certificate"), "failure_category_inconsistent"),
+            (self.failure("c49990", "client", "unknown", "certificate", "bad_certificate"), "failure_category_inconsistent"),
+            (self.failure("c49990", "client", "client", "certificate", "unlisted_alert"), "failure_category_inconsistent"),
             (self.failure("c49990", "client", "client", "certificate", "bad_certificate", validation_error="wrong_anchor"),
              "failure_alert_not_the_validation_mapping"),
             (self.failure("c49990", "client", "client", "certificate", "bad_certificate", validation_error="expired"),
@@ -1932,18 +1959,32 @@ class ConnectionRecords(unittest.TestCase):
                 self.assertEqual(self.codes("deny", ev), [])
 
     def test_both_observers_agree_on_a_failure(self):
+        # Where both records know the side, they must agree on it and on the alert.
         ev = load("deny")
-        ev["failures"] = [self.failure("c49990", "server", "server", "negotiation", "handshake_failure"),
-                          self.failure("c49990", "client", "client", "local", "internal_error")]
+        ev["failures"] = [self.failure("c49990", "server", "server", "certificate", "bad_certificate"),
+                          self.failure("c49990", "client", "client", "certificate", "unknown_ca")]
         self.assertIn("failure_deciding_endpoint_disagrees", self.codes("deny", ev))
         ev = load("deny")
-        ev["failures"] = [self.failure("c49990", "server", "server", "negotiation", "handshake_failure"),
-                          self.failure("c49990", "client", "server", "peer_alert", "decode_error")]
+        ev["failures"] = [self.failure("c49990", "server", "server", "certificate", "bad_certificate"),
+                          self.failure("c49990", "client", "server", "certificate", "decode_error")]
         self.assertIn("failure_alert_disagrees", self.codes("deny", ev))
-        ev = load("deny")
-        ev["failures"] = [self.failure("c49990", "server", "server", "local", "no_alert_sent"),
-                          self.failure("c49990", "client", "server", "peer_alert", "internal_error")]
-        self.assertIn("failure_alert_disagrees", self.codes("deny", ev))
+        # Where either side is unknown there is nothing to compare (CR-10).
+        for other in (self.failure("c49990", "client", "unknown", "unknown", "decode_error"),
+                      self.failure("c49990", "client", "unknown", "unknown", "no_alert_sent")):
+            with self.subTest(other=other["alert"]):
+                ev = load("deny")
+                ev["failures"] = [self.failure("c49990", "server", "server", "certificate", "bad_certificate"), other]
+                self.assertEqual(self.codes("deny", ev), [])
+
+    def test_the_drivers_failure_shapes_are_valid_and_the_retired_categories_refused(self):
+        # CR-10: drivers write (observer, certificate) or (unknown, unknown); local, peer_alert and
+        # transport_eof are no longer produced and the schema refuses them.
+        for category in ("local", "peer_alert", "transport_eof"):
+            with self.subTest(category=category):
+                ev = load("deny")
+                ev["failures"] = [self.failure("c49990", "client", "unknown", category, "no_alert_sent")]
+                with self.assertRaises(validate.Invalid):
+                    validate.validate_bytes(json.dumps(ev).encode(), version=3)
 
     def test_the_launchers_own_connections(self):
         """B5 (orchestrator ruling, 21:50): a connection whose client is the launcher's own
@@ -2647,6 +2688,86 @@ class Guards(unittest.TestCase):
                 self.assertIsNone(r.error, r.error)
                 self.assertTrue(any(x == code or x.startswith(code + ":") or (":" in code and x.startswith(code))
                                     for x in r.trace.failures), (code, r.trace.failures))
+
+
+class AdapterItemsAndProfileRevision(unittest.TestCase):
+    """CR-10: adapter items are never crossed by checked code; the profile revision comes from
+    rattle-http/docs/PROFILE.md and an unreadable profile refuses the run."""
+
+    class Passing(run.Run):
+        trace_ok = True
+
+    def passing(self, case, crossed):
+        r = self.Passing(case, "command")
+        r.crossed = dict(crossed)
+        r.external = {k: {"outcome": "pass"} for k in cases.REQUIRED_EXTERNAL[case]}
+        return r
+
+    def test_adapter_items(self):
+        self.assertEqual(cases.ADAPTER_ITEMS, {"ca:socket", "enroll:socket", "ca:http_server", "enroll:http_client",
+                                               "enroll:http_server_origin", "enroll:health"})
+        self.assertLessEqual(cases.ADAPTER_ITEMS, set(cases.ALL_ITEMS))
+        for case in cases.CASES:
+            want = {i: run.expected_crossing(i) for i in cases.ALL_ITEMS}
+            self.assertTrue(self.passing(case, want).integration_ok, case)
+            for item in sorted(cases.ADAPTER_ITEMS & cases.REQUIRED_ITEMS[case]):
+                for kind in ("checked", "not_crossed", "unattested", "fixture"):
+                    with self.subTest(case=case, item=item, kind=kind):
+                        # A missing (or mislabelled) adapter item fails integration, and an
+                        # adapter item is never counted as checked.
+                        r = self.passing(case, dict(want, **{item: kind}))
+                        self.assertFalse(r.integration_ok)
+                        self.assertIn("required items crossed by checked code: "
+                                      f"{len(cases.REQUIRED_ITEMS[case] - cases.ADAPTER_ITEMS)}/"
+                                      f"{len(cases.REQUIRED_ITEMS[case] - cases.ADAPTER_ITEMS)}", run.report([r]))
+            for item in sorted(cases.REQUIRED_ITEMS[case] - cases.ADAPTER_ITEMS):
+                with self.subTest(case=case, item=item):
+                    self.assertFalse(self.passing(case, dict(want, **{item: "tested_adapter"})).integration_ok)
+
+    def test_summary_lines(self):
+        want = {i: run.expected_crossing(i) for i in cases.ALL_ITEMS}
+        text = run.report([self.passing("success", want)])
+        self.assertIn("  required items crossed by checked code: 24/24\n", text)
+        self.assertIn("  required items observed by tested adapter code: 6/6\n", text)
+        text = run.report([run.run_fixture("deny")])
+        self.assertIn("required items crossed by checked code: 0/17", text)
+        self.assertIn("required items observed by tested adapter code: 0/4", text)
+
+    def test_a_fixture_claiming_tested_adapter_is_still_a_fixture(self):
+        ev = load("success")
+        for b in ev["boundaries"]:
+            b["crossed_by"] = "tested_adapter"
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "success.json"), "w") as f:
+            json.dump(ev, f)
+        with mock.patch.object(run, "FIXTURES", d):
+            r = run.run_fixture("success")
+        self.assertTrue(r.trace_ok)
+        self.assertFalse(r.integration_ok)
+        self.assertEqual(set(r.crossed.values()), {"fixture"})
+
+    def test_the_profile_revision_is_parsed_from_the_profile(self):
+        self.assertEqual(run.profile_revision({}), 6)          # the code root's rattle-http
+        self.assertEqual(load("success")["run"]["profile"]["revision"], 6)
+
+    def test_an_unreadable_profile_refuses_the_run(self):
+        os.environ["RATTLE_SLICE"] = "8-15"
+        self.addCleanup(os.environ.pop, "RATTLE_SLICE", None)
+        for text in (None, "# Phase-1 profile\n\nFrozen by Wave 0, revision six.\n", "revision 6\n"):
+            with self.subTest(text=text):
+                code = tempfile.mkdtemp()
+                if text is not None:
+                    write(os.path.join(code, "rattle-http", "docs", "PROFILE.md"), text)
+                cfg = Launcher.config(Launcher())
+                cfg["code_root"] = code
+                self.assertIsNone(run.profile_revision(cfg))
+                drivers = {role: manifest.verdict_path(cfg, role) for role in ("ca", "enroll")}
+                r = run._launch(run.Run("deny", "command"), "deny", cfg, drivers, attested=set(),
+                                slice_="8-15", keep=False)
+                self.assertIn("profile_revision_unreadable", r.integration_problems)
+                self.assertTrue(r.error.startswith("refused before launch: profile_revision_unreadable"), r.error)
+                self.assertEqual(set(r.crossed.values()), {"not_crossed"})
+                self.assertIsNone(r.evidence)
 
 
 class Pin(unittest.TestCase):

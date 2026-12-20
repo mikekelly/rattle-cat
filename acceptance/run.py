@@ -6,7 +6,7 @@ Usage:
                                [--require-integration] [--report OUT.json] [--keep]
 
 Providers:
-  fixture  Reads fixtures/<case>.json and checks the trace's shape (schema v2 and the case
+  fixture  Reads fixtures/<case>.json and checks the trace's shape (schema v3 and the case
            checks). Every item counts as crossed by a fixture, whatever the file says. A
            fixture can never satisfy an integration case.
   command  The launcher. For each case it does the following in a fresh 0700 run directory with
@@ -20,15 +20,19 @@ Providers:
            * runs the origin checks when the origin is ready, then stops both;
            * requires both drivers to exit 0 and to echo the run token;
            * checks who reported each observation record (B5) and merges the files into
-             schema-v2 evidence;
-           * fills `run.revisions`, `run.pins`, `run.rattle`, `run.executables`, `boundaries` and
-             `external_checks` itself.
+             schema-v3 evidence;
+           * fills `run.revisions`, `run.pins`, `run.rattle`, `run.executables`, `run.profile`
+             (its revision read from ../rattle-http/docs/PROFILE.md; unreadable refuses the run
+             before launch), `boundaries` and `external_checks` itself.
            An item counts as crossed by checked code only when the process that owns it reported
            it, and that process was launched here from an executable that the build manifest
            attests: before launching, the launcher recomputes every fact the manifest binds
            (acceptance/manifest.py) and requires exact equality. When the manifest is missing or
            malformed, anything differs, or RATTLE_SLICE is unset, nothing is launched. There is
-           no unattested trial mode in phase 1 (Astra F-R2 S3).
+           no unattested trial mode in phase 1 (Astra F-R2 S3). The socket and HTTP items of
+           cases.ADAPTER_ITEMS are flagged by the tested Rust adapter (conn.rs, the net adapter,
+           the driver), not by proved code with functional contracts, so an attested one counts
+           as `tested_adapter` ("observed by tested adapter code"), never as checked (CR-10 1(c)).
            Everything this launcher does is trusted test code (THEOREM.md, A-LAUNCH).
 
 Exit status: 0 when every requested case's trace passes (and, with --require-integration,
@@ -71,7 +75,10 @@ FRAGMENT_KEYS = {"role", "token", "items", "fixture", "handshakes", "failures", 
 LIST_CATEGORIES = ("handshakes", "failures", "closures", "credentials", "fingerprint_observations",
                    "http_responses", "http_deliveries", "claims")
 SINGLE_OWNER = {"acme": "ca", "enrollment": "enroll", "health": "enroll", "outcome": "enroll"}
-SCHEMA_V2 = validate.load_schema(2)
+SCHEMA = validate.load_schema(3)
+PROFILE_MD = ("rattle-http", "docs", "PROFILE.md")
+# The profile states its own revision in its opening paragraph: "Frozen by ..., **revision 6**".
+PROFILE_REVISION = re.compile(r"^Frozen by [^\n]*?\*\*revision ([1-9][0-9]{0,3})\*\*", re.M)
 
 
 def owner(category, record):
@@ -111,7 +118,7 @@ class Run:
         self.evidence = None
         self.error = None
         self.trace = None
-        self.crossed = {}                 # item -> fixture | checked | unattested | not_crossed
+        self.crossed = {}                 # item -> fixture | checked | tested_adapter | unattested | not_crossed
         self.external = {}                # (check, target) -> {"outcome", "observed"?}, run by this launcher
         self.integration_problems = []
         # Astra final #16: the run's start, taken before anything is launched.
@@ -129,14 +136,20 @@ class Run:
     @property
     def integration_ok(self):
         return (self.trace_ok and not self.integration_problems
-                and all(self.crossed.get(i) == "checked" for i in cases.REQUIRED_ITEMS[self.case])
+                and all(self.crossed.get(i) == expected_crossing(i) for i in cases.REQUIRED_ITEMS[self.case])
                 and cases.REQUIRED_EXTERNAL[self.case] <= self.passed_external)
 
 
+def expected_crossing(item):
+    """What an integrating run must show for a required item: an adapter item is observed by the
+    tested adapter; every other item is crossed by checked code (CR-10 ruling 1(c))."""
+    return "tested_adapter" if item in cases.ADAPTER_ITEMS else "checked"
+
+
 def evaluate(run, raw):
-    """Schema v2 only: the v2 path refuses v1 evidence, which cannot express the cases' checks."""
+    """Schema v3 only: the v3 path refuses v1 evidence, which cannot express the cases' checks."""
     try:
-        run.evidence = validate.validate_bytes(raw, version=2)
+        run.evidence = validate.validate_bytes(raw, version=3)
     except validate.Invalid as e:
         run.error = f"evidence invalid: {e}"
         return
@@ -158,7 +171,8 @@ def run_fixture(case):
     for item in cases.ALL_ITEMS:
         run.crossed[item] = "fixture"
     if run.evidence is not None:
-        claimed = sorted({b["item"] for b in run.evidence["boundaries"] if b["crossed_by"] == "checked"})
+        claimed = sorted({b["item"] for b in run.evidence["boundaries"]
+                          if b["crossed_by"] in ("checked", "tested_adapter")})
         if claimed:
             run.integration_problems.append(f"fixture claims {len(claimed)} checked items; ignored")
     run.integration_problems.append("provider_is_fixture")
@@ -167,6 +181,19 @@ def run_fixture(case):
 
 # ---------------------------------------------------------------------------------------------
 # Command provider: the launcher
+
+
+def profile_revision(config):
+    """The frozen profile's revision, as PROFILE.md states it (code root's rattle-http); None when
+    the file cannot be read or states no revision. Never a literal fallback."""
+    path = os.path.join(manifest.paths(config)["code_root"], *PROFILE_MD)
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8192).decode("utf-8", "replace")
+    except OSError:
+        return None
+    m = PROFILE_REVISION.search(head)
+    return int(m.group(1)) if m else None
 
 
 def evidence_facts(config):
@@ -419,22 +446,22 @@ def verify_chain(run, run_dir, config):
 
 
 def merge(run, case, token, fragments, facts, executables):
-    revisions, pins, rattle = facts
+    revisions, pins, rattle, revision = facts
     attested = {e["role"] for e in executables if e["attested"]}
     executables = [{"role": e["role"], "sha256": e["sha256"]} for e in executables]
-    ev = {"schema_version": 2, "health": None, "acme": {"transitions": [], "orders": [], "issuers": [], "injections": []}}
+    ev = {"schema_version": 3, "health": None, "acme": {"transitions": [], "orders": [], "issuers": [], "injections": []}}
     for k in LIST_CATEGORIES:
         ev[k] = []
     fixture = {"entropy": False, "clock": False}
     reported, misattributed, invalid, duplicate, claim_from, seen = {}, set(), set(), set(), {}, set()
-    props = SCHEMA_V2["properties"]
+    props = SCHEMA["properties"]
     for role, frag in fragments.items():
         if (not isinstance(frag, dict) or set(frag) - FRAGMENT_KEYS or frag.get("role") != role
                 or frag.get("token") != token):
             run.integration_problems.append(f"{role}_observations_malformed_or_not_from_this_run")
             continue
         # Closed and bounded before anything is merged (Astra F-R2 S2): the flags, the items, and
-        # every record against its schema-v2 definition and its category's bound.
+        # every record against its schema-v3 definition and its category's bound.
         flags = frag.get("fixture", {})
         if not (isinstance(flags, dict) and set(flags) <= {"entropy", "clock"}
                 and all(isinstance(v, bool) for v in flags.values())):
@@ -496,14 +523,15 @@ def merge(run, case, token, fragments, facts, executables):
     ev["run"] = {"run_id": token[:16], "scenario": case, "provider": "command",
                  "started_utc": run.started_utc,
                  "revisions": revisions, "pins": pins, "rattle": rattle,
-                 "profile": {"id": "rattle-cat-phase1", "revision": 5, "deviations": sorted(cases.DEVIATIONS)},
+                 "profile": {"id": "rattle-cat-phase1", "revision": revision, "deviations": sorted(cases.DEVIATIONS)},
                  "fixture": fixture, "executables": executables}
     for item in cases.ALL_ITEMS:
         owner_role = item.split(":", 1)[0]
         if item not in reported:
             run.crossed[item] = "not_crossed"
         else:
-            run.crossed[item] = "checked" if owner_role in attested else "unattested"
+            run.crossed[item] = (("tested_adapter" if item in cases.ADAPTER_ITEMS else "checked")
+                                 if owner_role in attested else "unattested")
     ev["boundaries"] = [{"id": cases.ITEM_BOUNDARY[i], "item": i, "crossed_by": run.crossed[i]} for i in cases.ALL_ITEMS]
     ev["external_checks"] = [dict({"implementation": "openssl-3.5.5", "check": c, "target": t, "outcome": v["outcome"]},
                                   **({"observed": v["observed"]} if "observed" in v else {}))
@@ -560,7 +588,11 @@ def _launch(run, case, config, drivers, attested, slice_, keep):
     """Launch, observe and merge. Reached from the command line only through run_command, after
     the pre-launch checks. The harness self-tests call it directly with stand-in drivers and
     `attested` empty (a test-only path: nothing it reports can count as checked)."""
-    facts = evidence_facts(config)
+    revision = profile_revision(config)
+    if revision is None:
+        run.integration_problems.append("profile_revision_unreadable")
+        return refuse(run, "profile_revision_unreadable (rattle-http/docs/PROFILE.md)")
+    facts = evidence_facts(config) + (revision,)
     executables = [{"role": r, "sha256": sha256_file(p), "attested": r in attested} for r, p in drivers.items()]
     preflight(run, config)
     token = secrets.token_hex(16)
@@ -654,8 +686,12 @@ def report(runs):
             lines.extend(f"  trace: {x}" for x in run.trace.failures)
             lines.extend(f"  warning: {x}" for x in run.trace.warnings)
         required = cases.REQUIRED_ITEMS[run.case]
-        checked = sum(1 for i in required if run.crossed.get(i) == "checked")
-        lines.append(f"  required items crossed by checked code: {checked}/{len(required)}")
+        core = [i for i in required if i not in cases.ADAPTER_ITEMS]
+        adapter = [i for i in required if i in cases.ADAPTER_ITEMS]
+        checked = sum(1 for i in core if run.crossed.get(i) == "checked")
+        observed = sum(1 for i in adapter if run.crossed.get(i) == "tested_adapter")
+        lines.append(f"  required items crossed by checked code: {checked}/{len(core)}")
+        lines.append(f"  required items observed by tested adapter code: {observed}/{len(adapter)}")
         for b, (name, items) in cases.BOUNDARIES.items():
             req = [i for i in items if i in required]
             if req:

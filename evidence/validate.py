@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Validate rattle-cat run evidence against its schema (rattle-http docs/INTERFACES.md, I5).
 
-Usage: python3 -I evidence/validate.py [--v1 | --v2] EVIDENCE.json [...]
+Usage: python3 -I evidence/validate.py [--v1 | --v3] EVIDENCE.json [...]
 
-The evidence's `schema_version` selects the schema (v2 is current, evidence/SCHEMA-V2.md; v1 is
-kept only to read old records). With --v1 or --v2 only that version is accepted: the v1 path
-refuses v2 evidence and the v2 path refuses v1 evidence, before any other check. The
-acceptance launcher always uses the v2 path.
+The evidence's `schema_version` selects the schema (v3 is current, evidence/SCHEMA-V3.md; v1 is
+kept only to read old records). With --v1 or --v3 only that version is accepted: the v1 path
+refuses v3 evidence and the v3 path refuses v1 evidence, before any other check. The
+acceptance launcher always uses the v3 path. Schema v2 is retired and refused (CR-10): the
+archived CR-9 evidence was validated by this validator as it stood at rattle-cat `080745a`.
 
 Standard library only. It implements exactly the JSON Schema keywords that the schemas
 use: type, const, enum, pattern, properties, required, additionalProperties (false only),
@@ -28,8 +29,9 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SCHEMA_PATHS = {1: os.path.join(HERE, "schema-v1.json"), 2: os.path.join(HERE, "schema-v2.json")}
-CURRENT = 2
+SCHEMA_PATHS = {1: os.path.join(HERE, "schema-v1.json"), 3: os.path.join(HERE, "schema-v3.json")}
+CURRENT = 3
+RETIRED = {2: "schema v2 is retired (CR-10); the archived CR-9 evidence was validated by the validator at rattle-cat 080745a"}
 MAX_EVIDENCE_BYTES = 1 << 20          # PROFILE.md "Size limits": evidence file, 1 MiB
 MAX_STRING = 64
 FORBIDDEN_KEY = re.compile(
@@ -167,9 +169,12 @@ def schema_version(evidence):
 def validate_bytes(raw: bytes, schema=None, version=None):
     """Return the parsed evidence, or raise Invalid with the first problem found.
 
-    `version` None dispatches on the evidence's schema_version; 1 or 2 accepts only that
-    version (the v1 path refuses v2, the v2 path refuses v1)."""
+    `version` None dispatches on the evidence's schema_version; 1 or 3 accepts only that
+    version (the v1 path refuses v3, the v3 path refuses v1). Retired v2 is always refused."""
     evidence = parse_evidence(raw)
+    v = evidence.get("schema_version") if isinstance(evidence, dict) else None
+    if isinstance(v, int) and not isinstance(v, bool) and v in RETIRED:
+        raise Invalid(f"$.schema_version: {RETIRED[v]}")
     found = schema_version(evidence)
     if found is None:
         raise Invalid("$.schema_version: not a known schema version")
@@ -182,7 +187,10 @@ def validate_bytes(raw: bytes, schema=None, version=None):
 def main(argv):
     args = argv[1:]
     version = None
-    if args and args[0] in ("--v1", "--v2"):
+    if args and args[0] == "--v2":
+        print(f"--v2: {RETIRED[2]}", file=sys.stderr)
+        return 2
+    if args and args[0] in ("--v1", "--v3"):
         version = int(args.pop(0)[3:])
     if not args:
         print(__doc__.strip().splitlines()[2], file=sys.stderr)
