@@ -836,6 +836,7 @@ pub H7-from-sign : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State)
     × (ev.input ≡ Request (record { principal = ByAccount p.request.account; operation = Finalize p.order p.payload_der })
                          (Some (Ok p.request.csr)))
     × ((step cfg (run cfg s0 (take k es)) ev.input ev.now).2 ≡ NoReply)
+    × (length (run cfg s0 (take k es)).ops ≡ t.op.ix)
     × ((x : Order) × (order_at (expire ev.now (run cfg s0 (take k es))) p.order ≡ Some x)
        × (same_account p.request.account x.account ≡ true) × (order_is_ready x.status ≡ true)
        × (p.request.csr.der ≡ p.payload_der) × (p.request.csr.names ≡ x.names)
@@ -847,7 +848,7 @@ H7-from-sign cfg root inter leaf ider s0 es b inp now t h =
   let c = created cfg s0 es t.op.ix em.4 em.5 (grind only (e0)) in
   let acc = accepted-finalize cfg (run cfg s0 (take c.0 es)) em.4.request.account em.4.order em.4.payload_der em.4.request.csr c.1.now
               (subst (λ i. (step cfg (run cfg s0 (take c.0 es)) i c.1.now).2 ≡ NoReply) c.3 c.4) in
-  (em.0, em.4, em.5, c.0, c.1, c.2, c.3, c.4, (acc.0, acc.1, acc.2, acc.3, acc.4, acc.5, acc.6, acc.7))
+  (em.0, em.4, em.5, c.0, c.1, c.2, c.3, c.4, c.5, (acc.0, acc.1, acc.2, acc.3, acc.4, acc.5, acc.6, acc.7))
 
 -- H9 (A-R2 S1): every deferred reply (200, 403 or 500) from an operation step at a state reached
 -- belongs to that operation: it names, if anything, the operation's order; that order exists and
@@ -865,6 +866,7 @@ pub H9-deferred-all : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : Sta
     × (ev.input ≡ Request (record { principal = ByAccount p.request.account; operation = Finalize p.order p.payload_der })
                          (Some (Ok p.request.csr)))
     × ((step cfg (run cfg s0 (take k es)) ev.input ev.now).2 ≡ NoReply)
+    × (length (run cfg s0 (take k es)).ops ≡ (input_op i).ix)
 H9-deferred-all cfg root inter leaf ider s0 es b i now r h =
   let d = H9-deferred cfg (run cfg s0 es) i now r h in
   let e0 = bootstrap-is cfg root inter leaf ider s0 b in
@@ -874,7 +876,7 @@ H9-deferred-all cfg root inter leaf ider s0 es b i now r h =
   let w = step-same cfg (run cfg s0 es) (OpIn i) now (input_op i).ix d.0 d.1 in
   let of : order_facts (step cfg (run cfg s0 es) (OpIn i) now).0 w.0 ≡ true = io' (input_op i).ix w.0 w.1 in
   let c = created cfg s0 es (input_op i).ix d.0 d.1 (grind only (e0)) in
-  fin d.0 d.1 d.2 w.0 w.2 of c.0 c.1 c.2 c.3 c.4 (order_at (step cfg (run cfg s0 es) (OpIn i) now).0 d.0.order) refl
+  fin d.0 d.1 d.2 w.0 w.2 of c.0 c.1 c.2 c.3 c.4 c.5 (order_at (step cfg (run cfg s0 es) (OpIn i) now).0 d.0.order) refl
   where
     fin : (p : Op) → get_elem? (run cfg s0 es).ops (input_op i).ix ≡ Some p
       → ((j : OrderId) → r ≡ Ok200 (OrderR j) → j ≡ p.order)
@@ -883,6 +885,7 @@ H9-deferred-all cfg root inter leaf ider s0 es b i now r h =
       → ev.input ≡ Request (record { principal = ByAccount p.request.account; operation = Finalize p.order p.payload_der })
                            (Some (Ok p.request.csr))
       → (step cfg (run cfg s0 (take k es)) ev.input ev.now).2 ≡ NoReply
+      → length (run cfg s0 (take k es)).ops ≡ (input_op i).ix
       → (y : Option Order) → order_at (step cfg (run cfg s0 es) (OpIn i) now).0 p.order ≡ y
       → (p : Op) × (get_elem? (run cfg s0 es).ops (input_op i).ix ≡ Some p)
         × ((j : OrderId) → r ≡ Ok200 (OrderR j) → j ≡ p.order)
@@ -892,8 +895,9 @@ H9-deferred-all cfg root inter leaf ider s0 es b i now r h =
         × (ev.input ≡ Request (record { principal = ByAccount p.request.account; operation = Finalize p.order p.payload_der })
                              (Some (Ok p.request.csr)))
         × ((step cfg (run cfg s0 (take k es)) ev.input ev.now).2 ≡ NoReply)
-    fin p e cl p' sm of k ev ek ei en None r = absurd (grind only (r, sm, of))
-    fin p e cl p' sm of k ev ek ei en (Some x) r = (p, e, cl, x, r, grind only (r, sm, of), k, ev, ek, ei, en)
+        × (length (run cfg s0 (take k es)).ops ≡ (input_op i).ix)
+    fin p e cl p' sm of k ev ek ei en ix None r = absurd (grind only (r, sm, of))
+    fin p e cl p' sm of k ev ek ei en ix (Some x) r = (p, e, cl, x, r, grind only (r, sm, of), k, ev, ek, ei, en, ix)
 
 -- H4 over any suffix (A-R2 S1): once an operation has left `PolicyPending` (it is signing,
 -- executed, uncertain, reconciled or otherwise resolved), no later step, after any further inputs
