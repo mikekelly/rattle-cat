@@ -300,6 +300,16 @@ Each driver's published copy equals its verdict output, and neither lists axioms
 SHA-256 `d1c44e5e65900226a5ee0940c75c8fa9cf9246966050835de533cd4d3f1bc6fe`; `MODULE.bazel.lock`
 unchanged (`19909a57…`).
 
+**Where this stream stopped** (wrapped up at the coordinator's request). Finished: the local
+overrides (step 0), the loops on E's lemmas (step 1), HANDOFF items 8 and 9 (steps 2 and 3), and
+`951af5a`, which keeps a dispatched reader and the write loop on the peer's EOF (E ignores it: a
+half-close). `MODULE.bazel` still has local overrides for rattle-tls and rattle-http1, so the gate
+cannot run until publication. At `951af5a` (code identical to this commit) the 14 targets build
+and the suites pass as in the table above; `ca` is now `5bda10abe56387724cf55bdd315a0f5ee3f4c629c4bdeaaf9ce6b6434e1159ef`,
+`enroll` `30e498cc9b10807424c15fa520a438d5ff1ee47a2a01846dd11cbff3833832c8`. Not done: R-APP's
+fold (step 4: started, unbuilt, on branch `roadmap-wip`, `4d9a46e`) and moving `conn.rs`'s
+ordering into proved code (step 5, item 6).
+
 ## The transition record's bound: how "the run fails (aborted)" is realised
 
 PROFILE.md's "Size limits" (line 291) requires the run to fail, aborted, when the transition record
