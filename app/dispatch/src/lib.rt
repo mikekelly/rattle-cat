@@ -48,6 +48,8 @@ ghost { use Rattle.pki_spec.specs.X509 as x509 };
 ghost { use Rattle.rattle_http_shared.specs.Sig as sg };
 ghost { use Rattle.rattle_http_shared.types as ht };
 ghost { use Rattle.cat_jose_api.specs.Model as jm };
+ghost { use Rattle.cat_auth.specs.Auth as au };
+ghost { use Rattle.jose_pem.specs as cpem };
 ghost { from native.List use get_elem? };
 ghost { from RattleGenerated.Prelude use take };
 
@@ -234,6 +236,8 @@ pub struct Ca {
     crossed: Crossed,
     log: Option<CryptoLog>,
     refusal: Option<Refusal>,
+    authed: Option<(Target, Option<usize>)>,
+    served: Option<usize>,
     validation: Validation,
     inject: Inject,
     base: Vec<u8>,
@@ -448,6 +452,8 @@ impl Ca {
             crossed: nothing(),
             log: None,
             refusal: None,
+            authed: None,
+            served: None,
             validation,
             inject,
             base: copy(base),
@@ -533,6 +539,14 @@ impl Ca {
             Some(c) => c.overflow || c.notes_full,
             None => false,
         }
+    }
+
+    /// The certificate that the last dispatch served, if it answered a certificate request with
+    /// the certificate (I-5: `dispatch`'s `certificate`, `certificate_only`).
+    pub fn served(&self) -> Option<usize>
+        ensures { result ≡ self.now.served }
+    {
+        self.served
     }
 
     /// The policy that the launch selected (R-POLICY: the core's configuration has it).
@@ -864,7 +878,10 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
     -> (Core, Outcome, bool)
     // The dispatch trace: one entry per `transition` call made here.
     ensures traced { length ca.new.calls + ca.old.transitions ≡ length ca.old.calls + ca.new.transitions }
-    ensures kept { (ca.new.refusal ≡ ca.old.refusal) × (ca.new.launched ≡ ca.old.launched) × (ca.new.core ≡ ca.old.core) }
+    ensures kept {
+        (ca.new.refusal ≡ ca.old.refusal) × (ca.new.launched ≡ ca.old.launched) × (ca.new.core ≡ ca.old.core)
+        × (ca.new.authed ≡ ca.old.authed) × (ca.new.served ≡ ca.old.served)
+    }
     // R-POLICY: the resolution keeps the configuration, so every step of it runs under the policy
     // of the core it was given.
     ensures config { result.0.pair.cfg ≡ core.pair.cfg }
@@ -1093,6 +1110,89 @@ fn committed_der(core: &Core, k: usize) -> Option<&[u8]>
     cert_der(core, k)
 }
 
+/// `a ++ b`.
+fn joined(a: Vec<u8>, b: &[u8]) -> Vec<u8>
+    ensures { result ≡ a ++ b.now }
+{
+    let mut a = a;
+    a.extend_from_slice(b);
+    a
+}
+
+/// The certificate chain's response (rattle-http ACME.md, PROFILE.md "PEM"): `200`,
+/// `application/pem-certificate-chain`, the leaf's and then the intermediate's CERTIFICATE
+/// message (C's strict PEM).
+fn pem_chain(leaf: &[u8], inter: &[u8]) -> Rendered
+    ensures { (result.head.status ≡ 200) × (result.body ≡ cpem.encode_cert leaf.now ++ cpem.encode_cert inter.now) }
+{
+    let first = jose_pem::encode_cert(leaf);
+    let second = jose_pem::encode_cert(inter);
+    let body = joined(first, second.as_slice());
+    Rendered {
+        head: Head { status: 200, ctype: CType::Pem, location: None, up: None, next: None, allow: None, www_auth: false, no_store: false },
+        body,
+    }
+}
+
+/// I-5: the answer to an authenticated request for certificate k by the account `account`, with
+/// the certificate: only if A answered `200` for k, the certificate's order belongs to that
+/// account (checked here too, fail closed), and C's committed DER for it is at hand
+/// (`committed_der`, I-6). Its body is exactly the PEM chain of that DER and the bootstrap
+/// intermediate's.
+fn certificate(core: &Core, k: usize, account: Option<usize>, r: HttpReply) -> Option<Rendered>
+    ensures {
+        (x : _) → result ≡ Some x
+        → (a : ℕ) × (account ≡ Some a)
+          × (st : specs.st.Stored) × (get_elem? core.now.pair.acme.store k ≡ Some st)
+          × (o : specs.st.Order) × (get_elem? core.now.pair.acme.orders st.order.ix ≡ Some o) × (o.account.ix ≡ a)
+          × (d : List ℕ) × specs.I6 core.now.pair.cfg core.now.pair.acme core.now.pair.signer.3 k d
+          × (x.head.status ≡ 200) × (x.body ≡ cpem.encode_cert d ++ cpem.encode_cert core.now.pair.acme.intermediate_der)
+    }
+{
+    let a = match account {
+        Some(a) => a,
+        None => return None,
+    };
+    match r {
+        HttpReply::Ok200(Resource::CertR(c)) => {
+            if c.ix != k {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let s = &core.pair.acme;
+    let x = match cat_acme::view::stored(s, CertId { ix: k }) {
+        Some(x) => x,
+        None => return None,
+    };
+    let o = match cat_acme::view::order(s, x.order) {
+        Some(o) => o,
+        None => return None,
+    };
+    if o.account.ix != a {
+        return None;
+    }
+    let d = match committed_der(core, k) {
+        Some(d) => d,
+        None => return None,
+    };
+    Some(pem_chain(d, cat_acme::view::intermediate_der(s)))
+}
+
+/// Not a `200` (fail closed): I-5's guard on every other answer to a certificate request.
+#[total]
+fn non_200(r: Rendered) -> Rendered
+    ensures { result.head.status ≢ 200 }
+{
+    let Rendered { head, body } = r;
+    let mut head = head;
+    if head.status == 200 {
+        head.status = 500;
+    }
+    Rendered { head, body }
+}
+
 fn csr_of(csrs: &[Option<VerifiedCsr>], op: OpId) -> Option<&VerifiedCsr> {
     if op.ix < csrs.len() {
         match &csrs[op.ix] {
@@ -1179,6 +1279,7 @@ fn tail_fields(fs: &mut Vec<Field>, status: u16, len: usize, date: &[u8])
 /// `Replay-Nonce`; `None` when no nonce can be drawn (the dispatch is then `Dropped`).
 fn finish<S: NonceSource>(nonces: &mut NonceStore, src: &mut S, r: Rendered, base: &[u8], date: &[u8]) -> Option<Response>
     ensures one { (resp : msg.Response) → result ≡ Some resp → specs.nonce_count resp.fields ≡ 1 }
+    ensures sent { (resp : msg.Response) → result ≡ Some resp → (resp.status ≡ r.head.status) × (resp.body ≡ r.body) }
 {
     let n = match nonces.issue(src) {
         Some(n) => n,
@@ -1204,6 +1305,7 @@ fn respond<S: NonceSource>(nonces: &mut NonceStore, base: &[u8], src: &mut S, r:
     ensures path { (resp : msg.Response) (p : _) → result ≡ types.Dispatched.Response resp p → p ≡ path }
     ensures never_lost { (resp : msg.Response) (p : _) → result ≡ types.Dispatched.Undelivered resp p → ⊥ }
     ensures not_faulted { result ≡ types.Dispatched.Faulted → ⊥ }
+    ensures status { (resp : msg.Response) (p : _) → result ≡ types.Dispatched.Response resp p → resp.status ≡ r.head.status }
 {
     match finish(nonces, src, r, base, date) {
         Some(resp) => Dispatched::Response(resp, path),
@@ -1355,11 +1457,45 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
           None ↦ ⊤
         | Some c ↦ (c2 : _) × (ca.new.core ≡ Some c2) × (c2.pair.cfg ≡ c.pair.cfg) ]
     }
+    // The run invariant's authentication outcome: `authed` is what `authenticate` accepted (the
+    // route's resource and, for an account principal, its account), with C's decoded header for
+    // this request's body, the signed URL (the advertised base and this request's target), and
+    // the principal that the key table (`KeyLookup`; its construction is not proved) gave for
+    // the header's key.
+    ensures authed {
+        (t : _) (a : Option ℕ) → ca.new.authed ≡ Some (t, a)
+        → (ca.new.crossed.0 ≡ true)
+          × (r : au.AuthReq) × (J-Jose.decode req.now.body ≡ Some (r.jws.header, r.jws.payload))
+          × (r.target ≡ t) × (r.url ≡ ca.old.base ++ req.now.target) × (r.jws.header.url ≡ r.url)
+          × (rows : List (List ℕ × ℕ × List ℕ)) × (au.resolve r.jws.header.key (specs.find_kid rows) t ≡ Some r.principal)
+          × elim a [ None ↦ (k : List ℕ) × (r.principal ≡ au.PNewAccountKey k) | Some ix ↦ r.principal ≡ au.PAccount ix ]
+    }
+    // The run invariant, clause 3: I-5. A certificate request answered with the certificate
+    // (`served`) was authenticated for exactly that certificate by an account that owns its
+    // order, and the answer is a `200` whose body is exactly the PEM chain of C's committed DER
+    // for that order (I-6) and the bootstrap intermediate.
+    ensures certificate {
+        (k : ℕ) → ca.new.served ≡ Some k
+        → (a : ℕ) × (ca.new.authed ≡ Some (au.TCert k, Some a))
+          × (c : _) × (ca.new.core ≡ Some c)
+          × (st : specs.st.Stored) × (get_elem? c.pair.acme.store k ≡ Some st)
+          × (o : specs.st.Order) × (get_elem? c.pair.acme.orders st.order.ix ≡ Some o) × (o.account.ix ≡ a)
+          × (d : List ℕ) × specs.I6 c.pair.cfg c.pair.acme c.pair.signer.3 k d
+          × ((resp : msg.Response) (p : _) → result ≡ types.Dispatched.Response resp p
+             → (resp.status ≡ 200) × (resp.body ≡ cpem.encode_cert d ++ cpem.encode_cert c.pair.acme.intermediate_der))
+    }
+    // Every other answer to an authenticated certificate request is not a `200`.
+    ensures certificate_only {
+        (resp : msg.Response) (p : _) (k : ℕ) (a : Option ℕ) → result ≡ types.Dispatched.Response resp p
+        → ca.new.authed ≡ Some (au.TCert k, a) → resp.status ≡ 200 → ca.new.served ≡ Some k
+    }
 {
     ca.crossed = nothing();
     ca.log = None;
     ca.refusal = None;
     ca.calls = Vec::new();
+    ca.authed = None;
+    ca.served = None;
     let t0 = ca.transitions;
     let (r0, l0) = match &ca.core {
         Some(c) => (obs::invoked_in(&c.pair.acme), obs::ok_in(&c.pair.acme)),
@@ -1411,15 +1547,20 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         Ok(a) => a,
     };
     ca.crossed.authenticated = true;
+    let (_jws, principal, _target, _url, payload) = a.into_parts();
+    let account = match &principal {
+        Principal::Account(ix) => Some(*ix),
+        Principal::NewAccountKey(_) => None,
+    };
+    ca.authed = Some((target, account));
     let mut csr_ok = false;
     let core = match ca.core.take() {
         Some(c) => c,
         None => {
             ca.log = Some(log);
-            return respond(&mut ca.nonces, ca.base.as_slice(), src, render::internal(), date, Path::Early);
+            return respond(&mut ca.nonces, ca.base.as_slice(), src, non_200(render::internal()), date, Path::Early);
         }
     };
-    let (_jws, principal, _target, _url, payload) = a.into_parts();
     let who = match principal {
         Principal::Account(ix) => APrincipal::ByAccount(AccountId { ix }),
         Principal::NewAccountKey(pk) => APrincipal::NewAccountKey(copy(&pk.to_bytes())),
@@ -1515,20 +1656,31 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
             (core, out)
         }
     };
-    let rendered = match out {
-        Outcome::Reply(r) => {
-            let location = match target {
-                Target::NewAccount => true,
-                Target::NewOrder => true,
-                _ => false,
-            };
-            let cert = match r {
-                HttpReply::Ok200(Resource::CertR(k)) => cert_der(&core, k.ix),
-                _ => None,
-            };
-            render::reply(&core.pair.acme, ca.base.as_slice(), r, location, cursor, denied, cert)
-        }
-        _ => render::internal(),
+    // I-5: a certificate request is answered with the certificate only by `certificate`; every
+    // other answer to it is not a `200` (`non_200`). No other rendering is given certificate bytes.
+    let mut served: Option<usize> = None;
+    let rendered = match target {
+        Target::Cert(k) => match out {
+            Outcome::Reply(r) => match certificate(&core, k, account, r) {
+                Some(c) => {
+                    served = Some(k);
+                    c
+                }
+                None => non_200(render::reply(&core.pair.acme, ca.base.as_slice(), r, false, cursor, denied, None)),
+            },
+            _ => non_200(render::internal()),
+        },
+        _ => match out {
+            Outcome::Reply(r) => {
+                let location = match target {
+                    Target::NewAccount => true,
+                    Target::NewOrder => true,
+                    _ => false,
+                };
+                render::reply(&core.pair.acme, ca.base.as_slice(), r, location, cursor, denied, None)
+            }
+            _ => render::internal(),
+        },
     };
     ca.crossed = Crossed {
         authenticated: true,
@@ -1537,6 +1689,7 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         signer_runs: since(obs::invoked_in(&core.pair.acme), r0),
         leaves: since(obs::ok_in(&core.pair.acme), l0),
     };
+    ca.served = served;
     ca.log = Some(log);
     ca.core = Some(core);
     let lost = match (ca.inject, target, out) {

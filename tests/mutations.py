@@ -361,6 +361,15 @@ F_BUGS_RUN = {
             "(the order check dropped from `committed_der`)",
             [(F_DISP, "    if p.order.ix != x.order.ix {\n        return None;\n    }\n    cert_der(core, k)\n",
                       "    let _ = p;\n    cert_der(core, k)\n")]),
+    "f27": ("I-5: the certificate served to any authenticated account (the owner check dropped from "
+            "`certificate`; A's own check is all that is left)",
+            [(F_DISP, "    if o.account.ix != a {\n        return None;\n    }\n    let d = match committed_der(core, k) {\n",
+                      "    let _ = (o, a);\n    let d = match committed_der(core, k) {\n")]),
+    "f28": ("I-5: the chain in the wrong order (the intermediate first)",
+            [(F_DISP, "    let body = joined(first, second.as_slice());\n", "    let body = joined(second, first.as_slice());\n")]),
+    "f29": ("I-5: another answer to a certificate request sent as rendered (the `non_200` guard dropped)",
+            [(F_DISP, "                None => non_200(render::reply(&core.pair.acme, ca.base.as_slice(), r, false, cursor, denied, None)),\n",
+                      "                None => render::reply(&core.pair.acme, ca.base.as_slice(), r, false, cursor, denied, None),\n")]),
 }
 
 BUGS.update(F_BUGS_RUN)

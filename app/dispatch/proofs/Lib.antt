@@ -48,6 +48,7 @@ from Rattle.cat_acme_twin.specs.Op use SignerRun, SignerDrop
 from std.Path use subst
 from Rattle.cat_dispatch.crate.needs use sort-returns-clause-reach-goal, settle-invariant_of-result-2-goal, execute-invariant_of-result-in-Dropped-2-goal
 from Rattle.cat_dispatch.crate.needs use committed_der-returns-goal
+from Rattle.cat_dispatch.crate.needs use dispatch-returns-clause-certificate-goal
 from Rattle.cat_dispatch.specs.Issue use opt-i6
 from Rattle.cat_acme_laws.specs.Link use is_valid
 from Rattle.cat_acme_twin.specs.State use OpId, Op
@@ -408,3 +409,43 @@ committed_der-returns known =
   opt-i6 (λ d. d.now) known.cert_der.result known.args.core.now.pair.cfg known.args.core.now.pair.acme
     known.args.core.now.pair.signer.3 known.args.k known.in-Some.field-0.now known.in-Some-order.field-0.now
     known.ranges.core-invariant.reach hv hc hx hj hl known.cert_der.ensures.value
+
+-- I-5: only `certificate`'s arm serves (`served`); its contract gives the account that owns the
+-- certificate's order, C's committed DER for it (I-6) and the body, and `finish` sends exactly
+-- that rendering. The authenticated target and account were recorded right after `authenticate`
+-- and `resolve` keeps them.
+pub dispatch-returns-clause-certificate {𝓁}
+  : ⦃h1 : State-read-Hidden {𝓁}⦄ → ⦃h2 : keys-Public65-read-Hidden {𝓁}⦄ → ⦃h3 : keys-AccountKey-read-Hidden {𝓁}⦄
+  → ⦃h4 : sig-CryptoLog-read-Hidden {𝓁}⦄ → ⦃h5 : sig-LogIds-read-Hidden {𝓁}⦄ → ⦃h6 : NonceStore-read-Hidden {𝓁}⦄
+  → ⦃h7 : VerifiedCsr-read-Hidden {𝓁}⦄ → ⦃h8 : IssuedCertificate-read-Hidden {𝓁}⦄ → ⦃h9 : Signer-read-Hidden {𝓁}⦄
+  → dispatch-returns-clause-certificate-goal {𝓁}
+dispatch-returns-clause-certificate generics known = λ k hs.
+  let au0 : known.match-pending.ca.authed ≡ Some (known.in-Acme.field-0, known.match-principal.account) =
+    elim known.match-pending.branch [
+      inl way ↦ grind (way.ca-is)
+    | inr (inl way) ↦ grind (way.ca-is, way.resolve-core.ensures.kept)
+    | inr (inr way) ↦ grind (way.ca-is) ] in
+  let sv : known.match-target-2.served ≡ Some k = grind (hs, known.end-ca) in
+  elim known.match-target-2.branch [
+    inl way ↦ elim way.match-out.branch [
+        inl w ↦ elim w.match-certificate.branch [
+            inl v ↦
+              let cf = w.certificate.ensures.value v.in-Some-certificate.field-0 v.in-Some-certificate.is in
+              let kk : way.in-Cert-target.field-0 ≡ k = grind (sv, v.served-is, w.served-is, way.served-is) in
+              let rr : known.match-target-2.rendered ≡ v.in-Some-certificate.field-0 =
+                grind (v.rendered-is, w.rendered-is, way.rendered-is) in
+              rw (sym kk)
+                (cf.0, grind (known.end-ca, au0, way.in-Cert-target.is, cf.1),
+                 known.match-pending.value-field-0, grind (known.end-ca),
+                 cf.2, cf.3, cf.4, cf.5, cf.6, cf.7, cf.8,
+                 λ resp p hr. elim known.match-finish.branch [
+                     inl m ↦
+                       let fe = known.finish.ensures.sent m.in-Some-finish.field-0 m.in-Some-finish.is in
+                       let re : resp ≡ m.in-Some-finish.field-0 = elim m.if-lost.branch [
+                           inl l ↦ absurd (grind (hr, m.value-is, l.value-is))
+                         | inr l ↦ grind (hr, m.value-is, l.value-is) ] in
+                       (grind (re, fe.0, rr, cf.9), grind (re, fe.1, rr, cf.10))
+                   | inr m ↦ absurd (grind (hr, m.value-is)) ])
+          | inr v ↦ absurd (grind (sv, v.served-is, w.served-is, way.served-is)) ]
+      | inr w ↦ absurd (grind (sv, w.served-is, way.served-is)) ]
+  | inr way ↦ absurd (grind (sv, way.served-is)) ]

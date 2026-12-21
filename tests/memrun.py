@@ -45,6 +45,7 @@ SCENARIOS = {
         ("finalize 0 example.test", VALID),
         ("counters 0", "counters 0 1/1/1/1/1/1 transitions=10 next_serial=3 issued=4 stored=1"),
         ("cert 0", "200 nonce=yes chain=2 leaf=*"),
+        ("served", "served 0"),
         ("validate run", "valid"),
         ("validate other", "refused *"),
         ("orders 0", "200 nonce=yes count=1 next=no"),
@@ -52,6 +53,13 @@ SCENARIOS = {
         ("finalize 0 example.test", "403 orderNotReady nonce=yes detail=the order is not ready"),
         ("counters 0", "counters 0 1/1/1/1/1/1 transitions=14 next_serial=3 issued=4 stored=1"),
         ("policy", "policy approve"),
+        # I-5: another account's request for the certificate is refused, and nothing is served.
+        ("as 1", "as 1"),
+        ("new-account", f"201 nonce=yes location={BASE}/acme/acct/1"),
+        ("cert 0", "403 unauthorized *"),
+        ("served", "served none"),
+        ("cert 1", "404 malformed *"),
+        ("served", "served none"),
     ]),
     # Denial under DenyAll with AlwaysValid challenges (F-R2 S1): 403 unauthorized "issuance
     # policy denied", the order invalid with that error, 0/0/0/0/0, no serial.

@@ -32,6 +32,8 @@
 //! - `der K`: `der K FINGERPRINT` of the CA's committed DER (SHA-256, hex).
 //! - `committed K`: `committed K FINGERPRINT` of C's committed DER for the order whose certificate
 //!   is K (`Ca::committed`, I-6), or `committed K none`.
+//! - `served`: the certificate the last dispatch served (`Ca::served`, I-5), `served K` or
+//!   `served none`.
 //! - `policy`: the CA's launched policy (`Ca::policy`), `policy approve` or `policy deny`.
 //! - `trace`: the last dispatch's authentication refusal (`Ca::refusal`, `none` if there was
 //!   none) and its trace of `transition` calls (`Ca::calls`), as `trace refusal=NAME calls=C,C,…`
@@ -735,6 +737,14 @@ impl<J: Jose> World<J> {
                     let d = copy(d);
                     fingerprint(out, d.as_slice());
                 }
+                None => out.extend_from_slice(b"none"),
+            }
+            return true;
+        }
+        if cmd == b"served" {
+            out.extend_from_slice(b"served ");
+            match self.ca.served() {
+                Some(k) => cat_wire::text::push_decimal(out, k as u64),
                 None => out.extend_from_slice(b"none"),
             }
             return true;
