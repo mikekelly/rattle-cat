@@ -389,6 +389,15 @@ F_BUGS_RUN = {
     "f35": ("The key table's kid: a row's kid is the account's orders URL, not its own",
             [(F_DISP, "joined(copy(base), paths::path_of(Target::Account(i), None).as_slice()), ix: i, key: pk });\n",
                       "joined(copy(base), paths::path_of(Target::Orders(i), None).as_slice()), ix: i, key: pk });\n")]),
+    "f36": ("P's side of the account-key association: the client names its key by `jwk` on every request, "
+            "not by the account URL (build //app/client:cat_client)",
+            [("app/client/src/lib.rt", "            _ => SignKey::Kid(copy(&self.account_url)),\n", "            _ => SignKey::Jwk,\n")]),
+    "f37": ("P's side: the account URL also taken from a challenge reply's Location (build //app/client:cat_client)",
+            [("app/client/src/lib.rt", "                        self.phase = Phase::AwaitingAuthz;\n",
+                                       "                        self.phase = Phase::AwaitingAuthz;\n"
+                                       "                        if let Some(l) = &location {\n"
+                                       "                            self.account_url = copy(l.as_slice());\n"
+                                       "                        }\n")]),
     "f32": ("I-7's refusal side, C's errors through F's trait: the adapter answers a URL mismatch as "
             "malformed (build //app/jose_c:cat_jose_c)",
             [("app/jose_c/src/lib.rt", "        CRefusal::WrongUrl => FErr::WrongUrl,\n", "        CRefusal::WrongUrl => FErr::Malformed,\n")]),

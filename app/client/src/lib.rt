@@ -634,6 +634,8 @@ impl Client {
         }
         // All of the above, and the rest of the invariant, as `specs/Trace.antt`'s step.
         ensures step { specs.NextStep self.old result self.new }
+        // The account key and the account URL are kept.
+        ensures account { (self.new.account_key ≡ self.old.account_key) × (self.new.account_url ≡ self.old.account_url) }
     {
         if self.inflight {
             return Action::Wait;
@@ -750,6 +752,8 @@ impl Client {
     pub fn on_lost(&mut self)
         ensures { self.new ≡ specs.lose self.old }
         ensures step { specs.LostStep self.old self.new }
+        // The account key and the account URL are kept.
+        ensures account { (self.new.account_key ≡ self.old.account_key) × (self.new.account_url ≡ self.old.account_url) }
     {
         if !self.inflight {
             return;
@@ -793,6 +797,14 @@ impl Client {
         // (1) A reply never changes `fin`; `lost` changes only as a lost reply's.
         ensures fin { self.new.fin ≡ self.old.fin }
         ensures lost { result ≡ true → self.new.lost ≡ self.old.lost }
+        // The account key is kept; the account URL changes only on the newAccount reply acted on,
+        // to that reply's `Location` (the `kid` of every later JWS).
+        ensures account_key { self.new.account_key ≡ self.old.account_key }
+        ensures registered {
+            (self.new.account_url ≡ self.old.account_url)
+            ⊎ ((result ≡ true) × (self.old.phase ≡ types.Register) × (r.location ≡ Some self.new.account_url)
+               × (self.new.phase ≡ types.Ordering))
+        }
         // The phase moves only along `moves`; the order is O's from newOrder on.
         // The reply to a HEAD newNonce that fetched a missing nonce leaves the phase, or stops.
         ensures moved {
@@ -921,6 +933,11 @@ impl Client {
         ensures invalid {
             (a f : List ℕ) (c : Option (List ℕ)) → object ≡ specs.OOrder types.Invalid a f c
             → self.new.phase ≡ types.Stopped
+        }
+        ensures account_key { self.new.account_key ≡ self.old.account_key }
+        ensures registered {
+            (self.new.account_url ≡ self.old.account_url)
+            ⊎ ((self.old.phase ≡ types.Register) × (location ≡ Some self.new.account_url) × (self.new.phase ≡ types.Ordering))
         }
     {
         match self.phase {
@@ -1268,6 +1285,14 @@ impl Client {
             (b : List ℕ) → result ≡ Ok b
             → (s : List ℕ) × (J-Jose.sig b ≡ s)
               × (log.new.entries ≡ log.old.entries ++ [ jm.sign_ok self.now.account_key (J-Jose.signing_input b) s ])
+        }
+        // P's side of the account-key association (composition finding 10): the body is C's exact
+        // serialization naming the account key: on newAccount as `jwk` (the account key's public
+        // key), on every other request as `kid`, the account URL.
+        ensures body {
+            (b : List ℕ) → result ≡ Ok b
+            → (s pb : List ℕ)
+              × (b ≡ J-Jose.jws_body self.now.account_key req.nonce req.url (specs.key_form req.kind self.now.account_url) pb s)
         }
     {
         if !self.pinned(peer) {

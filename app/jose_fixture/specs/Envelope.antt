@@ -14,10 +14,10 @@ from RattleGenerated.Prelude use
 from native.List use get_or
 from Rattle.rattle_http_shared.specs.Msg use jws
 from Rattle.cat_jose_api.specs.Model use
-    Header, KeyRef, Jwk, Kid, header, ML_DSA_65, ProtectedNonce, Unparseable, NonceText
+    Header, KeyRef, Jwk, Kid, header, ML_DSA_65, ProtectedNonce, Unparseable, NonceText, SignKey, SignJwk, SignKid
 from Rattle.cat_jose_api.types use JwsError, Malformed as FMalformed, BadSignatureAlgorithm as FBadSignatureAlgorithm,
     WrongUrl as FWrongUrl, AccountDoesNotExist as FAccountDoesNotExist
-from RattleGenerated.Prelude use not
+from RattleGenerated.Prelude use not, ◌++◌, ◌/◌, ◌%◌
 from Rattle.cat_acme_twin.specs.State use bytes_eqb
 
 abbrev pub SIG_LEN : ℕ
@@ -114,3 +114,22 @@ rejects body u accounts x = elim (split body) [
              (elim h.key [ Jwk k ↦ None | Kid i ↦ elim (accounts i) [ None ↦ Some FAccountDoesNotExist | Some a ↦ None ] ])
              (Some FWrongUrl))
           (Some FMalformed) ] ]
+
+-- ---- The client's JWS in the fixture's envelope (`sign_jws`)
+
+abbrev pub kind_byte : SignKey → ℕ
+kind_byte SignJwk = 0
+kind_byte (SignKid i) = 1
+
+abbrev pub key_part : List ℕ → SignKey → List ℕ
+key_part pk SignJwk = pk
+key_part pk (SignKid i) = i
+
+-- P for an account key's public key, a nonce, a URL and the key form.
+abbrev pub fprotected : List ℕ → List ℕ → List ℕ → SignKey → List ℕ
+fprotected pk n u key = kind_byte key ∷ (n ++ (length u ∷ (u ++ key_part pk key)))
+
+-- plen ‖ P ‖ Q ‖ S.
+abbrev pub jws_body : List ℕ → List ℕ → List ℕ → SignKey → List ℕ → List ℕ → List ℕ
+jws_body pk n u key p s =
+  length (fprotected pk n u key) / 256 ∷ (length (fprotected pk n u key) % 256 ∷ (fprotected pk n u key ++ (p ++ s)))

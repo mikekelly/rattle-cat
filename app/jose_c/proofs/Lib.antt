@@ -5,7 +5,8 @@ from Rattle.core.specs.Lemmas.Auto use auto, with_lists
 from std.List use append-nil, append_assoc
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_end
 from Rattle.cat_jose_c.specs.Lemmas use verdict-key_of, get-front, verdict-decode, passed-none, rejects-ok, rejects-err
-from Rattle.cat_jose_c.crate.needs use impl-Jose-for-CJose-verify_jws-returns-goal
+from Rattle.cat_jose_c.crate.needs use impl-Jose-for-CJose-verify_jws-returns-goal, impl-Jose-for-CJose-sign_jws-returns-goal
+from Rattle.cat_jose_c.specs.Adapter use ckey
 from RattleGenerated.Prelude use inl, inr, true, false
 from std.Path use refl
 from Rattle.cat_jose_api.specs.Model use verified
@@ -103,3 +104,27 @@ impl-Jose-for-CJose-verify_jws-returns generics known = record {
         (fheader o.1.0, o.1.1, grind (d), o.0, ko, true, grind (o.7),
          λ vf. absurd (cc vf), λ vt e he. absurd (grind (he, way.value-is))) ];
 }
+
+-- sign_jws: C's `signed` clause gives the log entry, the signature read back and the exact body;
+-- the key form passed to C is `ckey` of F's.
+pub impl-Jose-for-CJose-sign_jws-returns {𝓁} : impl-Jose-for-CJose-sign_jws-returns-goal {𝓁}
+impl-Jose-for-CJose-sign_jws-returns known =
+  let ck : known.match-key.ckey ≡ ckey known.args.key.now =
+    elim known.match-key.branch [
+      inl way ↦ grind (way.in-Jwk.is, way.ckey-is)
+    | inr way ↦ grind (way.in-Kid.is, way.ckey-is, way.copy.ensures.value, way.as_slice.ensures.value) ] in
+  record {
+    id = known.sign_jws.ensures.id;
+    signed = λ b e. elim known.match-check.branch [
+        inl way ↦
+          let o = known.sign_jws.ensures.signed known.in-Ok.field-0 known.in-Ok.is in
+          let bb : b ≡ known.in-Ok.field-0 = grind (e, way.value-is) in
+          (o.0, grind (bb, o.6), grind (bb, o.1, o.5))
+      | inr way ↦ absurd (grind (e, way.value-is)) ];
+    body = λ b e. elim known.match-check.branch [
+        inl way ↦
+          let o = known.sign_jws.ensures.signed known.in-Ok.field-0 known.in-Ok.is in
+          let bb : b ≡ known.in-Ok.field-0 = grind (e, way.value-is) in
+          (o.0, grind (bb, o.6), grind (bb, o.2, ck))
+      | inr way ↦ absurd (grind (e, way.value-is)) ];
+  }

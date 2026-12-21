@@ -7,6 +7,7 @@ from native.List use get_elem?
 from std.Path use ap, refl, sym, ◌∙◌
 from Rattle.cat_acme_twin.specs.State use bytes_eqb
 from native.Bool use eqb-eq-true_iff
+from Rattle.core.specs.Traits.Clone use Appends, Equal, all_equal, same
 from Rattle.cat_jose_api.specs.Model use Header, KeyRef, ML_DSA_65, header
 from Rattle.cat_jose_fixture.specs.Envelope use fheader, keyref, hdr_ok, seg, url_of, split, rejects, is_jwk
 from Rattle.cat_jose_api.specs.Model use key_of, Jwk, Kid
@@ -52,3 +53,7 @@ rejects-none body u accounts x t h pk hs hf hj hu hk = go h.key refl
         go2 : (y : Option (ℕ × List ℕ)) → accounts i ≡ y → rejects body u accounts x ≡ None
         go2 None q = absurd (grind (hk, e, q))
         go2 (Some a) q = grind (hs, hf, hj, hu, e, q)
+
+-- `extend_from_slice` on bytes appends exactly the bytes (their clones are themselves).
+pub appends-equal : (old xs new : List ℕ) → Appends Equal old xs new → new ≡ old ++ xs
+appends-equal old xs new h = h.2 ∙ ap (λ c. old ++ c) (all_equal {R = Equal} same xs h.0 h.1)

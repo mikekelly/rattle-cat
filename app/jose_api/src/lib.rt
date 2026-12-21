@@ -176,6 +176,10 @@ pub trait Jose {
     /// whether the route expects `jwk`, the first row that refuses, as F's error, or `None` when
     /// every row before the signature passes.
     ghost rejects: { List ℕ → List ℕ → (List ℕ → Option (ℕ × List ℕ)) → Bool → Option types.JwsError };
+    /// [S4] C's exact serialization of the client's JWS (rattle-jose `sign_jws`'s `signed`): the
+    /// body for an account key's public key, a nonce, a URL, the key form (the AKP `jwk` of that
+    /// public key, or the `kid`), the payload and the signature.
+    ghost jws_body: { List ℕ → List ℕ → List ℕ → specs.SignKey → List ℕ → List ℕ → List ℕ };
 
     /// [I-F] step 2: "a bounded parse of the protected header only: base64url and JSON within
     /// the PROFILE limits".
@@ -255,5 +259,11 @@ pub trait Jose {
             (b : List ℕ) → result ≡ Ok b
             → (s : List ℕ) × (sig b ≡ s)
               × (log.new.entries ≡ log.old.entries ++ [ specs.sign_ok k.now (signing_input b) s ])
+        }
+        // [S4] The body is exactly the serialization of the header (the account key's public key
+        // as `jwk`, or the `kid`, as `key` says), the payload and the signature.
+        ensures body {
+            (b : List ℕ) → result ≡ Ok b
+            → (s : List ℕ) × (sig b ≡ s) × (b ≡ jws_body k.now nonce.now url.now key.now payload.now s)
         };
 }

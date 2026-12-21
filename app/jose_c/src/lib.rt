@@ -104,6 +104,7 @@ impl Jose for CJose {
     ghost signing_input = { cj.signing_input };
     ghost sig = { cj.sig };
     ghost rejects = { specs.rejects };
+    ghost jws_body = { specs.jws_body };
 
     fn decode_protected(&self, body: &[u8]) -> FNonce {
         match jose_jws::protected_nonce(body) {

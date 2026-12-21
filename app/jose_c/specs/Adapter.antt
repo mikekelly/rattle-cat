@@ -16,6 +16,8 @@ from Rattle.jose_jws.types use Refusal as CRefusal, Unreadable as CUnreadable, B
 from Rattle.cat_jose_api.types use JwsError as FJwsError, Malformed as FMalformed, BadSignatureAlgorithm as FBadSignatureAlgorithm,
     BadPublicKey as FBadPublicKey, WrongUrl as FWrongUrl, AccountDoesNotExist as FAccountDoesNotExist
 from RattleGenerated.Prelude use Result, Ok, Err
+use Rattle.jose_sign.specs.Sign as cs
+from Rattle.jose_sign.types use SignKey as CSignKey, Jwk as CSJwk, Kid as CSKid
 
 abbrev pub fkey : CKeyRef → fm.KeyRef
 fkey (CJwk k) = fm.Jwk k
@@ -60,3 +62,13 @@ frefusal CAccountDoesNotExist = FAccountDoesNotExist
 -- F's `rejects`: C's verdict before the signature (rows 4–10), its refusal as F's error.
 abbrev pub rejects : List ℕ → List ℕ → (List ℕ → Option (ℕ × List ℕ)) → Bool → Option FJwsError
 rejects b u fa x = elim (cj.verdict b u (keys_of fa) x) [ Err r ↦ Some (frefusal r) | Ok p ↦ None ]
+
+-- F's key form as C's (`sign_jws`'s `key`).
+abbrev pub ckey : fm.SignKey → CSignKey
+ckey fm.SignJwk = CSJwk
+ckey (fm.SignKid i) = CSKid i
+
+-- F's `jws_body`: C's serialization of the protected header (alg, nonce, url, key) and the
+-- payload's and signature's base64url (rattle-jose sign/specs/Sign.antt).
+abbrev pub jws_body : List ℕ → List ℕ → List ℕ → fm.SignKey → List ℕ → List ℕ → List ℕ
+jws_body pk n u key p s = cs.serialize (cs.protected pk n u (ckey key)) (encode_url p) (encode_url s)

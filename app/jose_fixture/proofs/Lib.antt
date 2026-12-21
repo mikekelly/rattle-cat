@@ -7,8 +7,8 @@ from std.List use append-nil, append_assoc
 from std.Path use ap, refl, sym, ◌∙◌
 from RattleGenerated.Prelude use List, Some, length, ℕ, ◌≡◌, ◌<◌, ◌++◌, ◌∷◌, []
 from Rattle.rattle_http_shared.types use LOG_LIMIT
-from Rattle.cat_jose_fixture.specs.Lemmas use kept-push, fheader-alg, rejects-none, bytes_eqb-sound
-from Rattle.cat_jose_fixture.specs.Envelope use split, fheader, decode, signing_input, sig, is_jwk
+from Rattle.cat_jose_fixture.specs.Lemmas use kept-push, fheader-alg, rejects-none, bytes_eqb-sound, appends-equal
+from Rattle.cat_jose_fixture.specs.Envelope use split, fheader, decode, signing_input, sig, is_jwk, kind_byte, key_part, fprotected, jws_body
 from Rattle.cat_jose_api.specs.Model use key_of, verify_ok, ML_DSA_65, verify_entry
 from Rattle.cat_acme_twin.specs.State use bytes_eqb
 from Rattle.rattle_http_shared.specs.Msg use jws
@@ -18,10 +18,10 @@ from native.List use get_elem?
 from RattleGenerated.Prelude use inl, inr, true
 from Rattle.cat_jose_fixture.crate.needs use
     impl-Jose-for-FixtureJose-verify_jws-returns-then-not-verify_jws-goal,
-    impl-Jose-for-FixtureJose-verify_jws-returns-goal, eq_bytes-returns-goal
+    impl-Jose-for-FixtureJose-verify_jws-returns-goal, eq_bytes-returns-goal, impl-Jose-for-FixtureJose-sign_jws-returns-goal
 from Rattle.rattle_http_shared.contracts use keys-Public65-read-Hidden, sig-CryptoLog-read-Hidden
 
-pub ruleset default_tactic = (with_elements, append-nil, append_assoc)
+pub ruleset default_tactic = (with_elements, append-nil, append_assoc, appends-equal)
 
 pub impl-Jose-for-FixtureJose-verify_jws-returns-then-not-verify_jws {𝓁} : ⦃the-keys-Public65-read : keys-Public65-read-Hidden {𝓁}⦄ → ⦃the-sig-CryptoLog-read : sig-CryptoLog-read-Hidden {𝓁}⦄ → impl-Jose-for-FixtureJose-verify_jws-returns-then-not-verify_jws-goal {𝓁}
 impl-Jose-for-FixtureJose-verify_jws-returns-then-not-verify_jws generics known =
@@ -111,3 +111,65 @@ impl-Jose-for-FixtureJose-verify_jws-returns generics known =
 -- `eq_bytes`: A's `bytes_eq` decides equality.
 pub eq_bytes-returns {𝓁} : eq_bytes-returns-goal {𝓁}
 eq_bytes-returns known = λ h. bytes_eqb-sound known.args.a.now known.args.b.now (grind (h, known.bytes_eq.ensures.value))
+
+-- The client's JWS in the fixture's envelope: the body is plen ‖ P ‖ Q ‖ S, built by the pushes and
+-- `extend_from_slice`s (each appends exactly its bytes), and the run-time read-back check gives the
+-- signature and the signing input.
+pub impl-Jose-for-FixtureJose-sign_jws-returns {𝓁} : impl-Jose-for-FixtureJose-sign_jws-returns-goal {𝓁}
+impl-Jose-for-FixtureJose-sign_jws-returns known =
+  let s0 = known.to_bytes-s.result in
+  let ap1 = appends-equal _ _ _ known.extend_from_slice.ensures.value in
+  let ap2 = appends-equal _ _ _ known.extend_from_slice-2.ensures.value in
+  let ap3 = appends-equal _ _ _ known.extend_from_slice-3.ensures.value in
+  let ap4 = appends-equal _ _ _ known.extend_from_slice-4.ensures.value in
+  let ap5 = appends-equal _ _ _ known.extend_from_slice-5.ensures.value in
+  let p0 : known.match-key.p ≡ [ kind_byte known.args.key.now ] =
+    elim known.match-key.branch [
+      inl w ↦ grind (w.p-is, w.push.ensures.value, known.new-p.ensures.value, w.in-Jwk.is)
+    | inr w ↦ grind (w.p-is, w.push-in-Kid.ensures.value, known.new-p.ensures.value, w.in-Kid.is) ] in
+  let pk : known.match-key-2.p ≡ known.borrow-extend_from_slice-2.new ++ key_part known.args.k.now known.args.key.now =
+    elim known.match-key-2.branch [
+      inl w ↦ grind (w.p-is, appends-equal _ _ _ w.extend_from_slice-in-Jwk.ensures.value, w.to_bytes-pk.ensures.value,
+                     w.public_key.ensures.value, w.in-Jwk-key.is)
+    | inr w ↦ grind (w.p-is, appends-equal _ _ _ w.extend_from_slice-in-Kid.ensures.value, w.as_slice.ensures.value, w.in-Kid-key.is) ] in
+  let pv : known.match-key-2.p ≡ fprotected known.args.k.now known.args.nonce.now known.args.url.now known.args.key.now =
+    grind (pk, ap2, known.push-2.ensures.value, known.len-2.ensures.value, ap1, p0, append_assoc) in
+  let bv : known.borrow-extend_from_slice-5.new
+           ≡ jws_body known.args.k.now known.args.nonce.now known.args.url.now known.args.key.now known.args.payload.now s0 =
+    grind (ap5, ap4, ap3, known.push-4.ensures.value, known.push-3.ensures.value, known.new-b.ensures.value,
+           known.len-4.ensures.value, known.len-5.ensures.value, known.as_slice-3.ensures.value, pv, append_assoc) in
+  record {
+    id = known.sign_jws.ensures.id;
+    signed = λ b e. elim known.match-split.branch [
+        inl way ↦ absurd (grind (e, way.value-2-is))
+      | inr way ↦ elim way.after-if-eq_bytes.branch [
+          inl w ↦
+          let bb : b ≡ known.borrow-extend_from_slice-5.new = grind (e, way.value-2-is, w.value-is) in
+          let T = way.in-Some.field-0 in
+          let sp : split b ≡ Some T = grind (bb, known.split.ensures.value, known.as_slice-4.ensures.value, way.in-Some.is) in
+          let e1 : T.0 ≡ known.match-key-2.p =
+            grind (way.eq_bytes.ensures.value w.if-eq_bytes.is, way.as_slice-in-Some.ensures.value, way.as_slice-in-Some-2.ensures.value) in
+          let e2 : T.1 ≡ known.args.payload.now =
+            grind (w.eq_bytes-then-eq_bytes.ensures.value w.if-eq_bytes-then-eq_bytes.is, w.as_slice-then-eq_bytes.ensures.value) in
+          let e3 : T.2 ≡ s0 =
+            grind (w.eq_bytes-then-eq_bytes-2.ensures.value w.if-eq_bytes-then-eq_bytes-2.is, w.as_slice-then-eq_bytes-2.ensures.value) in
+          let lg = (known.sign_jws.ensures.signed known.in-Ok.field-0 known.in-Ok.is).1 in
+          (s0, grind (sp, e3),
+           grind (lg, sp, e1, e2, known.to_bytes-s.ensures.value, known.as_slice-2.ensures.value))
+        | inr w ↦ absurd (grind (e, way.value-2-is, w.value-is)) ] ];
+    body = λ b e. elim known.match-split.branch [
+        inl way ↦ absurd (grind (e, way.value-2-is))
+      | inr way ↦ elim way.after-if-eq_bytes.branch [
+          inl w ↦
+          let bb : b ≡ known.borrow-extend_from_slice-5.new = grind (e, way.value-2-is, w.value-is) in
+          let T = way.in-Some.field-0 in
+          let sp : split b ≡ Some T = grind (bb, known.split.ensures.value, known.as_slice-4.ensures.value, way.in-Some.is) in
+          let e1 : T.0 ≡ known.match-key-2.p =
+            grind (way.eq_bytes.ensures.value w.if-eq_bytes.is, way.as_slice-in-Some.ensures.value, way.as_slice-in-Some-2.ensures.value) in
+          let e2 : T.1 ≡ known.args.payload.now =
+            grind (w.eq_bytes-then-eq_bytes.ensures.value w.if-eq_bytes-then-eq_bytes.is, w.as_slice-then-eq_bytes.ensures.value) in
+          let e3 : T.2 ≡ s0 =
+            grind (w.eq_bytes-then-eq_bytes-2.ensures.value w.if-eq_bytes-then-eq_bytes-2.is, w.as_slice-then-eq_bytes-2.ensures.value) in
+          (s0, grind (sp, e3), grind (bb, bv))
+        | inr w ↦ absurd (grind (e, way.value-2-is, w.value-is)) ] ];
+  }

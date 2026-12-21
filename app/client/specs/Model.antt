@@ -15,6 +15,7 @@ from Rattle.pki_validate.specs use Peer, check, e0, e1
 from Rattle.rattle_http_shared.specs.Sig use Entry
 from native.List use get_or
 from Rattle.fips180.specs.Sha2 use sha384
+from Rattle.cat_jose_api.specs.Model use SignKey, SignJwk, SignKid
 
 -- "example.test" and "cat.test" in ASCII (PROFILE.md "ACME profile": phase 1 issues ACME
 -- certificates only for example.test; cat.test is the CA's reserved bootstrap name, H12).
@@ -389,3 +390,17 @@ LostRec l p = l ≡ true → is_rec p ≡ true
 abbrev pub latest : Option (List ℕ) → List ℕ
 latest None = []
 latest (Some n) = cond (eqb (length n) 0) [] n
+
+-- ---- The account key's names (composition finding 10, P's side)
+
+-- How a request's JWS names the account key (RFC 8555 §6.2): `jwk` on newAccount, the account URL
+-- as `kid` on every other request.
+abbrev pub key_form : Kind → List ℕ → SignKey
+key_form NewNonce u = SignKid u
+key_form NewAccount u = SignJwk
+key_form NewOrder u = SignKid u
+key_form GetAuthz u = SignKid u
+key_form Respond u = SignKid u
+key_form Finalize u = SignKid u
+key_form GetOrder u = SignKid u
+key_form GetCert u = SignKid u

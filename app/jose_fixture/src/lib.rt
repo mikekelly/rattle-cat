@@ -167,6 +167,7 @@ impl Jose for FixtureJose {
     ghost signing_input = { specs.signing_input };
     ghost sig = { specs.sig };
     ghost rejects = { specs.rejects };
+    ghost jws_body = { specs.jws_body };
 
     fn decode_protected(&self, body: &[u8]) -> ProtectedNonce {
         match split(body) {
