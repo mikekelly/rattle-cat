@@ -1,7 +1,7 @@
 {
  "format": "rattle-cat-claims-matrix-v1",
- "comment": "Every claim the ca driver emits in command evidence, exactly (rattle-cat README 'Claims emitted in integration evidence' at 7fda008, generated from that table; CR-9). acceptance/cases.py refuses any extra, missing, weaker-labelled or stronger claim: ids, status, review and the hypothesis set must all be equal. An empty hypothesis list is written without the key.",
- "readme_commit": "7fda008",
+ "comment": "Every claim the ca driver emits in command evidence, exactly (rattle-cat README 'Claims emitted in integration evidence' at ce1f1f2, generated from that table; CR-9, CR-11: R-POLICY on T5-deny and I-D). acceptance/cases.py refuses any extra, missing, weaker-labelled or stronger claim: ids, status, review and the hypothesis set must all be equal. An empty hypothesis list is written without the key.",
+ "readme_commit": "ce1f1f2",
  "claims": [
   {
    "id": "T5",
@@ -39,6 +39,7 @@
    "hypotheses": [
     "R-TLS-HIST",
     "R-APP",
+    "R-POLICY",
     "A-ENT",
     "A-CLK",
     "A-RES",
@@ -196,7 +197,8 @@
     "C-AEAD-AESGCM",
     "A-KEY",
     "R-TLS-HIST",
-    "R-APP"
+    "R-APP",
+    "R-POLICY"
    ],
    "review": "astra-final-2026-12-20"
   },

@@ -1,4 +1,4 @@
-# Evidence schema v3 (F-CR6, CR-9, CR-10)
+# Evidence schema v3 (F-CR6, CR-9, CR-10, CR-11)
 
 `evidence/schema-v3.json` is current; `evidence/validate.py` accepts schema v1 (old records) and
 v3, and refuses v2. Schema v2 is retired: CR-9 added required fields without changing the version,
@@ -23,9 +23,9 @@ What changed from v2 as approved (`d4e4335`), exactly:
 
 **CR-10** (Astra's final re-review; the coordinator's CR-10 rulings):
 - `schema_version` is `3`.
-- `run.profile.revision` is `6`, the frozen profile's revision. The launcher reads it from
-  rattle-http `docs/PROFILE.md` and refuses the run (`profile_revision_unreadable`) when it
-  cannot; there is no literal fallback.
+- `run.profile.revision` was the constant `6`; CR-11 replaced it (below). The launcher reads the
+  revision from rattle-http `docs/PROFILE.md` and refuses the run (`profile_revision_unreadable`)
+  when it cannot; there is no literal fallback.
 - `boundaries[].crossed_by` adds `tested_adapter` (ruling 1(c)). The items of
   `acceptance/cases.py` `ADAPTER_ITEMS` (`ca:socket`, `enroll:socket`, `ca:http_server`,
   `enroll:http_client`, `enroll:http_server_origin`, `enroll:health`) are flagged by the tested
@@ -40,7 +40,19 @@ What changed from v2 as approved (`d4e4335`), exactly:
   The cases require `decided_by` `unknown` exactly when `category` is `unknown`, and compare the
   two observers' side and alert only where both records know the side.
 
-Item 2's failure categories and item 1's profile revision below are superseded by the list
+**CR-11: amended in place before first release** (the coordinator's CR-11 rulings; OR-50: v3 has
+never been released, so there is no compatibility shim and no new version). No field is added or
+removed, so CONVENTIONS' rule that a change to the required fields bumps `schema_version` is not
+triggered; only these two value constraints change:
+- `claims[].hypotheses` adds `R-POLICY` (THEOREM.md: I-D and T5-deny are conditional on the
+  launch-selected policy being preserved across the run; owner F).
+- `run.profile.revision` is an integer 1–999 instead of the constant `6`. Its exact value is
+  checked by `acceptance/cases.py` against the revision the launcher read from PROFILE.md for that
+  run (`profile_revision_not_profiles`); command evidence evaluated without a reading is refused.
+  Evidence archived at revision 6 (rattle-cat `db9e3e3`, `2026-12-21T000217Z`) stays valid as
+  history.
+
+Item 2's failure categories and item 1's profile revision below are superseded by the lists
 above; the rest of the v2 change request stands as approved.
 
 ---

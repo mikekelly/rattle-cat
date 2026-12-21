@@ -168,6 +168,22 @@ The re-review rated 8 of the 10 blockers resolved and confirmed the archived gat
 
 The archived records show this. The server's record has ending `injected_loss`, with `close_notify` both sent and received. The client's has ending `orderly`, also with both flags true. The connection closes in order, with the response missing.
 
+## Consistency round (CR-11, Astra's final check `astra-final-check`)
+
+After the CR-10 gate, CR-11 made these changes:
+
+- **R-POLICY** (the launch-selected policy preserved across the run; owner F) is now a hypothesis of
+  T5-deny and I-D. It is in the README's claims table (rows split), `claims-matrix.json` (from
+  README `ce1f1f2`), `ca`'s emitted claims and schema v3's hypothesis enum.
+- **`quiet`** is stated in the README for exactly the results it is proved for.
+- **Schema v3 is amended in place** before first release, with no field added or removed
+  (`SCHEMA-V3.md`). `run.profile.revision` is a bounded integer, and `cases.py` checks its exact
+  value against the PROFILE.md revision the launcher read. PROFILE is now revision 7.
+
+No gate was run in CR-11. The `ca` driver changed because its claims changed, so the executables
+and pins above are CR-10's. The authoritative gate runs at the published library revisions and will
+replace the result above.
+
 ## First open proof obligations
 
 1. **R-TLS-HIST and R-APP** (THEOREM.md, "Open implementation refinements").

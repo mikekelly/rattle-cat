@@ -451,8 +451,14 @@ def _resources(ev, f, exchanges):
 # Every case
 
 
-def _common(ev, case, f):
+def _common(ev, case, f, profile_revision):
     run = ev["run"]
+    # CR-11: the schema bounds the profile revision; its exact value is the revision of the
+    # PROFILE.md that the launcher read for this run (run.py `profile_revision`). Command evidence
+    # is refused without that reading; a fixture trace is checked only when one is given.
+    if run["provider"] == "command" or profile_revision is not None:
+        f.require(profile_revision is not None and run["profile"]["revision"] == profile_revision,
+                  "profile_revision_not_profiles")
     f.require(run["scenario"] == case, "wrong_scenario")
     f.require(ev["outcome"]["case"] == case and ev["outcome"]["result"] == "pass", "outcome_not_pass_for_case")
     f.require(set(run["profile"]["deviations"]) == DEVIATIONS, "deviations_not_profile_r5")
@@ -679,10 +685,10 @@ def _of(issued, kind):
     return _ref(kind, issued["id"] if kind == "order" else issued.get(f"{kind}_id"))
 
 
-def check_success(ev):
+def check_success(ev, profile_revision=None):
     """T5: an issued credential authenticates a second server, and was issued exactly once."""
     f = Findings()
-    clients, ex, issued = _common(ev, "success", f)
+    clients, ex, issued = _common(ev, "success", f, profile_revision)
     valid = [o for o in _orders(ev, f) if o["final_status"] == "valid"]
     f.require(len(valid) == 1, "exactly_one_valid_order", str(len(valid)))
     if valid:
@@ -726,10 +732,10 @@ def check_success(ev):
     return f
 
 
-def check_deny(ev):
+def check_deny(ev, profile_revision=None):
     """T5-deny: a denying policy leaves zero enrolled-leaf signing and nothing to download."""
     f = Findings()
-    _, ex, issued = _common(ev, "deny", f)
+    _, ex, issued = _common(ev, "deny", f, profile_revision)
     orders = _orders(ev, f)
     finalized = [o for o in orders if o["policy"] != "none"]
     f.require(len(finalized) >= 1, "no_finalized_order")
@@ -756,10 +762,10 @@ def check_deny(ev):
     return f
 
 
-def check_lost_reply(ev):
+def check_lost_reply(ev, profile_revision=None):
     """T5-lost: the finalize reply is lost after commit; polling recovers the same certificate."""
     f = Findings()
-    _, ex, issued = _common(ev, "lost_reply", f)
+    _, ex, issued = _common(ev, "lost_reply", f, profile_revision)
     f.require({"point": "response_delivery", "operation": "finalize"} in ev["acme"]["injections"],
               "no_response_delivery_injection")
     valid = [o for o in _orders(ev, f) if o["final_status"] == "valid"]

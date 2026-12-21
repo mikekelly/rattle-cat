@@ -43,9 +43,13 @@ def load(case):
         return json.loads(f.read())
 
 
+# The profile revision the fixtures state, standing in for the launcher's PROFILE.md reading.
+FIXTURE_PROFILE_REVISION = 6
+
+
 def evaluate(case, ev):
     r = run.Run(case, "fixture")
-    run.evaluate(r, json.dumps(ev).encode())
+    run.evaluate(r, json.dumps(ev).encode(), FIXTURE_PROFILE_REVISION)
     return r
 
 
@@ -2222,7 +2226,7 @@ class Claims(unittest.TestCase):
 
     def codes(self, case, ev, provider="command"):
         r = run.Run(case, provider)
-        run.evaluate(r, json.dumps(ev).encode())
+        run.evaluate(r, json.dumps(ev).encode(), FIXTURE_PROFILE_REVISION)
         self.assertIsNone(r.error, r.error)
         return [x.split(":", 1)[0] for x in r.trace.failures]
 
@@ -2247,7 +2251,7 @@ class Claims(unittest.TestCase):
         with open(os.path.join(ROOT, "acceptance", "claims-matrix.json")) as f:
             m = json.load(f)
         self.assertEqual(len(m["claims"]), 28)
-        self.assertEqual(m["readme_commit"], "7fda008")
+        self.assertEqual(m["readme_commit"], "ce1f1f2")
         # The matrix is the README's table, row by row.
         with open(os.path.join(ROOT, "README.md")) as f:
             readme = f.read()
@@ -2750,8 +2754,44 @@ class AdapterItemsAndProfileRevision(unittest.TestCase):
         self.assertEqual(set(r.crossed.values()), {"fixture"})
 
     def test_the_profile_revision_is_parsed_from_the_profile(self):
-        self.assertEqual(run.profile_revision({}), 6)          # the code root's rattle-http
-        self.assertEqual(load("success")["run"]["profile"]["revision"], 6)
+        live = run.profile_revision({})                          # the code root's rattle-http
+        self.assertIsInstance(live, int)
+        self.assertGreaterEqual(live, 6)
+        for n in (6, 7, 12):
+            with self.subTest(revision=n):
+                code = tempfile.mkdtemp()
+                write(os.path.join(code, "rattle-http", "docs", "PROFILE.md"),
+                      f"# Phase-1 profile\n\nFrozen by Wave 0, 20 December 2026, **revision {n}** (CR-x).\n")
+                self.assertEqual(run.profile_revision({"code_root": code}), n)
+        self.assertEqual(load("success")["run"]["profile"]["revision"], FIXTURE_PROFILE_REVISION)
+
+    def test_evidence_must_state_the_profile_revision_the_launcher_read(self):
+        # CR-11: the schema bounds the revision; the cases check its exact value against the
+        # PROFILE.md reading. A revision other than the profile's, or command evidence evaluated
+        # without a reading, is refused.
+        for case in cases.CASES:
+            with self.subTest(case=case):
+                ev = commandize(load(case))
+                for read, refused in ((FIXTURE_PROFILE_REVISION, False), (FIXTURE_PROFILE_REVISION + 1, True), (None, True)):
+                    r = run.Run(case, "command")
+                    run.evaluate(r, json.dumps(ev).encode(), read)
+                    self.assertIsNone(r.error, r.error)
+                    codes = [x.split(":", 1)[0] for x in r.trace.failures]
+                    self.assertEqual("profile_revision_not_profiles" in codes, refused, (read, codes))
+        ev = load("deny")
+        for good in (1, 6, 7, 999):
+            ev["run"]["profile"]["revision"] = good
+            validate.validate_bytes(json.dumps(ev).encode(), version=3)
+        for bad in (0, 1000, "6", 6.5, True):
+            with self.subTest(bad=bad):
+                ev["run"]["profile"]["revision"] = bad
+                with self.assertRaises(validate.Invalid):
+                    validate.validate_bytes(json.dumps(ev).encode(), version=3)
+
+    def test_r_policy_conditions_exactly_the_deny_claims(self):
+        # CR-11: THEOREM makes I-D and T5-deny conditional on R-POLICY, and nothing else.
+        with_policy = {c["id"] for c in matrix_claims() if "R-POLICY" in c.get("hypotheses", [])}
+        self.assertEqual(with_policy, {"I-D", "T5-deny"})
 
     def test_an_unreadable_profile_refuses_the_run(self):
         os.environ["RATTLE_SLICE"] = "8-15"

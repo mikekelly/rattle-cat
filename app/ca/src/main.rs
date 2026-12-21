@@ -43,13 +43,13 @@ use tls_engine::ServerConfig;
 /// A connection that has not finished in this many seconds is dropped.
 const CONN_TIMEOUT_S: u64 = 60;
 
-/// The claims `ca` emits: exactly acceptance/claims-matrix.json at c371b26 (rattle-cat README "Claims
-/// emitted in integration evidence", 7fda008; CR-9), the same in every scenario: (id, status, hypotheses,
+/// The claims `ca` emits: exactly acceptance/claims-matrix.json (rattle-cat README "Claims emitted
+/// in integration evidence" at ce1f1f2; CR-9, CR-11: R-POLICY on T5-deny and I-D), the same in every scenario: (id, status, hypotheses,
 /// review). A constant table, generated from the matrix: never stronger than the README's rows.
 fn claims() -> Vec<(&'static str, &'static str, &'static [&'static str], Option<&'static str>)> {
     vec![
         ("T5", "reviewed", &["R-TLS-HIST", "R-APP", "A-ENT", "A-CLK", "A-RES", "A-KEY", "A-BOOT", "A-RUN", "H-WRAP-VERIFY", "H-WRAP-SIGN", "H-WRAP-KEYGEN", "H-TAKEONCE", "H-MLDSA-VERIFY", "H-MLDSA-SIGN", "H-MLDSA-KEYGEN", "H-MLKEM", "C-EUF-CMA-MLDSA65", "C-EUF-CMA-MLDSA87", "C-IND-CCA-MLKEM768", "C-AEAD-AESGCM", "C-PRF-HMAC-SHA384", "C-CR-SHA2", "C-TLS13-HANDSHAKE"], Some("astra-final-2026-12-20")),
-        ("T5-deny", "reviewed", &["R-TLS-HIST", "R-APP", "A-ENT", "A-CLK", "A-RES", "A-KEY", "A-BOOT", "A-RUN", "H-WRAP-VERIFY", "H-WRAP-SIGN", "H-WRAP-KEYGEN", "H-TAKEONCE", "H-MLDSA-VERIFY", "H-MLDSA-SIGN", "H-MLDSA-KEYGEN", "H-MLKEM", "C-EUF-CMA-MLDSA65", "C-EUF-CMA-MLDSA87", "C-IND-CCA-MLKEM768", "C-AEAD-AESGCM", "C-PRF-HMAC-SHA384", "C-CR-SHA2", "C-TLS13-HANDSHAKE"], Some("astra-final-2026-12-20")),
+        ("T5-deny", "reviewed", &["R-TLS-HIST", "R-APP", "R-POLICY", "A-ENT", "A-CLK", "A-RES", "A-KEY", "A-BOOT", "A-RUN", "H-WRAP-VERIFY", "H-WRAP-SIGN", "H-WRAP-KEYGEN", "H-TAKEONCE", "H-MLDSA-VERIFY", "H-MLDSA-SIGN", "H-MLDSA-KEYGEN", "H-MLKEM", "C-EUF-CMA-MLDSA65", "C-EUF-CMA-MLDSA87", "C-IND-CCA-MLKEM768", "C-AEAD-AESGCM", "C-PRF-HMAC-SHA384", "C-CR-SHA2", "C-TLS13-HANDSHAKE"], Some("astra-final-2026-12-20")),
         ("T5-lost", "reviewed", &["R-TLS-HIST", "R-APP", "A-ENT", "A-CLK", "A-RES", "A-KEY", "A-BOOT", "A-RUN", "H-WRAP-VERIFY", "H-WRAP-SIGN", "H-WRAP-KEYGEN", "H-TAKEONCE", "H-MLDSA-VERIFY", "H-MLDSA-SIGN", "H-MLDSA-KEYGEN", "H-MLKEM", "C-EUF-CMA-MLDSA65", "C-EUF-CMA-MLDSA87", "C-IND-CCA-MLKEM768", "C-AEAD-AESGCM", "C-PRF-HMAC-SHA384", "C-CR-SHA2", "C-TLS13-HANDSHAKE"], Some("astra-final-2026-12-20")),
         ("I-1", "tested_only", &["A-BOOT", "H-WRAP-VERIFY", "R-TLS-HIST"], None),
         ("I-2", "tested_only", &["R-APP"], None),
@@ -61,7 +61,7 @@ fn claims() -> Vec<(&'static str, &'static str, &'static [&'static str], Option<
         ("I-8", "reviewed", &["A-BOOT", "H-WRAP-VERIFY", "H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA65", "C-TLS13-HANDSHAKE", "C-AEAD-AESGCM", "A-KEY", "R-TLS-HIST", "R-APP"], Some("astra-final-2026-12-20")),
         ("I-9", "reviewed", &["H-WRAP-VERIFY", "H-WRAP-SIGN", "H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA65", "A-KEY", "R-TLS-HIST"], Some("astra-final-2026-12-20")),
         ("I-R", "reviewed", &["H-WRAP-SIGN", "H-WRAP-VERIFY", "H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA87", "A-KEY"], Some("astra-final-2026-12-20")),
-        ("I-D", "reviewed", &["A-BOOT", "H-WRAP-VERIFY", "H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA65", "C-TLS13-HANDSHAKE", "C-AEAD-AESGCM", "A-KEY", "R-TLS-HIST", "R-APP"], Some("astra-final-2026-12-20")),
+        ("I-D", "reviewed", &["A-BOOT", "H-WRAP-VERIFY", "H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA65", "C-TLS13-HANDSHAKE", "C-AEAD-AESGCM", "A-KEY", "R-TLS-HIST", "R-APP", "R-POLICY"], Some("astra-final-2026-12-20")),
         ("I-L", "reviewed", &["A-BOOT", "H-WRAP-VERIFY", "H-MLDSA-VERIFY", "C-EUF-CMA-MLDSA65", "C-TLS13-HANDSHAKE", "C-AEAD-AESGCM", "A-KEY", "R-TLS-HIST", "R-APP"], Some("astra-final-2026-12-20")),
         ("H1", "proved", &[], None),
         ("H2", "proved", &[], None),

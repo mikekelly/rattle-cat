@@ -77,7 +77,7 @@ LIST_CATEGORIES = ("handshakes", "failures", "closures", "credentials", "fingerp
 SINGLE_OWNER = {"acme": "ca", "enrollment": "enroll", "health": "enroll", "outcome": "enroll"}
 SCHEMA = validate.load_schema(3)
 PROFILE_MD = ("rattle-http", "docs", "PROFILE.md")
-# The profile states its own revision in its opening paragraph: "Frozen by ..., **revision 6**".
+# The profile states its own revision in its opening paragraph: "Frozen by ..., **revision N**".
 PROFILE_REVISION = re.compile(r"^Frozen by [^\n]*?\*\*revision ([1-9][0-9]{0,3})\*\*", re.M)
 
 
@@ -146,14 +146,16 @@ def expected_crossing(item):
     return "tested_adapter" if item in cases.ADAPTER_ITEMS else "checked"
 
 
-def evaluate(run, raw):
-    """Schema v3 only: the v3 path refuses v1 evidence, which cannot express the cases' checks."""
+def evaluate(run, raw, profile_revision=None):
+    """Schema v3 only: the v3 path refuses v1 evidence, which cannot express the cases' checks.
+    `profile_revision` is the revision the launcher read from PROFILE.md for this run (CR-11);
+    the cases refuse command evidence that does not state exactly it."""
     try:
         run.evidence = validate.validate_bytes(raw, version=3)
     except validate.Invalid as e:
         run.error = f"evidence invalid: {e}"
         return
-    run.trace = cases.CASES[run.case](run.evidence)
+    run.trace = cases.CASES[run.case](run.evidence, profile_revision=profile_revision)
     run.trace.require(run.evidence["run"]["provider"] == run.provider, "evidence_provider_is_not_the_runs")
 
 
@@ -651,7 +653,7 @@ def _launch(run, case, config, drivers, attested, slice_, keep):
         if run.error is None:
             ev = merge(run, case, token, fragments, facts, executables)
             run.merged = json.dumps(ev, indent=1, sort_keys=True).encode()
-            evaluate(run, run.merged)
+            evaluate(run, run.merged, revision)
         else:
             for item in cases.ALL_ITEMS:
                 run.crossed.setdefault(item, "not_crossed")
