@@ -8,11 +8,13 @@
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use List, None, Option, Some, [], ℕ, ◌++◌, ◌≡◌, ◌⊎◌, ◌∷◌, inl, inr
 from native.List use get_elem?
-from std.Path use refl, sym, ap, ◌∙◌
+from std.Path use refl, sym, ap, subst, ◌∙◌
 from Rattle.cat_acme_twin.specs.State use Config, State, Policy, Decision, OpId, Outcome, decide
 from Rattle.cat_acme_twin.specs.Op use Effect, SignerInput, signer_step, PolicyResult
 from Rattle.cat_acme_twin.specs.Acme use Event, Input, OpIn, SignerIn, bootstrap, run, step
 from Rattle.cat_dispatch.specs.Lemmas use get-append
+from Rattle.cat_acme_twin.specs.State use Op
+from Rattle.cat_acme_laws.specs.Acks use AckOk, H1-acks
 
 -- Every `PolicyResult` event of a history decides by the policy p.
 abbrev pub Decides : Policy → List Event → Type 0
@@ -67,3 +69,11 @@ reach-signer cfg s s2 x fx out h r =
     run-snoc cfg r.4 r.6 e ∙ ap (λ t. (step cfg t (SignerIn x) 0).0) r.7 ∙ q in
   (r.0, r.1, r.2, r.3, r.4, r.5, r.6 ++ [ e ], h2,
    decides-snoc cfg.policy r.6 e r.8 (λ o d c. absurd (grind only c)))
+
+-- A's acknowledgement law (acme/laws `H1-acks`) of a state that the CA reached: an operation at
+-- `Signing` has accepted no `SignExecuted`; any other has `acks = sign_actions` (its `Invoked`
+-- entries in the signer's history) and no outstanding token.
+pub reach-acks : (cfg : Config) (s : State) → Reach cfg s
+  → (i : ℕ) (p : Op) → get_elem? s.ops i ≡ Some p → AckOk s i p
+reach-acks cfg s r i p e =
+  subst (λ t. get_elem? t.ops i ≡ Some p → AckOk t i p) r.7 (H1-acks cfg r.0 r.1 r.2 r.3 r.4 r.6 r.5 i p) e

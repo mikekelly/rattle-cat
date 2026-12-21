@@ -484,6 +484,14 @@ impl Ca {
               None ↦ ⊤
             | Some s ↦ (cfg : specs.st.Config) × specs.Reach cfg s.now × (cfg.policy ≡ self.now.launched) ]
         }
+        // Dispatcher (g), A's half: from the history, an operation at `Signing` has accepted no
+        // `SignExecuted`, and every other operation has `acks = sign_actions` (its `Invoked`
+        // entries) and no outstanding token (acme/laws `H1-acks`).
+        ensures acks {
+            elim result [
+              None ↦ ⊤
+            | Some s ↦ (i : ℕ) (p : specs.st.Op) → get_elem? s.now.ops i ≡ Some p → specs.AckOk s.now i p ]
+        }
     {
         match &self.core {
             Some(c) => Some(&c.pair.acme),

@@ -17,6 +17,7 @@ pub from Rattle.cat_dispatch.specs.Run use *
 pub from Rattle.cat_dispatch.specs.Issue use *
 pub from Rattle.cat_dispatch.specs.Keys use *
 pub from Rattle.cat_dispatch.specs.Paths use *
+pub from Rattle.cat_acme_laws.specs.Acks use AckOk
 pub use Rattle.cat_acme_twin.specs.State as st
 pub use Rattle.cat_acme_twin.specs.Op as op
 pub use Rattle.cat_acme_twin.specs.Acme as acme

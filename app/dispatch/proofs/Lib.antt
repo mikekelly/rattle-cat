@@ -43,7 +43,8 @@ from RattleGenerated.Prelude use ℕ, Some
 from Rattle.cat_dispatch.specs.Trail use dl, emit, dl-step-in, dl-step-out
 from Rattle.cat_dispatch.specs.Obs use count_issued-le, count_boot-le, count_invoked-le, count_ok-le, obs_from-step
 from RattleGenerated.Prelude use drop, ◌++◌, ◌+◌, ◌<◌, ◌≤◌, length
-from Rattle.cat_dispatch.specs.Run use Reach, reach-boot, reach-step, reach-signer
+from Rattle.cat_dispatch.specs.Run use Reach, reach-boot, reach-step, reach-signer, reach-acks
+from Rattle.cat_dispatch.crate.needs use impl-Ca-state-returns-clause-acks-goal
 from Rattle.cat_acme_twin.specs.Op use SignerRun, SignerDrop
 from std.Path use subst
 from Rattle.cat_dispatch.crate.needs use sort-returns-clause-reach-goal, settle-invariant_of-result-2-goal, execute-invariant_of-result-in-Dropped-2-goal
@@ -669,3 +670,13 @@ dispatch-returns-clause-authed_principal generics known = λ t a ha.
    subst (λ y. elim y [
              None ↦ (k : List ℕ) × (known.in-Ok.field-0.principal ≡ PNewAccountKey k)
            | Some ix ↦ known.in-Ok.field-0.principal ≡ PAccount ix ]) ae pp)
+
+-- Dispatcher (g), A's half: the acknowledgement law of the core's history.
+pub impl-Ca-state-returns-clause-acks {𝓁} : impl-Ca-state-returns-clause-acks-goal {𝓁}
+impl-Ca-state-returns-clause-acks known =
+  elim known.match-core.branch [
+    inl way ↦
+      rw (way.value-is)
+        (λ i p e. reach-acks way.in-Some.field-0.pair.cfg way.in-Some.field-0.pair.acme
+                    way.ranges-c.c-invariant.reach i p e)
+  | inr way ↦ rw (way.value-is) tt ]
