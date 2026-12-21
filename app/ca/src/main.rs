@@ -333,7 +333,8 @@ fn main() -> u8 {
         }
         if finished {
             if let Some(mut l) = link.take() {
-                // E's server success: it wrote the whole response to a dispatched request.
+                // HANDOFF item 8: the server's proved HTTP observation (`ServerWrite::responded`):
+                // TLS accepted E's whole queue for the dispatched request, r's own serialization.
                 if l.conn.http_responded() {
                     seen.http = true;
                 }

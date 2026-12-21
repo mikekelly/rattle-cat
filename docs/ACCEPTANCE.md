@@ -129,11 +129,30 @@ says about itself.
 - **What counts as checked.** An item counts only if the process that owns it reported it, and
   that process's executable is attested by the build manifest (below), checked before launch.
   Otherwise the item is `unattested` or `not_crossed`. The adapter items (`cases.ADAPTER_ITEMS`:
-  `ca:socket`, `enroll:socket`, `ca:http_server`, `enroll:http_client`,
-  `enroll:http_server_origin`, `enroll:health`) are then `tested_adapter`, "observed by tested
-  adapter code", and never `checked`. These six items' flags come from the tested Rust adapter (conn.rs, the net adapter, the driver), not from proved code with functional contracts tied to E's results (CR-10 ruling 1(c)). Integration needs each required
-  non-adapter item `checked` and each required adapter item `tested_adapter`; the summary prints
-  the two counts on separate lines.
+  `ca:socket`, `enroll:socket`) are then `tested_adapter`, "observed by tested adapter code", and
+  never `checked`: their flags come from the tested socket loop (`app/https/net`, the drivers;
+  A-TRANS), not from proved code with a functional contract (CR-10 ruling 1(c)). Integration
+  needs each required non-adapter item `checked` and each required adapter item
+  `tested_adapter`; the summary prints the two counts on separate lines.
+- **The HTTPS items are proved observations** (CR-13 (a); `cases.HTTPS_PROVED_ITEMS`; HANDOFF
+  item 8). CR-10 had narrowed them to adapter items; each is now computed by a proved function of
+  `cat_https` whose contract states what it means, tied to E's delivery and response-completion
+  theorems, and the drivers only transcribe it:
+  - `ca:http_server` and `enroll:http_server_origin`: `ServerWrite::responded`, true only if E's
+    server is `Closed` with TLS having accepted every byte of its queue `respond_queue m r date`
+    (`server-writes-closed`, `sent-all`), that queue being r's own serialization for the
+    dispatched request's method (E's encoder accepted r: `respond-ok`; never E's 500), for the
+    request of method m that the admitted stream completed (`server-reads-dispatched`);
+  - `enroll:http_client`: `ClientRead::answer`, Some only if TLS accepted the whole request (the
+    encoding of the submitted request), E's client is `Done`, and the admitted response stream
+    completes exactly that response (E's parser, proved equal to the twin; `client-reads-done`;
+    after `Done` nothing more is sent, so this is `client-reads-drained`'s delivery after the
+    whole request); the response the ACME client acts on is this answer;
+  - `enroll:health`: `ClientRead::health`, that answer a 200 whose body is exactly the health
+    body (`specs.HEALTH_BODY`); the `health` record's status and body digest are read from it.
+
+  So a successful gate shows 28/28, 19/19 and 22/22 items crossed by checked code and 2/2 observed
+  by tested adapter code (the fixtures: 0/28, 0/19, 0/22 and 0/2).
 - **Who reported what** (B5). Before merging, the launcher checks each record's owner (Driver
   protocol, below). A misattributed record is not merged and the run cannot integrate
   (`fragment_ownership ROLE CATEGORY`). Fragments are closed and bounded first: every record

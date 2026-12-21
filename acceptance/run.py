@@ -29,10 +29,12 @@ Providers:
            attests: before launching, the launcher recomputes every fact the manifest binds
            (acceptance/manifest.py) and requires exact equality. When the manifest is missing or
            malformed, anything differs, or RATTLE_SLICE is unset, nothing is launched. There is
-           no unattested trial mode in phase 1 (Astra F-R2 S3). The socket and HTTP items of
-           cases.ADAPTER_ITEMS are flagged by the tested Rust adapter (conn.rs, the net adapter,
-           the driver), not by proved code with functional contracts, so an attested one counts
-           as `tested_adapter` ("observed by tested adapter code"), never as checked (CR-10 1(c)).
+           no unattested trial mode in phase 1 (Astra F-R2 S3). The socket items of
+           cases.ADAPTER_ITEMS are flagged by the tested socket loop (app/https/net, the
+           drivers), not by proved code with functional contracts, so an attested one counts as
+           `tested_adapter` ("observed by tested adapter code"), never as checked (CR-10 1(c));
+           the HTTPS items are proved observations of `cat_https` and count as checked
+           (cases.HTTPS_PROVED_ITEMS, CR-13 (a)).
            Everything this launcher does is trusted test code (THEOREM.md, A-LAUNCH).
 
 Exit status: 0 when every requested case's trace passes (and, with --require-integration,
@@ -146,8 +148,9 @@ class Run:
 
 
 def expected_crossing(item):
-    """What an integrating run must show for a required item: an adapter item is observed by the
-    tested adapter; every other item is crossed by checked code (CR-10 ruling 1(c))."""
+    """What an integrating run must show for a required item: an adapter item (a socket item) is
+    observed by the tested adapter; every other item is crossed by checked code (CR-10 ruling
+    1(c), CR-13 (a))."""
     return "tested_adapter" if item in cases.ADAPTER_ITEMS else "checked"
 
 

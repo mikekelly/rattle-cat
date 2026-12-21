@@ -290,7 +290,7 @@ fn check_exchange(o: &Outcome) -> Result<(), String> {
     if o.server.app_eof() != Some(true) || o.client.app_eof() != Some(true) {
         return Err(format!("closure: client {:?} server {:?}", o.client.app_eof(), o.server.app_eof()));
     }
-    if !o.server.http_dispatched() || !o.server.http_responded() || !o.client.http_delivered() {
+    if !o.server.http_dispatched() || !o.server.http_responded() || !o.client.http_delivered() || o.client.answer().is_none() {
         return Err(String::from("success observations missing on a completed exchange"));
     }
     if o.client.sent().is_empty() || o.server.sent().is_empty() {
@@ -473,7 +473,7 @@ fn loopback(w: &mut World, name: &str) -> Result<(), String> {
     let leaf = w.leaf.clone();
     let mut answer = |req: &Request, date: &[u8]| -> Option<Response> {
         let _ = date;
-        if req.target.as_slice() == b"/health" { Some(response(b"healthy\n")) } else { None }
+        if req.target.as_slice() == b"/health" { Some(response(cat_https::health_body().as_slice())) } else { None }
     };
     let start = || true;
     let mut make = |ids: &mut LogIds, port: u16, now: u64| -> Option<Fetch> {
@@ -494,16 +494,25 @@ fn loopback(w: &mut World, name: &str) -> Result<(), String> {
     let f = fetch.ok_or("no fetch")?;
     if refuse {
         if f.accepted != Some(false) || f.response.is_some() || srv.dispatched != 0 || f.link.conn.http_delivered()
+            || f.link.conn.answer().is_some() || f.link.conn.health()
             || ended.iter().any(|l| l.conn.http_dispatched() || l.conn.http_responded()) {
             return Err(format!("accepted {:?} response {} dispatched {}", f.accepted, f.response.is_some(), srv.dispatched));
         }
         return Ok(());
     }
     let r = f.response.as_ref().ok_or_else(|| format!("no response: client alert {:?} eof {:?} broken {:?}; server ended {}", f.link.conn.alert(), f.link.conn.app_eof(), f.link.conn.broken(), ended.len()))?;
-    if r.status != 200 || r.body.as_slice() != b"healthy\n" {
+    if r.status != 200 || r.body != cat_https::health_body() {
         return Err(String::from("response changed"));
     }
+    // HANDOFF item 8: the proved observations on a live exchange (the health client's answer and
+    // health, the origin's `responded`).
+    if !f.link.conn.health() || f.link.conn.answer().map(|a| a.status) != Some(200) {
+        return Err(String::from("proved observations: no health answer"));
+    }
     let s = ended.first().ok_or("no server connection")?;
+    if !s.conn.http_responded() {
+        return Err(String::from("proved observations: the origin did not respond"));
+    }
     if !s.conn.close_notify_sent() || !f.link.conn.close_notify_sent() || s.conn.app_eof() != Some(true) || f.link.conn.app_eof() != Some(true) {
         return Err(String::from("closure"));
     }

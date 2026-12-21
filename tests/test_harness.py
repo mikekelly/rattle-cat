@@ -1089,6 +1089,9 @@ class BuildManifest(unittest.TestCase):
             # CR-10 1(c): an attested adapter item is observed by tested adapter code, never checked.
             for item in cases.ADAPTER_ITEMS & cases.REQUIRED_ITEMS[case]:
                 self.assertEqual(r.crossed[item], "tested_adapter", (case, item))
+            # CR-13 (a): an attested HTTPS item is a proved observation, crossed by checked code.
+            for item in set(cases.HTTPS_PROVED_ITEMS) & cases.REQUIRED_ITEMS[case]:
+                self.assertEqual(r.crossed[item], "checked", (case, item))
             self.assertEqual(r.evidence["run"]["profile"]["revision"], 6)
             self.assertFalse(any(p.startswith("manifest_") or "_manifest_" in p or "not_a_bazel_output" in p
                                  for p in r.integration_problems), r.integration_problems)
@@ -2793,9 +2796,15 @@ class AdapterItemsAndProfileRevision(unittest.TestCase):
         return r
 
     def test_adapter_items(self):
-        self.assertEqual(cases.ADAPTER_ITEMS, {"ca:socket", "enroll:socket", "ca:http_server", "enroll:http_client",
-                                               "enroll:http_server_origin", "enroll:health"})
-        self.assertLessEqual(cases.ADAPTER_ITEMS, set(cases.ALL_ITEMS))
+        # CR-10 1(c), narrowed by CR-13 (a): only the socket items are adapter observations; the
+        # four HTTPS items are proved observations of `cat_https`, crossed by checked code.
+        self.assertEqual(cases.ADAPTER_ITEMS, {"ca:socket", "enroll:socket"})
+        self.assertEqual(set(cases.HTTPS_PROVED_ITEMS), {"ca:http_server", "enroll:http_client",
+                                                         "enroll:http_server_origin", "enroll:health"})
+        self.assertFalse(cases.ADAPTER_ITEMS & set(cases.HTTPS_PROVED_ITEMS))
+        self.assertLessEqual(cases.ADAPTER_ITEMS | set(cases.HTTPS_PROVED_ITEMS), set(cases.ALL_ITEMS))
+        for item in cases.HTTPS_PROVED_ITEMS:
+            self.assertEqual(run.expected_crossing(item), "checked", item)
         for case in cases.CASES:
             want = {i: run.expected_crossing(i) for i in cases.ALL_ITEMS}
             self.assertTrue(self.passing(case, want).integration_ok, case)
@@ -2816,11 +2825,14 @@ class AdapterItemsAndProfileRevision(unittest.TestCase):
     def test_summary_lines(self):
         want = {i: run.expected_crossing(i) for i in cases.ALL_ITEMS}
         text = run.report([self.passing("success", want)])
-        self.assertIn("  required items crossed by checked code: 24/24\n", text)
-        self.assertIn("  required items observed by tested adapter code: 6/6\n", text)
+        self.assertIn("  required items crossed by checked code: 28/28\n", text)
+        self.assertIn("  required items observed by tested adapter code: 2/2\n", text)
         text = run.report([run.run_fixture("deny")])
-        self.assertIn("required items crossed by checked code: 0/17", text)
-        self.assertIn("required items observed by tested adapter code: 0/4", text)
+        self.assertIn("required items crossed by checked code: 0/19", text)
+        self.assertIn("required items observed by tested adapter code: 0/2", text)
+        text = run.report([run.run_fixture("lost_reply")])
+        self.assertIn("required items crossed by checked code: 0/22", text)
+        self.assertIn("required items observed by tested adapter code: 0/2", text)
 
     def test_a_fixture_claiming_tested_adapter_is_still_a_fixture(self):
         ev = load("success")

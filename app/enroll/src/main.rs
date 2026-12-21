@@ -283,8 +283,10 @@ fn acme(ids: &mut LogIds, port: u16, root: &[u8], boot: &[u8], ev: &mut Evidence
                 let peer = ex.link.conn.facts().and_then(|f| f.peer().as_ref());
                 match (ex.response, peer) {
                     (Some(r), Some(p)) if ex.sent => {
-                        // E's client success: it delivered this response.
-                        if ex.link.conn.http_delivered() {
+                        // HANDOFF item 8: the client's proved HTTP observation (`ClientRead::answer`,
+                        // through `Conn::answer`): E delivered this response for its fully
+                        // acknowledged request; `r` is that answer (`take_response`).
+                        if ex.link.conn.answer().is_some() {
                             seen.ca_http = true;
                         }
                         if matches!(kind, Kind::GetCert) && r.status == 200 {
@@ -366,7 +368,7 @@ fn origin_and_health(ids: &mut LogIds, dir: &str, root: &[u8], leaf: Vec<u8>, in
     }
     let done_file = path(dir, "external.done");
     let start = || std::fs::exists(done_file.as_str()).unwrap_or(false);
-    let body = b"rattle-cat ok\n".to_vec();
+    let body = cat_https::health_body();
     let mut served: Vec<(u32, u16)> = Vec::new();
     let mut answer = |req: &Request, date: &[u8]| -> Option<Response> {
         let status: u16 = if req.target.as_slice() == b"/health" { 200 } else { 404 };
@@ -405,7 +407,7 @@ fn origin_and_health(ids: &mut LogIds, dir: &str, root: &[u8], leaf: Vec<u8>, in
         ev.records.record(l, "origin", "server");
         // The origin's own record of what it served (CR-9 #13): the request E actually
         // dispatched and the response the handler produced, credited only when E wrote all of
-        // it (`http_responded`, E's server success).
+        // it (`http_responded`: `ServerWrite::responded`, proved, HANDOFF item 8).
         if let Some(sv) = l.served.as_ref() {
             if l.conn.http_responded() {
                 seen.origin_http = true;
@@ -433,15 +435,16 @@ fn origin_and_health(ids: &mut LogIds, dir: &str, root: &[u8], leaf: Vec<u8>, in
                 }
             }
         }
+        // HANDOFF item 8: the health client's response is the proved answer (`Conn::answer`, E's
+        // parse of the admitted stream for the fully acknowledged request), and `enroll:health`
+        // is the proved `Conn::health` (that answer a 200 with exactly the health body).
+        let answer = f.link.conn.answer();
         if let Some(c) = classify(Method::Get, b"/health", false, None) {
-            let (st, _) = match f.response.as_ref() {
-                Some(r) => (Some(r.status), ()),
-                None => (None, ()),
-            };
+            let st = answer.as_ref().map(|r| r.status);
             ev.deliveries.push(http_record(hseq, f.link.id, "origin", &c, st, None, None));
         }
-        if let Some(r) = f.response.as_ref() {
-            healthy = r.status == 200 && r.body.as_slice() == b"rattle-cat ok\n";
+        if let Some(r) = answer.as_ref() {
+            healthy = f.link.conn.health();
             ev.health = Some(format!(
                 "{{\"conn_id\":\"c{}\",\"status\":{},\"body_sha256\":\"{}\",\"accepted\":{}}}",
                 f.link.id % 100000,

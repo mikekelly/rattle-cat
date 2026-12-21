@@ -19,6 +19,10 @@
 //   `ServerRead::respond`, E's `Dispatched` phase only): the proved write loop, whose invariant is
 //   E's `server_writes` with the bytes sent `take t q`. E's own error responses (after a read
 //   failure or EOF) go through the core's `server_send`.
+// - The HTTPS observations are the core's proved functions, transcribed: `http_responded` is
+//   `ServerWrite::responded` when E closes; the client's delivered response is
+//   `ClientRead::answer` (read back from the admitted stream with E's parser, for the fully
+//   acknowledged request), and `health` is `ClientRead::health` (HANDOFF item 8).
 // - E's output goes to TLS one chunk at a time; if TLS takes nothing (back pressure) the offer
 //   is repeated after the next `net_written`. When E closes (its response sent, or its request
 //   delivered), the adapter sends `AppClose` (close_notify).
@@ -171,6 +175,9 @@ enum Side {
     CWaiting,
     /// The client's E, from its submit until its response is decided.
     CReading(ClientRead),
+    /// The client's E after it delivered its response: kept for its proved observations
+    /// (`answer`, `health`); later application data is not given to it.
+    CDone(ClientRead),
     /// E has finished.
     Gone,
 }
@@ -390,14 +397,33 @@ impl Conn {
     pub fn http_dispatched(&self) -> bool {
         self.http_dispatched
     }
-    /// E's server wrote its whole response to the dispatched request and closed (E's `Close`
-    /// after `Responding`, no failure): the server side's success observation.
+    /// **The server side's HTTP observation** (`ca:http_server`, `enroll:http_server_origin`):
+    /// `ServerWrite::responded` when E closed, proved to mean that TLS accepted E's whole queue
+    /// `respond_queue m r date` and that it is r's own serialization (not E's 500), for the
+    /// request of method m that the admitted stream completed.
     pub fn http_responded(&self) -> bool {
         self.http_responded
     }
-    /// E's client delivered a response (E's `Deliver`): the client side's success observation.
+    /// E's client delivered a response (E's `Deliver` action): tested, not an observation.
     pub fn http_delivered(&self) -> bool {
         self.http_delivered
+    }
+    /// **The client side's HTTP observation** (`enroll:http_client`): `ClientRead::answer`, the
+    /// response E delivered for its fully acknowledged request, read back from the admitted
+    /// stream with E's parser (proved). None before E delivered, or for a server.
+    pub fn answer(&self) -> Option<Response> {
+        match &self.side {
+            Side::CDone(c) => c.answer(),
+            _ => None,
+        }
+    }
+    /// **The health observation** (`enroll:health`): `ClientRead::health`, `answer()` a 200 with
+    /// exactly the health body (proved).
+    pub fn health(&self) -> bool {
+        match &self.side {
+            Side::CDone(c) => c.health(),
+            _ => false,
+        }
     }
     /// D2's observations of this connection (F-CR9), live or as kept at retirement.
     pub fn observed(&self) -> Option<Observed> {
@@ -440,6 +466,7 @@ impl Conn {
             Side::SDispatched(r) => r.admitted(),
             Side::SWriting(w) => w.admitted(),
             Side::CReading(c) => c.admitted(),
+            Side::CDone(c) => c.admitted(),
             _ => self.read_stream.as_slice(),
         }
     }
@@ -670,6 +697,7 @@ impl Conn {
                 self.side = Side::SOther(http);
                 self.on_http(st, now);
             }
+            Side::CDone(c) => self.side = Side::CDone(c),
             Side::CWaiting => self.side = Side::Gone,
             Side::Gone => {}
         }
@@ -686,10 +714,19 @@ impl Conn {
                     self.request = Some(req);
                     self.end_reading(true);
                 }
-                HAction::Deliver(resp) => {
+                HAction::Deliver(_) => {
+                    // The response the driver gets is the core's proved answer (`answer`): E's
+                    // parse of the admitted stream, for the fully acknowledged request.
                     self.http_delivered = true;
-                    self.response = Some(resp);
-                    self.end_reading(false);
+                    let side = core::mem::replace(&mut self.side, Side::Gone);
+                    match side {
+                        Side::CReading(c) => {
+                            self.read_stream = c.admitted().to_vec();
+                            self.response = c.answer();
+                            self.side = Side::CDone(c);
+                        }
+                        other => self.side = other,
+                    }
                 }
                 HAction::Fail(reason) => {
                     self.http_failure = Some(reason);
@@ -700,13 +737,12 @@ impl Conn {
                     match side {
                         Side::SWriting(w) => {
                             // The server's E closes after the whole response to its dispatched
-                            // request was acknowledged (E's `Responding` → `Closed`), with no E
-                            // failure.
-                            if self.http_dispatched && self.http_failure.is_none() {
-                                self.http_responded = true;
-                            }
+                            // request was acknowledged (E's `Responding` → `Closed`): the proved
+                            // observation.
+                            self.http_responded = w.responded();
                             self.sent = w.sent().to_vec();
                         }
+                        Side::CDone(c) => self.side = Side::CDone(c),
                         other => {
                             self.side = other;
                             self.end_reading(false);

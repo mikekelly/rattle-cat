@@ -41,11 +41,19 @@ ALL_ITEMS = [i for _, items in BOUNDARIES.values() for i in items]
 ITEM_BOUNDARY = {i: b for b, (_, items) in BOUNDARIES.items() for i in items}
 ORIGIN_ITEMS = {"enroll:kem_origin", "enroll:tls_client_origin", "enroll:tls_server_origin",
                 "enroll:http_server_origin", "enroll:check_enrolled_health", "enroll:health"}
-# CR-10 ruling 1(c): these items' flags come from the tested Rust adapter (conn.rs, the net
-# adapter, the driver), not from proved code with functional contracts tied to E's results, so
+# CR-10 ruling 1(c), narrowed by CR-13 (a): these items' flags come from the tested socket loop
+# (app/https/net and the drivers, A-TRANS), not from proved code with a functional contract, so
 # they are "observed by tested adapter code" (`tested_adapter`) and never "crossed by checked code".
-ADAPTER_ITEMS = {"ca:socket", "enroll:socket", "ca:http_server", "enroll:http_client",
-                 "enroll:http_server_origin", "enroll:health"}
+# The four HTTPS items CR-10 also listed here are now computed by proved functions of `cat_https`
+# whose contracts state what they mean (HANDOFF item 8), so they are crossed by checked code:
+# HTTPS_PROVED_ITEMS, with the function each comes from.
+ADAPTER_ITEMS = {"ca:socket", "enroll:socket"}
+HTTPS_PROVED_ITEMS = {
+    "ca:http_server": "ServerWrite::responded",
+    "enroll:http_server_origin": "ServerWrite::responded",
+    "enroll:http_client": "ClientRead::answer",
+    "enroll:health": "ClientRead::health",
+}
 REQUIRED_ITEMS = {
     "success": set(ALL_ITEMS),
     "deny": set(ALL_ITEMS) - ORIGIN_ITEMS - {"ca:issue_leaf", "ca:signer", "enroll:check_enrolled_download"},

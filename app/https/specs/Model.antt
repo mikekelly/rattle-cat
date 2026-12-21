@@ -4,7 +4,9 @@
 -- state it (rattle-http1 `rfc9112/theorems`, Loop.antt: `server_reads`, `client_reads`,
 -- `server_writes`; roadmap item 7), and the adapter's send outcome.
 
-from RattleGenerated.Prelude use List, ℕ, drop, length, take, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use List, Ok, ℕ, [], ◌∷◌, drop, length, take, ◌≡◌, ◌≤◌
+from Rattle.rfc9112.specs.Bytes use OUTPUT_MAX
+from Rattle.rfc9112.specs.Encode use encode_request
 from Rattle.rfc9112.specs.Message use Method, ReqComplete, Request, Response, parse_request
 from Rattle.rfc9112.specs.Engine use Client, Server, Step
 from Rattle.rfc9112theorems.specs.Lemmas.Loop use client_reads, server_reads, server_writes
@@ -32,13 +34,25 @@ SEND_CHUNK = 16384
 abbrev pub SAgree : List ℕ → List ℕ → Server → List ℕ → List ℕ → Type 0
 SAgree auth date h x pending = server_reads auth date h x pending × (length x ≤ ADMIT_MAX)
 
--- **The client's invariant**: E's `client_reads` (Loop.antt) with the adapter's bound. E's
--- client, after submitting a request of method m whose encoding is `req`, with `acked` bytes of
--- it acknowledged, is the state that the admitted response stream x determines with the rest of
--- `req` still queued (`client_after`), and the unconsumed bytes are the rest of x; by E's
--- `client-reads-feed_mixed` this is the twin's `feed_mixed` over the adapter's own calls.
+-- The request E's client queued at its submit: E's encoding (for authority `auth`, within E's
+-- output limit) of a request r of method m; by E's `encode-request-ok`, r's serialization.
+abbrev pub Submitted : List ℕ → Method → List ℕ → Type 0
+Submitted auth m req = (r : Request) × (r.method ≡ m) × (encode_request auth r OUTPUT_MAX ≡ Ok req)
+
+-- **The client's invariant**: E's `client_reads` (Loop.antt) with the adapter's bound, over the
+-- request E queued at submit. E's client, after submitting a request of method m whose encoding
+-- is `req`, with `acked` bytes of it acknowledged, is the state that the admitted response
+-- stream x determines with the rest of `req` still queued (`client_after`), and the unconsumed
+-- bytes are the rest of x; by E's `client-reads-feed_mixed` this is the twin's `feed_mixed` over
+-- the adapter's own calls.
 abbrev pub CAgree : List ℕ → Method → List ℕ → ℕ → Client → List ℕ → List ℕ → Type 0
-CAgree auth m req acked h x pending = client_reads auth m req acked h x pending × (length x ≤ ADMIT_MAX)
+CAgree auth m req acked h x pending =
+    client_reads auth m req acked h x pending × (length x ≤ ADMIT_MAX) × Submitted auth m req
+
+-- The body of `enroll`'s origin's health response, which its health check expects ("rattle-cat
+-- ok" and a line feed; acceptance/cases.py HEALTH_BODY).
+abbrev pub HEALTH_BODY : List ℕ
+HEALTH_BODY = [ 114, 97, 116, 116, 108, 101, 45, 99, 97, 116, 32, 111, 107, 10 ]
 
 -- A request of method m that the stream x completes (the one E dispatched:
 -- `server-reads-dispatch`, `server-reads-dispatched`).

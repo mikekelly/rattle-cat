@@ -21,14 +21,15 @@ from Rattle.rfc9112.specs.Message use
     response_head
 from Rattle.rfc9112.specs.Bytes use head_end
 from Rattle.rfc9112.specs.Engine use
-    CRead, Client, SClosed, SDispatched, SRespond, SResponding, SWritten, Server, Step, client, server, server_step
+    CDone, CRead, Client, SClosed, SDispatched, SRespond, SResponding, SWritten, Server, Step, client, server, server_step
 from Rattle.rfc9112theorems.specs.Lemmas.AgreeClient use cbody_state, client_after, client_state, cpending_state
 from Rattle.rfc9112theorems.specs.Lemmas.Stability use bool-cases
 from Rattle.rfc9112theorems.specs.Lemmas.Association use cond-true
 from Rattle.rfc9112theorems.specs.Lemmas.Idle use cond-false
 from Rattle.rfc9112theorems.specs.Lemmas.Respond use responding, respond_queue, sent-all, sent-grow
 from Rattle.rfc9112theorems.specs.Lemmas.Loop use
-    server-reads-dispatched, server-writes-ack, server-writes-closed, server-writes-respond, server_writes
+    client-reads-done, client_reads, server-reads-dispatched, server-writes-ack, server-writes-closed, server-writes-respond,
+    server_writes
 from Rattle.cat_https.specs.Model use Completes, SAgree, SWrites
 
 -- ---- The server's write side.
@@ -87,6 +88,14 @@ writes-closed auth date m r h x s inv hp =
     inv.1 ∙ sent-all (respond_queue m r date) (length s) t
 
 -- ---- What E's client has queued while it reads its response.
+
+-- A `Done` client (it delivered its response) has nothing queued: after its delivery the adapter
+-- offers TLS nothing more, so the acknowledged count no longer moves.
+pub reads-done-out : (auth : List ℕ) (m : Method) (b : List ℕ) (a : ℕ) (h : Client) (x p : List ℕ)
+    → client_reads auth m b a h x p → h.phase ≡ CDone → h.out ≡ []
+reads-done-out auth m b a h x p inv hp =
+    let d = client-reads-done auth m b a h x p inv hp in
+    ap (λ c. c.out) (inv.0 ∙ ap (client_state auth m (drop a b) x) d.2)
 
 -- While the response stream x decides nothing, the client still holds its queue b; once x
 -- decides, nothing.

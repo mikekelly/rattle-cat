@@ -58,13 +58,17 @@
 #![targets("x86_64-linux")]
 
 use core::marker::Model;
-use http1_engine::{Client as HClient, SPhase, Server as HServer, Step as HStep};
-use http1_types::{Method, Request, Response};
+use http1_encode::{encode_request, encode_response};
+use http1_engine::{CPhase, Client as HClient, SPhase, Server as HServer, Step as HStep};
+use http1_types::{Method, Request, RespOutcome, Response};
+use http1_wire::{parse_response, same};
 use rattle_http_shared::sig::CryptoLog;
 use tls_engine::{Client as TClient, ClientConfig, ClientEntropy, HandshakeFacts, Server as TServer, Step as TStep, TlsAction, TlsEvent};
 
 ghost { use Rattle.rfc9112.specs.Engine as eng };
 ghost { use Rattle.rfc9112theorems.specs.Lemmas.Respond as resp };
+ghost { use Rattle.rfc9112.specs.Encode as enc };
+ghost { use Rattle.rfc9112.specs.Message as msg };
 ghost { use Rattle.tls_engine.specs as tlss };
 ghost { use Rattle.fips180.specs.Sha256 as fips256 };
 ghost { use Rattle.tls_engine.types as tlstypes };
@@ -163,6 +167,16 @@ pub fn sha256(data: &[u8]) -> Option<[u8; 32]>
     let mut out = [0u8; 32];
     sha2::sha256(data, &mut out);
     Some(out)
+}
+
+// ---- The health check's body
+
+/// The body of `enroll`'s origin's health response, which `ClientRead::health` expects.
+#[total]
+pub fn health_body() -> Vec<u8>
+    ensures { result ≡ specs.HEALTH_BODY }
+{
+    copy(b"rattle-cat ok\n")
 }
 
 // ---- The network input buffer
@@ -312,8 +326,8 @@ impl ServerRead {
         self.admitted.as_slice()
     }
 
-    /// The read invariant, for callers' proofs: with `specs.Feed.server-read-feed`, E's state is
-    /// the twin's `feed_server` over the admitted chunks, however they were cut.
+    /// The read invariant, for callers' proofs: with E's `server-reads-feed`, E's state is the
+    /// twin's `feed_server` over the admitted chunks, however they were cut.
     #[total]
     pub fn agree(&self)
         ensures agree { specs.SAgree self.now.auth self.now.date self.now.http self.now.admitted self.now.pending }
@@ -428,6 +442,36 @@ impl ServerWrite {
         put(&mut self.sent, &chunk);
         let st = self.http.written(k);
         Sent::Accepted(k, st)
+    }
+
+    /// **The server's HTTP observation** (`ca:http_server`, `enroll:http_server_origin`; HANDOFF
+    /// item 8). True only if E's server has answered its dispatched request in full and as r
+    /// itself: E is `Closed`, so TLS accepted every byte of its queue q = `respond_queue m r date`
+    /// (`server-writes-closed`, `sent-all`), and E's own encoder accepts r, so q is r's
+    /// serialization for m and not E's 500 (`respond-ok`; by `response_sendable-queue` every r
+    /// that satisfies `response_sendable` passes); the admitted stream completes the request of
+    /// method m that E dispatched.
+    #[total]
+    pub fn responded(&self) -> bool
+        ensures responded {
+            result ≡ true
+            → (self.now.http.phase ≡ eng.SClosed)
+              × (self.now.sent ≡ resp.respond_queue self.now.method self.now.resp self.now.date)
+              × (self.now.sent ≡ enc.serialize_response self.now.method self.now.resp)
+              × specs.Completes self.now.auth self.now.admitted self.now.method
+        }
+    {
+        let closed = match self.http.phase() {
+            SPhase::Closed => true,
+            _ => false,
+        };
+        if !closed {
+            return false;
+        }
+        match encode_response(self.method, &self.resp, 73728) {
+            Ok(_) => true,
+            Err(_) => false,
+        }
     }
 
     /// The write invariant, for callers' proofs.
@@ -660,22 +704,30 @@ impl Model for ClientRead {
 }
 
 impl ClientRead {
-    /// Opens E's client for `auth` and submits r. Some exactly when E queued a non-empty
-    /// encoding: then E's state is its twin's `CSubmit r` from a new client, and `req` is the
-    /// queue.
+    /// Opens E's client for `auth` and submits r. Some exactly when E's encoder accepts r (E's
+    /// `encode_request` within its output limit, checked first) and E queued it: then E's state
+    /// is its twin's `CSubmit r` from a new client, and `req` is the queue, r's serialization
+    /// (`client-reads-open-submit`).
     #[total]
     pub fn submit(auth: &[u8], r: &Request) -> Option<ClientRead>
         ensures submitted {
             (c : specs.CReading) → result ≡ Some c
             → (c.http ≡ (eng.client_step (eng.client_new auth.now) (eng.CSubmit r.now)).0)
               × (c.req ≡ c.http.out) × (c.acked ≡ 0) × (c.admitted ≡ []) × (c.pending ≡ [])
-              × (c.auth ≡ auth.now) × (c.method ≡ r.now.method)
+              × (c.auth ≡ auth.now) × (c.method ≡ r.now.method) × (c.req ≡ enc.serialize_request r.now)
         }
     {
         let mut http = match HClient::open(auth) {
             None => return None,
             Some(h) => h,
         };
+        let encodes = match encode_request(auth, r, 73728) {
+            Ok(_) => true,
+            Err(_) => false,
+        };
+        if !encodes {
+            return None;
+        }
         let st = http.submit(r);
         let req = copy(http.output());
         if req.is_empty() {
@@ -726,6 +778,9 @@ impl ClientRead {
         ensures idle { result ≡ specs.Idle → (self.old.http.out ≡ []) × (self.new ≡ self.old) × (sent.new ≡ sent.old) }
         ensures blocked { result ≡ specs.Blocked → (self.new ≡ self.old) × (sent.new ≡ sent.old) }
         ensures broken { result ≡ specs.Broken → (self.new ≡ self.old) × (sent.new ≡ sent.old) }
+        // Once E delivered its response (`Done`), nothing is offered and nothing changes: the
+        // acknowledged count is the one E delivered at (`answer`, `client-reads-drained`).
+        ensures done { self.old.http.phase ≡ eng.CDone → result ≡ specs.Idle }
         ensures tls_run {
             tlss.Extends tls.old.e.m tls.new.e.m
             × (tls.old.e.conn.complete ≡ true → tls.new.e.conn.complete ≡ true)
@@ -756,9 +811,62 @@ impl ClientRead {
         Sent::Accepted(k, st)
     }
 
-    /// The invariant, for callers' proofs: with `specs.Feed.client-read-feed_mixed`, E's state is
-    /// the twin's `feed_mixed` over the admitted chunks and the acknowledgements, interleaved as
-    /// they were.
+    /// **The client's HTTP observation** (`enroll:http_client`; HANDOFF item 8): the response E's
+    /// client delivered for its request, read back from the admitted stream with E's own parser
+    /// (`http1_wire::parse_response`, proved equal to the twin). Some(q) only if TLS accepted the
+    /// whole request (acked = |req|: `take acked req` is the encoding of the submitted request,
+    /// `specs.Submitted`), E is `Done` (it delivered a response, `client-reads-done`), and the
+    /// admitted stream completes exactly q. Once E is `Done` its queue is empty, so `send` is
+    /// `Idle` and acked no longer moves: the whole request had been acknowledged when E delivered
+    /// q, which is E's `client-reads-drained` (nothing of the request discarded).
+    #[total]
+    pub fn answer(&self) -> Option<Response>
+        ensures answer {
+            (q : msg.Response) → result ≡ Some q
+            → (self.now.acked ≡ length self.now.req) × (self.now.http.phase ≡ eng.CDone)
+              × ((n : ℕ) × (msg.parse_response self.now.method self.now.admitted ≡ msg.RespComplete q n))
+              × specs.Submitted self.now.auth self.now.method self.now.req
+        }
+    {
+        if self.acked != self.req.len() {
+            return None;
+        }
+        let done = match self.http.phase() {
+            CPhase::Done => true,
+            _ => false,
+        };
+        if !done {
+            return None;
+        }
+        match parse_response(self.method, &self.admitted) {
+            RespOutcome::Complete(q, _) => Some(q),
+            RespOutcome::Incomplete => None,
+            RespOutcome::Failed(_) => None,
+        }
+    }
+
+    /// **The health observation** (`enroll:health`; HANDOFF item 8): `answer()` is a 200 whose
+    /// body is exactly `specs.HEALTH_BODY`, the status and body read from that response.
+    #[total]
+    pub fn health(&self) -> bool
+        ensures health {
+            result ≡ true
+            → (q : msg.Response) × (n : ℕ)
+              × (self.now.acked ≡ length self.now.req) × (self.now.http.phase ≡ eng.CDone)
+              × (msg.parse_response self.now.method self.now.admitted ≡ msg.RespComplete q n)
+              × specs.Submitted self.now.auth self.now.method self.now.req
+              × (q.status ≡ 200) × (q.body ≡ specs.HEALTH_BODY)
+        }
+    {
+        match self.answer() {
+            Some(q) => q.status == 200 && same(&q.body, b"rattle-cat ok\n"),
+            None => false,
+        }
+    }
+
+    /// The invariant, for callers' proofs: with E's `client-reads-feed_mixed`, E's state is the
+    /// twin's `feed_mixed` over the admitted chunks and the acknowledgements, interleaved as they
+    /// were.
     #[total]
     pub fn agree(&self)
         ensures agree { specs.CAgree self.now.auth self.now.method self.now.req self.now.acked self.now.http self.now.admitted self.now.pending }

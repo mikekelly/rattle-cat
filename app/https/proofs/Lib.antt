@@ -9,11 +9,17 @@ from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.cat_https.crate.needs use
     impl-ServerRead-feed-invariant_of-self-goal, impl-ClientRead-feed-invariant_of-self-goal,
     impl-ClientRead-send-invariant_of-self-goal, impl-ServerRead-respond-invariant_of-result-goal,
-    impl-ServerWrite-send-invariant_of-self-goal, impl-ServerWrite-writes-returns-clause-writes-goal
-from Rattle.rfc9112.specs.Engine use SInput, CInput, CWritten, SDispatched, SWritten, server_step, client_step
+    impl-ServerWrite-send-invariant_of-self-goal, impl-ServerWrite-writes-returns-clause-writes-goal,
+    impl-ServerWrite-responded-returns-clause-responded-goal, impl-ClientRead-answer-returns-clause-answer-goal,
+    impl-ClientRead-health-returns-clause-health-goal, impl-ClientRead-agree-returns-clause-agree-goal,
+    impl-ClientRead-send-returns-then-len-k-clause-done-goal
+from Rattle.rfc9112.specs.Engine use SInput, CInput, CWritten, CDone, SClosed, SDispatched, SWritten, server_step, client_step
+from Rattle.rfc9112.specs.Message use RespComplete, parse_response
+from Rattle.rfc9112theorems.specs.Lemmas.Respond use respond-ok
+from Rattle.rfc9112theorems.specs.Lemmas.RoundTrip use same-eq
 from Rattle.rfc9112theorems.specs.Lemmas.Loop use client-reads-ack, client-reads-input, server-reads-input
-from Rattle.cat_https.specs.Model use SAgree, CAgree, SWrites
-from Rattle.cat_https.specs.Feed use writes-ack, writes-respond
+from Rattle.cat_https.specs.Model use SAgree, CAgree, SWrites, HEALTH_BODY
+from Rattle.cat_https.specs.Feed use reads-done-out, writes-ack, writes-closed, writes-respond
 from Rattle.cat_https.crate.needs use impl-ClientTls-step-acts-preserved-goal, impl-ClientTls-step-invariant_of-self-goal, impl-ClientTls-send-invariant_of-self-goal
 from Rattle.cat_https.specs.Run use ClientRun, first_hc, next_hc, first_hc-snoc, head-split, next_hc-keep, first-none, first-some, opt-split, run-step, count_hc, keep_hc, owner-ext
 from Rattle.tls_engine.specs.Lemmas.Run use pm-grow, apps-app
@@ -69,7 +75,7 @@ impl-ClientRead-feed-invariant_of-self known =
   let la : length (y ++ c) ≡ length y + length c = length-append y c in
   let iy : length y ≤ 98304 = inv.1 in
   let bound : length (y ++ c) ≤ 98304 = omega (iy, known.if-room-len.is, known.room.is, ly, lc, la) in
-  record { agree = (rw (pu, s3) g.0, grind (bound, pu)) }
+  record { agree = (rw (pu, s3) g.0, grind (bound, pu), inv.2) }
 
 -- The client's write loop: an accepted offer of k ≤ |req| − acked bytes keeps E's `client_reads`
 -- at acked + k (`client-reads-ack`).
@@ -88,7 +94,7 @@ impl-ClientRead-send-invariant_of-self known =
   let le : a + k ≤ length r = omega (known.if-len-k.is, lr, ia) in
   let ack = client-reads-ack au m r a k known.fields_of-self.http y p known.borrow-written.new known.written-st.result inv.0 le
               (grind (known.written-st.ensures.value)) in
-  record { agree = (ack.0, inv.1) }
+  record { agree = (ack.0, inv.1, inv.2) }
 
 -- Respond: from E's `Dispatched m` (the matched phase), the write invariant with nothing sent
 -- (`writes-respond`: `server-reads-dispatched`, `server-writes-respond`).
@@ -121,6 +127,77 @@ impl-ServerWrite-send-invariant_of-self known =
 
 pub impl-ServerWrite-writes-returns-clause-writes {𝓁} : impl-ServerWrite-writes-returns-clause-writes-goal {𝓁}
 impl-ServerWrite-writes-returns-clause-writes known = rw known.fields_of-self.is known.invariant_of-self.writes
+
+pub impl-ClientRead-agree-returns-clause-agree {𝓁} : impl-ClientRead-agree-returns-clause-agree-goal {𝓁}
+impl-ClientRead-agree-returns-clause-agree known = rw known.fields_of-self.is known.invariant_of-self.agree
+
+-- A `Done` client has nothing queued (`reads-done-out`), so the request-length check is never
+-- reached with E `Done`.
+pub impl-ClientRead-send-returns-then-len-k-clause-done {𝓁} : impl-ClientRead-send-returns-then-len-k-clause-done-goal {𝓁}
+impl-ClientRead-send-returns-then-len-k-clause-done known hp =
+  let s = known.fields_of-self in
+  let hp2 : s.http.phase ≡ CDone = grind (hp, known.fields_of-self.is) in
+  let o = reads-done-out s.auth s.method s.req s.acked s.http s.admitted s.pending known.invariant_of-self.agree.0 hp2 in
+  absurd (known.if-n-eq0.is (grind (known.len-n.ensures.value, known.output.ensures.value, o)))
+
+-- **The server's observation.** E `Closed`: its whole queue was sent (`writes-closed`); E's
+-- encoder accepted r: the queue is r's serialization (`respond-ok`).
+pub impl-ServerWrite-responded-returns-clause-responded {𝓁} : impl-ServerWrite-responded-returns-clause-responded-goal {𝓁}
+impl-ServerWrite-responded-returns-clause-responded known e =
+  let s = known.fields_of-self in
+  let inv = known.invariant_of-self.writes in
+  let hp : s.http.phase ≡ SClosed =
+    elim known.match-phase.branch [
+      inl way ↦ grind (known.phase.ensures.value, way.in-Closed.is)
+    | inr way ↦ absurd (cc (sym way.closed-is ∙ known.if-not-closed.is))
+    ] in
+  elim known.match-encode_response.branch [
+    inl way ↦
+      let ok = respond-ok s.method s.resp s.date way.in-Ok.field-0 (grind (known.encode_response.ensures.value, way.in-Ok.is)) in
+      let sq = writes-closed s.auth s.date s.method s.resp s.http s.admitted s.sent inv hp in
+      rw known.fields_of-self.is (hp, sq, sq ∙ ok.0 ∙ ok.1, inv.2)
+  | inr way ↦ absurd (cc (sym way.value-is ∙ e))
+  ]
+
+-- **The client's observation.** The runtime checks (acked = |req|, E `Done`) and E's parser's
+-- equation; the request E queued from the invariant.
+pub impl-ClientRead-answer-returns-clause-answer {𝓁} : impl-ClientRead-answer-returns-clause-answer-goal {𝓁}
+impl-ClientRead-answer-returns-clause-answer known q e =
+  let s = known.fields_of-self in
+  let inv = known.invariant_of-self.agree in
+  let ph : s.http.phase ≡ CDone =
+    elim known.match-phase.branch [
+      inl w ↦ grind (known.phase.ensures.value, w.in-Done.is)
+    | inr w ↦ absurd (cc (sym w.done-is ∙ known.if-not-done.is))
+    ] in
+  let ak : s.acked ≡ length s.req = grind (known.if-acked-len.is, known.len.ensures.value) in
+  elim known.match-parse_response.branch [
+    inl way ↦
+      let hq : way.in-Complete.field-0 ≡ q = grind (way.value-is, e) in
+      let pe : parse_response s.method s.admitted ≡ RespComplete q way.in-Complete.field-1 =
+        grind (known.parse_response.ensures.value, way.in-Complete.is, known.deref.ensures.value, hq) in
+      rw known.fields_of-self.is (ak, ph, (way.in-Complete.field-1, pe), inv.2)
+  | inr (inl way) ↦ absurd (cc (sym way.value-is ∙ e))
+  | inr (inr way) ↦ absurd (cc (sym way.value-is ∙ e))
+  ]
+
+-- **The health observation.** `answer`'s contract, then the status and E's `same` on the body.
+pub impl-ClientRead-health-returns-clause-health {𝓁} : impl-ClientRead-health-returns-clause-health-goal {𝓁}
+impl-ClientRead-health-returns-clause-health known e =
+  elim known.match-answer.branch [
+    inl way ↦
+      let q = way.in-Some.field-0 in
+      let a = known.answer.ensures.answer q way.in-Some.is in
+      elim way.after-if-status-eq200.branch [
+        inl w ↦
+          let st : q.status ≡ 200 = grind (way.fields_of-q.is, w.if-status-eq200.is) in
+          let lit = same-eq w.deref.result.now _ (sym w.same.ensures.value ∙ w.if-same.is) in
+          let body : q.body ≡ HEALTH_BODY = grind (way.fields_of-q.is, w.deref.ensures.value, lit) in
+          (q, a.2.0, a.0, a.1, a.2.1, a.3, st, body)
+      | inr w ↦ absurd (cc (sym (way.value-is ∙ w.value-is) ∙ e))
+      ]
+  | inr way ↦ absurd (cc (sym way.value-is ∙ e))
+  ]
 
 pub impl-ClientTls-step-acts-preserved {𝓁} : impl-ClientTls-step-acts-preserved-goal {𝓁}
 impl-ClientTls-step-acts-preserved known =
