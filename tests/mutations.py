@@ -468,6 +468,39 @@ F_BUGS_HTTPS = {
                        "        Some(st)\n"
                        "    }\n\n"
                        "    /// The admitted stream.\n")]),
+    "f43": ("`ServerWrite::responded` without E's encoder check: E's 500 in place of r would count as r",
+            [(F_HTTPS, "        match encode_response(self.method, &self.resp, 73728) {\n"
+                       "            Ok(_) => true,\n"
+                       "            Err(_) => false,\n"
+                       "        }\n",
+                       "        true\n")]),
+    "f44": ("`ServerWrite::responded` without the `Closed` check: a response still being sent counts",
+            [(F_HTTPS, "        if !closed {\n            return false;\n        }\n        match encode_response(",
+                       "        let _ = closed;\n        match encode_response(")]),
+    "f45": ("`ClientRead::answer` without the acknowledgement check: a response delivered before the whole "
+            "request was accepted counts",
+            [(F_HTTPS, "        if self.acked != self.req.len() {\n            return None;\n        }\n        let done = ",
+                       "        let done = ")]),
+    "f46": ("`ClientRead::health` reads the status only: any 200 body counts as the health body",
+            [(F_HTTPS, "            Some(q) => q.status == 200 && same(&q.body, b\"rattle-cat ok\\n\"),\n",
+                       "            Some(q) => q.status == 200,\n")]),
+    "f47": ("`ClientRead::send` reports a broken offer when E has nothing queued (so a `Done` client is not idle)",
+            [(F_HTTPS, "        let n = self.http.output().len();\n"
+                       "        if n == 0 {\n"
+                       "            return Sent::Idle;\n"
+                       "        }\n"
+                       "        let k = chunk_len(n);\n"
+                       "        if self.req.len() - self.acked < k {\n",
+                       "        let n = self.http.output().len();\n"
+                       "        if n == 0 {\n"
+                       "            return Sent::Broken;\n"
+                       "        }\n"
+                       "        let k = chunk_len(n);\n"
+                       "        if self.req.len() - self.acked < k {\n")]),
+    "f48": ("`ClientRead::submit` keeps a request witness with two extra bytes (not E's queue, not r's "
+            "serialization)",
+            [(F_HTTPS, "        let st = http.submit(r);\n        let req = copy(http.output());\n",
+                       "        let st = http.submit(r);\n        let req = joined(http.output(), b\"\\r\\n\");\n")]),
 }
 
 BUGS.update(F_BUGS_HTTPS)
