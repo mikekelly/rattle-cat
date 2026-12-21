@@ -293,9 +293,11 @@ def _connections(ev, f):
             # validation error at its endpoint; otherwise side and category are both `unknown`.
             known = t["decided_by"] != "unknown"
             decided_here = t["decided_by"] == obs
-            f.require(known == (t["category"] != "unknown")
-                      and (not decided_here or t["alert"] != "unlisted_alert"), "failure_category_inconsistent", cid)
             ve = t.get("validation_error")
+            # A known side is this observer's own, for its engine's validation error, only.
+            f.require(known == (t["category"] != "unknown")
+                      and (not known or (decided_here and t["category"] == "certificate" and ve is not None))
+                      and (not decided_here or t["alert"] != "unlisted_alert"), "failure_category_inconsistent", cid)
             f.require(ve is None or (t["category"] == "certificate"
                                      and (not decided_here or t["alert"] == VALIDATION_ALERT[ve])),
                       "failure_alert_not_the_validation_mapping", cid)

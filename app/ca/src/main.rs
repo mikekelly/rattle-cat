@@ -10,7 +10,7 @@
 // 3. Serve until D/stop exists, one connection at a time (phase 1). `deny` uses DenyAll (with
 //    AlwaysValid, so that the policy is reached); `lost_reply` injects `response_delivery` on
 //    finalize; `success` approves.
-// 4. Write D/ca.observations.json (schema-v2 fragments this process owns, B5) and exit 0.
+// 4. Write D/ca.observations.json (schema-v3 fragments this process owns, B5) and exit 0.
 //
 // The dispatcher is `cat_dispatch` (`Ca::bootstrap`, `dispatch`) with C's JOSE (`cat_jose_c`) and
 // `cat_wire`'s JSON payload decoder; nonces from getrandom (`OsNonces`, A-ENT); the clock is

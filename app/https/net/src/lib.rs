@@ -343,7 +343,7 @@ pub fn alert_name(a: u8) -> &'static str {
     }
 }
 
-/// The schema-v2 TLS records of one finished connection, as seen by `observer`: a `handshakes`
+/// The schema-v3 TLS records of one finished connection, as seen by `observer`: a `handshakes`
 /// record if the handshake completed (its SNI and ALPN are D's facts), a `failures` record if TLS
 /// failed (or the adapter broke it off), a `closures` record otherwise (its `ending` from D's
 /// write/read sides and the driver's own timeout / injected-loss marks). Every record carries
@@ -417,20 +417,17 @@ impl TlsRecords {
             j.raw("}");
             self.handshakes.push(j.out);
         }
-        let other = if observer == "client" { "server" } else { "client" };
+        // CR-10: D2 reports `Fail(a)` but not which endpoint decided it, and its alert number does
+        // not tell (D2 can suppress a local fatal alert; a peer can send 80). The side is recorded
+        // only where the engine reports it, a certificate validation error at this endpoint;
+        // otherwise `unknown` (the failure origin is Open: D2 exports none). `a` is D2's value
+        // (0: no alert).
         let failure: Option<(&str, &str, &str)> = if let Some(a) = c.alert() {
-            // D2: Fail(a) is our alert iff a NetWrite follows in the same step; with none sent,
-            // a is the peer's alert, 0 for EOF before the handshake, or 80 for a local failure.
+            let alert = if a == 0 { "no_alert_sent" } else { alert_name(a) };
             Some(if c.validation_error().is_some() {
-                (observer, "certificate", alert_name(a))
-            } else if c.alert_sent() {
-                (observer, "local", alert_name(a))
-            } else if a == 0 {
-                (other, "transport_eof", "no_alert_sent")
-            } else if a == 80 {
-                (observer, "local", "no_alert_sent")
+                (observer, "certificate", alert)
             } else {
-                (other, "peer_alert", alert_name(a))
+                ("unknown", "unknown", alert)
             })
         } else {
             None

@@ -150,7 +150,12 @@ fn ca_exchange<B: FnMut(&pki_validate::ValidatedPeer) -> Option<Request>>(
             response = Some(r);
             moved = true;
         }
-        if link.done() || now > link.started + CONN_TIMEOUT_S {
+        if link.done() {
+            break;
+        }
+        if now > link.started + CONN_TIMEOUT_S {
+            // CR-10: the driver's timeout is recorded (D-T9 (b), closure ending `timeout`).
+            link.timed_out = true;
             break;
         }
         if !moved {

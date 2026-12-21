@@ -1959,21 +1959,24 @@ class ConnectionRecords(unittest.TestCase):
                 self.assertEqual(self.codes("deny", ev), [])
 
     def test_both_observers_agree_on_a_failure(self):
-        # Where both records know the side, they must agree on it and on the alert.
+        # A known side is the observer's own, for its engine's validation error only (CR-10).
+        mine = dict(validation_error="wrong_anchor")
         ev = load("deny")
-        ev["failures"] = [self.failure("c49990", "server", "server", "certificate", "bad_certificate"),
-                          self.failure("c49990", "client", "client", "certificate", "unknown_ca")]
+        ev["failures"] = [self.failure("c49990", "server", "server", "certificate", "unknown_ca", **mine),
+                          self.failure("c49990", "client", "client", "certificate", "unknown_ca", **mine)]
         self.assertIn("failure_deciding_endpoint_disagrees", self.codes("deny", ev))
-        ev = load("deny")
-        ev["failures"] = [self.failure("c49990", "server", "server", "certificate", "bad_certificate"),
-                          self.failure("c49990", "client", "server", "certificate", "decode_error")]
-        self.assertIn("failure_alert_disagrees", self.codes("deny", ev))
-        # Where either side is unknown there is nothing to compare (CR-10).
-        for other in (self.failure("c49990", "client", "unknown", "unknown", "decode_error"),
-                      self.failure("c49990", "client", "unknown", "unknown", "no_alert_sent")):
+        for bad in (self.failure("c49990", "client", "server", "certificate", "unknown_ca", **mine),
+                    self.failure("c49990", "client", "client", "certificate", "unknown_ca")):
+            with self.subTest(bad=(bad["decided_by"], "validation_error" in bad)):
+                ev = load("deny")
+                ev["failures"] = [bad]
+                self.assertIn("failure_category_inconsistent", self.codes("deny", ev))
+        # Where either side is unknown there is nothing to compare.
+        for other in (self.failure("c49990", "server", "unknown", "unknown", "decode_error"),
+                      self.failure("c49990", "server", "unknown", "unknown", "no_alert_sent")):
             with self.subTest(other=other["alert"]):
                 ev = load("deny")
-                ev["failures"] = [self.failure("c49990", "server", "server", "certificate", "bad_certificate"), other]
+                ev["failures"] = [self.failure("c49990", "client", "client", "certificate", "unknown_ca", **mine), other]
                 self.assertEqual(self.codes("deny", ev), [])
 
     def test_the_drivers_failure_shapes_are_valid_and_the_retired_categories_refused(self):
