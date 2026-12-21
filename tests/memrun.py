@@ -51,6 +51,7 @@ SCENARIOS = {
         ("account 0", "200 nonce=yes status=valid"),
         ("finalize 0 example.test", "403 orderNotReady nonce=yes detail=the order is not ready"),
         ("counters 0", "counters 0 1/1/1/1/1/1 transitions=14 next_serial=3 issued=4 stored=1"),
+        ("policy", "policy approve"),
     ]),
     # Denial under DenyAll with AlwaysValid challenges (F-R2 S1): 403 unauthorized "issuance
     # policy denied", the order invalid with that error, 0/0/0/0/0, no serial.
@@ -58,6 +59,7 @@ SCENARIOS = {
         ("finalize 0 example.test", "403 unauthorized nonce=yes detail=issuance policy denied"),
         # the request, then the launched policy's denying PolicyResult (R-POLICY), nothing else
         ("trace", "trace refusal=none calls=1,5"),
+        ("policy", "policy deny"),
         ("counters 0", "counters 0 0/0/0/0/0/0 transitions=8 next_serial=2 issued=3 stored=0"),
         ("order 0", "200 nonce=yes status=invalid detail=issuance policy denied"),
         ("finalize 0 example.test", "403 orderNotReady nonce=yes detail=the order is not ready"),

@@ -337,6 +337,12 @@ F_BUGS_RUN = {
     "f21": ("The dispatch trace not reset at the start of a dispatch: a refusal's trace then holds the "
             "earlier dispatch's calls",
             [(F_DISP, "    ca.refusal = None;\n    ca.calls = Vec::new();\n", "    ca.refusal = None;\n")]),
+    "f22": ("R-POLICY at the launch: `Ca::bootstrap` configures the CA to approve whatever policy the "
+            "launch selected (a `deny` run would issue)",
+            [(F_DISP, "        let cfg = cat_acme::production::production_config(policy, signer.int_info().not_after());\n",
+                      "        let cfg = cat_acme::production::production_config(Policy::ApproveAll, signer.int_info().not_after());\n")]),
+    "f23": ("R-POLICY at the selection: the `deny` case selects the approving policy",
+            [(F_DISP, "        Some((Policy::DenyAll, Inject::None))\n", "        Some((Policy::ApproveAll, Inject::None))\n")]),
 }
 
 BUGS.update(F_BUGS_RUN)

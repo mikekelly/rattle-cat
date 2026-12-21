@@ -30,6 +30,7 @@
 //! - `validate run|other`: the last downloaded chain through B's `validate_server` for
 //!   `example.test`, under this run's root or another bootstrap's: `valid` or `refused KIND`.
 //! - `der K`: `der K FINGERPRINT` of the CA's committed DER (SHA-256, hex).
+//! - `policy`: the CA's launched policy (`Ca::policy`), `policy approve` or `policy deny`.
 //! - `trace`: the last dispatch's authentication refusal (`Ca::refusal`, `none` if there was
 //!   none) and its trace of `transition` calls (`Ca::calls`), as `trace refusal=NAME calls=C,C,…`
 //!   with each call's input class (cat_dispatch `Call::code`; `calls=` empty for none).
@@ -720,6 +721,14 @@ impl<J: Jose> World<J> {
             cat_wire::text::push_decimal(out, c.signer_runs);
             out.extend_from_slice(b" leaves=");
             cat_wire::text::push_decimal(out, c.leaves);
+            return true;
+        }
+        if cmd == b"policy" {
+            // R-POLICY: the policy the launch selected, which the core's configuration has.
+            out.extend_from_slice(match self.ca.policy() {
+                cat_acme::Policy::ApproveAll => b"policy approve" as &[u8],
+                cat_acme::Policy::DenyAll => b"policy deny",
+            });
             return true;
         }
         if cmd == b"trace" {

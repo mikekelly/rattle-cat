@@ -215,10 +215,14 @@ pub struct Core {
 }
 
 /// The CA. `core` is `None` only while a dispatch holds it (never between dispatches).
+/// `launched` is the policy that the launch selected (`launch`, `Ca::bootstrap`): the invariant
+/// `launch` (R-POLICY) is that the core's configuration has exactly that policy, whenever there is
+/// a core.
 #[derive(Drop)]
 pub struct Ca {
     nonces: NonceStore,
     core: Option<Core>,
+    launched: Policy,
     transitions: u64,
     calls: Vec<Call>,
     csrs: Vec<Option<VerifiedCsr>>,
@@ -229,6 +233,7 @@ pub struct Ca {
     inject: Inject,
     base: Vec<u8>,
     key_authorization: Option<Vec<u8>>,
+    ghost launch: { elim core [ None ↦ ⊤ | Some c ↦ c.pair.cfg.policy ≡ launched ] },
 }
 
 /// What `Ca::bootstrap` hands the driver besides the CA: the `cat.test` TLS key and the root,
@@ -413,7 +418,13 @@ impl Ca {
         validation: Validation,
         inject: Inject,
         base: &[u8],
-    ) -> Option<(Ca, Boot)> {
+    ) -> Option<(Ca, Boot)>
+        // R-POLICY at the launch: the CA is configured with the policy it was given, and keeps
+        // it as its launched policy (the invariant `launch` ties the two from here on).
+        ensures launched {
+            (x : _) → result ≡ Some x → (x.0.launched ≡ policy) × ((c : _) × (x.0.core ≡ Some c) × (c.pair.cfg.policy ≡ policy))
+        }
+    {
         let (signer, boot) = match cat_signer::bootstrap(issuers, ids, run, t0, e) {
             Some(b) => b,
             None => return None,
@@ -425,6 +436,7 @@ impl Ca {
         let ca = Ca {
             nonces: NonceStore::new(),
             core: Some(core),
+            launched: policy,
             transitions: 0,
             calls: Vec::new(),
             csrs: Vec::new(),
@@ -509,6 +521,13 @@ impl Ca {
         }
     }
 
+    /// The policy that the launch selected (R-POLICY: the core's configuration has it).
+    pub fn policy(&self) -> Policy
+        ensures { result ≡ self.now.launched }
+    {
+        self.launched
+    }
+
     /// The number of `transition` calls so far.
     pub fn transitions(&self) -> u64 {
         self.transitions
@@ -553,6 +572,32 @@ impl Ca {
             Inject::None => false,
             _ => true,
         }
+    }
+}
+
+/// The launch (rattle-cat docs/ACCEPTANCE.md "Driver protocol"): the `ca` driver's case selects
+/// the run's policy and injection point, here and nowhere else (R-POLICY): `success` approves,
+/// `deny` denies (the challenges still validate, so the policy is reached), `lost_reply` approves
+/// and loses the finalize's response after the commit. `Ca::bootstrap` configures the CA with the
+/// policy (`launched`), and `dispatch` keeps it.
+#[total]
+pub fn launch(case: &[u8]) -> Option<(Policy, Inject)>
+    ensures success { case.now ≡ specs.CASE_SUCCESS → result ≡ Some (specs.st.ApproveAll, types.Inject.None) }
+    ensures deny { case.now ≡ specs.CASE_DENY → result ≡ Some (specs.st.DenyAll, types.Inject.None) }
+    ensures lost { case.now ≡ specs.CASE_LOST → result ≡ Some (specs.st.ApproveAll, types.Inject.ResponseDelivery) }
+    ensures known {
+        (x : _) → result ≡ Some x
+        → (case.now ≡ specs.CASE_SUCCESS) ⊎ (case.now ≡ specs.CASE_DENY) ⊎ (case.now ≡ specs.CASE_LOST)
+    }
+{
+    if bytes_eq(case, b"success") {
+        Some((Policy::ApproveAll, Inject::None))
+    } else if bytes_eq(case, b"deny") {
+        Some((Policy::DenyAll, Inject::None))
+    } else if bytes_eq(case, b"lost_reply") {
+        Some((Policy::ApproveAll, Inject::ResponseDelivery))
+    } else {
+        None
     }
 }
 
@@ -729,7 +774,9 @@ fn sort(s: &mut State, signer: &mut Signer, mut effects: Vec<Effect>, pending: P
 }
 
 /// A step's effects on the core: the pending work and any authorization.
-fn sorted(core: Core, effects: Vec<Effect>) -> (Core, Pending, Option<SignAuthorization>) {
+fn sorted(core: Core, effects: Vec<Effect>) -> (Core, Pending, Option<SignAuthorization>)
+    ensures config { result.0.pair.cfg ≡ core.pair.cfg }
+{
     let Core { pair, issued, certs, trail, overflow, csr_errs, notes_full } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
@@ -740,7 +787,9 @@ fn sorted(core: Core, effects: Vec<Effect>) -> (Core, Pending, Option<SignAuthor
 
 /// An authorization dropped unexecuted (`SignerDrop`), and a serial that no preparation took
 /// (never: every allocation here is P1's or P1b's) consumed on a refused preparation.
-fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc>) -> Core {
+fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc>) -> Core
+    ensures config { result.pair.cfg ≡ core.pair.cfg }
+{
     let Core { pair, issued, certs, trail, overflow, csr_errs, notes_full } = core;
     let Pair { acme, signer, cfg } = pair;
     let mut acme = acme;
@@ -762,6 +811,7 @@ fn step_plain<C: Clock>(core: Core, transitions: &mut u64, calls: &mut Vec<Call>
         → d ≡ specs.st.decide core.pair.cfg.policy
     }
     ensures balance { length calls.new + transitions.old ≡ length calls.old + transitions.new }
+    ensures config { result.0.pair.cfg ≡ core.pair.cfg }
 {
     let (core, fx, out, _, alloc) = step(core, transitions, calls, input, clock);
     let (core, pending, auth) = sorted(core, fx);
@@ -783,7 +833,10 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
     -> (Core, Outcome, bool)
     // The dispatch trace: one entry per `transition` call made here.
     ensures traced { length ca.new.calls + ca.old.transitions ≡ length ca.old.calls + ca.new.transitions }
-    ensures kept { ca.new.refusal ≡ ca.old.refusal }
+    ensures kept { (ca.new.refusal ≡ ca.old.refusal) × (ca.new.launched ≡ ca.old.launched) × (ca.new.core ≡ ca.old.core) }
+    // R-POLICY: the resolution keeps the configuration, so every step of it runs under the policy
+    // of the core it was given.
+    ensures config { result.0.pair.cfg ≡ core.pair.cfg }
 {
     if let Inject::BeforeReservation = ca.inject {
         ca.inject = Inject::None;
@@ -876,6 +929,7 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
 /// The signer's one execution of an authorization (F-M1's `Signer::execute`), on the core.
 fn execute<E: Entropy>(core: Core, ids: &mut LogIds, auth: SignAuthorization, prepared: PreparedCertificate, e: &mut E)
     -> (Core, Ran)
+    ensures config { result.0.pair.cfg ≡ core.pair.cfg }
 {
     let Core { pair, issued, certs, trail, overflow, csr_errs, notes_full } = core;
     let Pair { acme, signer, cfg } = pair;
@@ -1215,6 +1269,15 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         (resp : msg.Response) (r : _) → result ≡ types.Dispatched.Response resp (types.Path.Refused r) → ca.new.refusal ≡ Some r
     }
     ensures accepted { ca.new.crossed.0 ≡ true → ca.new.refusal ≡ None }
+    // The run invariant, clause 2: R-POLICY. The launched policy is kept, and the core's whole
+    // configuration with it; with `Ca`'s invariant `launch` and `step`'s `policy`, every
+    // `PolicyResult` stepped in a dispatch is `decide` of the policy the launch selected.
+    ensures launched { ca.new.launched ≡ ca.old.launched }
+    ensures configured {
+        elim ca.old.core [
+          None ↦ ⊤
+        | Some c ↦ (c2 : _) × (ca.new.core ≡ Some c2) × (c2.pair.cfg ≡ c.pair.cfg) ]
+    }
 {
     ca.crossed = nothing();
     ca.log = None;

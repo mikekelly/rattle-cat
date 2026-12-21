@@ -25,6 +25,21 @@ abbrev pub known_in : List (List ℕ × ℕ × List ℕ) → List ℕ → Bool
 known_in [] pk = false
 known_in (e ∷ es) pk = bytes_eqb e.2 pk || known_in es pk
 
+-- ---- R-POLICY: the `ca` driver's case names (rattle-cat docs/ACCEPTANCE.md "Driver protocol"),
+-- from which `launch` selects the run's policy.
+
+-- "success"
+abbrev pub CASE_SUCCESS : List ℕ
+CASE_SUCCESS = [ 115, 117, 99, 99, 101, 115, 115 ]
+
+-- "deny"
+abbrev pub CASE_DENY : List ℕ
+CASE_DENY = [ 100, 101, 110, 121 ]
+
+-- "lost_reply"
+abbrev pub CASE_LOST : List ℕ
+CASE_LOST = [ 108, 111, 115, 116, 95, 114, 101, 112, 108, 121 ]
+
 -- ---- (b) The one finalization path: exactly one `Replay-Nonce` field (RFC 9110 §5.1: field
 -- names compare case-insensitively).
 

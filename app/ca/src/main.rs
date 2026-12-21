@@ -137,11 +137,11 @@ fn main() -> u8 {
             return 2;
         }
     };
-    let (policy, inject) = match args.case.as_str() {
-        "success" => (cat_acme::Policy::ApproveAll, Inject::None),
-        "deny" => (cat_acme::Policy::DenyAll, Inject::None),
-        "lost_reply" => (cat_acme::Policy::ApproveAll, Inject::ResponseDelivery),
-        _ => {
+    // R-POLICY: the case selects the policy in the proved `cat_dispatch::launch`, and
+    // `Ca::bootstrap` keeps it as the CA's launched policy.
+    let (policy, inject) = match cat_dispatch::launch(args.case.as_bytes()) {
+        Some(x) => x,
+        None => {
             eprintln!("ca: unknown case");
             return 2;
         }
