@@ -407,14 +407,16 @@ F_BUGS_RUN = {
                      "        if !eq_bytes(h.url.as_slice(), expected_url) {\n            return Err(JwsError::WrongUrl);\n        }\n",
                      "        if !eq_bytes(h.url.as_slice(), expected_url) {\n            return Err(JwsError::WrongUrl);\n        }\n"
                      "        if is_jwk(&h.key) != keys.expects_jwk() {\n            return Err(JwsError::Malformed);\n        }\n")]),
-    "f38": ("Clause 7, A's half: an accepted SignExecuted leaves acks at 0 (A's twin, P4); H1's "
-            "acks <= sign_actions still holds, H1-acks does not (build //acme/laws:cat_acme_laws)",
-            [("acme/twin/specs/Op.antt", "    (put_op s o (record p { acks = 1; stage = Executed }), [], Applied)\n",
-                                         "    (put_op s o (record p { stage = Executed }), [], Applied)\n")]),
-    "f39": ("A's exact sign-event accounting: P1b counts an emission that it never emits (A's twin); the "
+    "f38": ("Clause 7, A's half: P5 accepts SignNotExecuted whenever the signer has not invoked, also while "
+            "the token is still outstanding (A's twin); a later SignerRun then leaves an operation off Signing "
+            "with acks < sign_actions. H1's acks <= sign_actions still holds, H1-acks does not "
+            "(build //acme/laws:cat_acme_laws)",
+            [("acme/twin/specs/Op.antt", "sign_not_executed s o = with_op s o Signing λ p.\n  cond (not_invoked o s.history)\n",
+                                         "sign_not_executed s o = with_op s o Signing λ p.\n  cond (not (invoked o s.history))\n")]),
+    "f39": ("A's exact sign-event accounting: P1a counts an emission that it never emits (A's twin); the "
             "bounds still hold, H1-sign-events-exact does not (build //acme/laws:cat_acme_laws)",
-            [("acme/twin/specs/Op.antt", "        (fail_order (put_op (allocate s o) o (record p { stage = PrepFailed; decision = Some d }))\n",
-                                         "        (fail_order (put_op (allocate s o) o (record p { stage = PrepFailed; decision = Some d; emitted = 1 }))\n")]),
+            [("acme/twin/specs/Op.antt", "(record p { stage = NoSerial; decision = Some d })",
+                                         "(record p { stage = NoSerial; decision = Some d; emitted = 1 })")]),
 }
 
 BUGS.update(F_BUGS_RUN)
