@@ -683,21 +683,11 @@ impl Conn {
                 self.side = Side::SOther(http);
                 self.on_http(st, now);
             }
-            Side::SDispatched(r) => {
-                self.read_stream = r.admitted().to_vec();
-                let mut http = r.into_server();
-                let st = http.eof();
-                self.side = Side::SOther(http);
-                self.on_http(st, now);
-            }
-            Side::SWriting(w) => {
-                self.read_stream = w.admitted().to_vec();
-                self.sent = w.sent().to_vec();
-                let mut http = w.into_server();
-                let st = http.eof();
-                self.side = Side::SOther(http);
-                self.on_http(st, now);
-            }
+            // E ignores EOF once it has dispatched (rattle-http1 `server_eof` in `Dispatched`,
+            // `Responding` and `Closed`: a half-close, the response is still sent), so the
+            // dispatched reader and the write loop are kept as they are.
+            Side::SDispatched(r) => self.side = Side::SDispatched(r),
+            Side::SWriting(w) => self.side = Side::SWriting(w),
             Side::CReading(c) => {
                 self.read_stream = c.admitted().to_vec();
                 let mut http: HClient = c.into_client();
