@@ -413,10 +413,11 @@ F_BUGS_RUN = {
             "(build //acme/laws:cat_acme_laws)",
             [("acme/twin/specs/Op.antt", "sign_not_executed s o = with_op s o Signing λ p.\n  cond (not_invoked o s.history)\n",
                                          "sign_not_executed s o = with_op s o Signing λ p.\n  cond (not (invoked o s.history))\n")]),
-    "f39": ("A's exact sign-event accounting: P1a counts an emission that it never emits (A's twin); the "
-            "bounds still hold, H1-sign-events-exact does not (build //acme/laws:cat_acme_laws)",
-            [("acme/twin/specs/Op.antt", "(record p { stage = NoSerial; decision = Some d })",
-                                         "(record p { stage = NoSerial; decision = Some d; emitted = 1 })")]),
+    "f39": ("A's exact sign-event accounting: P2 counts an emission that it never emits, for every operation "
+            "but the first (A's twin; the KATs use the first); the bounds still hold, H1-sign-events-exact does "
+            "not (build //acme/laws:cat_acme_laws)",
+            [("acme/twin/specs/Op.antt", "(record p { stage = Denied; decision = Some Deny })",
+                                         "(record p { stage = Denied; decision = Some Deny; emitted = cond (eqb o.ix 0) 0 1 })")]),
 }
 
 BUGS.update(F_BUGS_RUN)
