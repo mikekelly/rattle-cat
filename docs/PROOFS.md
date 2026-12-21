@@ -327,3 +327,58 @@ f25 and f26 are refused because the runtime checks are the proof's premises: no 
 every stored certificate's order is `valid`, or that an order's operation names that order, so
 without the checks the goal is not provable (it is true of every reachable state, but unproved).
 f24 is refused at the hand answer, as f16 was: the precondition is the only source of `Decides`.
+
+#### F.1, seventh round: I-7's refusal side, the route, P's account key, the acknowledgements (item 8, second pass)
+
+The second pass on the roadmap's item 8, branch `roadmap`, 21 December 2026, commits `99ae491` to
+`c827166`. Every statement is a contract or a lemma checked by the build of its crate; the builds
+end with no axiom, no `prove!` and no raised limit.
+
+| Item | Statement | Where |
+|---|---|---|
+| I-7's refusal side: C's refusals through F's trait | F's `Jose` trait gains the ghosts `rejects` (the request's refusal, if any, as a function of the body, the expected URL, the key table's accounts and its `jwk` route) and `jws_body` (the signed body as a function of key, nonce, URL, key form, payload and signature). `verify_jws` ensures `refusals` (`rejects ≡ Some e` → `Err e`, log unchanged), `full` (no refusal, log at `LOG_LIMIT` → `LogFull`, log unchanged) and `verdict` (no refusal and room → C's decoding of the body, the header's key from the table, exactly one appended `Verify` entry with verdict v; v false → `BadSignature`; v true → no error); `sign_jws` ensures `body`. `cat_jose_c` proves them from C's `verify_jws` (`refused`, `full`, `bad`, `ok`) and `sign_jws` (`signed`) at the pin, with `rejects` C's `verdict` under `frefusal` and `jws_body` C's `serialize` of its `protected` header; the fixture instance proves them for its own envelope (`specs/Envelope.antt` `rejects`, `fprotected`). `authenticate` ensures `rows6_10`, `log_full` and `rows11_12`: every refusal is `from_jws` of `rejects`, `LogFull`, or `BadSignature` from the logged verdict, so a function of the request, the tables and the logged verdict | `app/jose_api`, `app/jose_c`, `app/jose_fixture`, `app/auth` |
+| The route's canonical target | `paths::path_of` renders each routed target's canonical path (`result ≡ specs.path_of t cursor`, `specs/Paths.antt`); `dispatch` answers `404` before authentication when the request target is not the canonical path of its route. `dispatch` ensures `canonical` (an authenticated `(t, a)`: the request target is `path_of t c` for some cursor c), `authed` (C's decoded header, the signed URL `base ++ target`) and `authed_principal` (the principal is `resolve` of the header's key through the key table) | `app/dispatch/src/paths.rt`, `src/lib.rt`, `proofs/Lib.antt` |
+| The key table's `kid` | `Keys::of`'s `rows`: each row's `kid` is `base ++ path_of (TAccount i) None` for its account i, beside its key (A's key for i) | `app/dispatch` `Keys::of`, `proofs/Invariants.antt` |
+| P's half of the account key (composition finding 10) | The client's `sign` ensures `body`: every signed body is the instance's `jws_body` under `self.account_key`, naming it by `jwk` for newAccount and by `kid` = `self.account_url` otherwise (`specs.key_form`). `next` and `on_lost` keep the key and the URL (`account`); `on_reply` and `react` keep the key (`account_key`) and change the URL only to the `Location` of a reply in phase `Register`, moving to `Ordering` (`registered`). So the key P signs newAccount with is the key of every later request, the finalize included, which names the account by the URL the newAccount reply gave | `app/client/src/lib.rt` |
+| Clause 7, A's half (H1's acknowledgement equality) | `H1-acks` (`acme/laws/specs/Acks.antt`): in every state reached from bootstrap, an operation at `Signing` has `acks = 0`, and any other operation has `acks = sign_actions` (its `Invoked` entries) and no outstanding token; inductive with `Inv1`, row by row (`ack-self-*`) and for the signer (`acks-run`, `acks-drop`: only an operation at `Signing` holds a token). `Ca::state` ensures `acks` (through `Run.antt` `reach-acks`) | `acme/laws`, `app/dispatch` |
+| A's exact sign-event accounting | `H1-sign-events-exact`: over any input sequence from bootstrap, the number of steps that emit a `Sign` equals the sum of the emitted counters (`esum-eq-step`: each step raises the sum by exactly the `Sign` it emits; `emit-*` row by row) | `acme/laws/specs/Acks.antt` |
+
+**Not proved here** (Open in `docs/CLAIMS.md` and `docs/HANDOFF.md`):
+
+- **Clause 7 at the dispatch boundary.** That no operation is at `Signing` between dispatches
+  (so `acks = sign_actions` for every operation there) needs the resolution's control flow in
+  contracts: `sort` (a step's effects without `Sign` leave A's state and give no authorization;
+  P1's `[Sign t]` gives exactly t), `settle`, `step_plain` (a step that cannot emit `Sign` keeps a
+  settled state; `SignNotExecuted o` after `NotInvoked o`, or `SignExecuted o` after `Invoked o`,
+  settles a state in which only o is at `Signing`), `execute` (its arms as `SignerRun` and
+  `SignerDrop` of the token P1 added), `resolve` and `dispatch`, with the counter's saturation as
+  the one exception (`transitions` at 2^64 − 1 refuses the closing step). It is tested in every
+  memrun trace.
+- **The run-level association (I-6's finalize to a named dispatch).** `Reach` is existential over
+  A's event list and holds no record of which dispatch produced an event; the authenticated
+  request's evidence (C's log) is per dispatch and is not kept. A theorem needs the core to carry,
+  with each history event, the authentication that produced it (an invariant over a stored event
+  list, not the existential `Reach`), or the driver's loop in proved code. It still rests on
+  `dispatch` being the only caller of `transition`, by encapsulation.
+- **P's half beyond P.** That A's key for the account named by the newAccount reply's `Location`
+  is the `jwk` of P's newAccount request is the CA's side (A's NewAccount row and the rendered
+  `Location`), and that the reply P received is the CA's reply to that request is R-APP.
+- The clock samples beyond the trace; the issued-nonce relation; the rendering of every reply but
+  the certificate's.
+
+**Planted bugs** (each planted alone on a clean tree, the crate's `.dev` trial or, for A's twin, a
+build of `//acme/laws:cat_acme_laws`; then the planted files restored):
+
+| Id | Bug | First refused | Property |
+|---|---|---|---|
+| f32 | The adapter answers C's `WrongUrl` as malformed | `cat_jose_c` `refusal`: `returns` (`result ≡ specs.frefusal r`) | C's refusals through F's trait |
+| f33 | The fixture instance checks the URL before the key form | `cat_jose_fixture` `verify_jws`: `returns-then-not-eq_bytes` | the trait's exact refusals |
+| f34 | The canonical-target check dropped | `dispatch`: `returns-then-no_token-clause-canonical`, and the hand answers that read the check's facts | the route |
+| f35 | A row's `kid` is the account's orders URL | the loop answer `impl-Keys-of-loop-i-preserved` (`grind`: the row's kid is not `base ++ path_of (TAccount i) None`) | the `kid` |
+| f36 | The client names its key by `jwk` on every request | `cat_client` `sign`: `returns-clause-body` | P's half |
+| f37 | The client also takes the account URL from a challenge reply's `Location` | `cat_client` `react`: `returns-clause-registered` | P's half |
+| f38 | A's P5 accepts `SignNotExecuted` whenever the signer has not invoked, also while the token is outstanding | `Acks.antt` `ack-self-not-executed` only (H1, the KATs and every other law still hold) | clause 7, A's half |
+| f39 | A's P2 counts an emission it never emits, for every operation but the first | `Acks.antt` `emit-policy`, and the older laws that read `emitted` (`Deny`, `Stable`, `History`, `Request`, `Grow`) | the exact accounting |
+
+f38 is refused by `H1-acks` alone. f39's first versions (P1b, then P1a, counting an emission) were
+refused by A's KATs before the laws were read, so f39 counts for operations the KATs do not reach.

@@ -196,6 +196,54 @@ and its lock unchanged. Two commits of this pass, `1a23ebe` and `168d3e8`, restr
 `//acme/laws:cat_acme_laws`'s visibility to `//app/dispatch`, which broke `//cli:acmecli`'s
 analysis; the next commit restores the default visibility (the dispatcher needs none).
 
+### Second pass (21 December)
+
+Commits `99ae491` to the docs commit after `7dc3fae`, in the coordinator's order; the statements,
+proofs and plants are in `docs/PROOFS.md` (§F.1, seventh round), the claims rows in
+`docs/CLAIMS.md`.
+
+- **I-7's refusal side** (`99ae491`). C's exact refusal equations through F's `Jose` trait
+  (`refusals`, `full`, `verdict`; `sign_jws`'s `body`), proved for C's adapter and for the fixture;
+  `authenticate`'s refusals as functions of the request, the tables and the logged verdict.
+- **The route and the `kid`** (`9fe74fc`). `paths::path_of` and the canonical-target check
+  (`canonical`, `authed`, `authed_principal`); each key-table row's `kid` (`rows`).
+- **P's side of the account key** (`261e06a`). `cat_client`'s `body`, `account`, `account_key`,
+  `registered`.
+- **Clause 7, A's half, and the exact sign-event accounting** (`c827166`). `H1-acks`,
+  `H1-sign-events-exact`; `Ca::state`'s `acks`.
+- **Not done:** the run-level association (item 2's "by encapsulation" stays; the reason is under
+  "First open proof obligations", item 2), clause 7 at the dispatch boundary (the plan is under
+  "Next smallest useful claim"), the issued-nonce relation and the clock samples.
+- **CR-12** acknowledged in `docs/REVIEWS.md` (`7dc3fae`).
+
+**Not changed:** `MODULE.bazel` and every pin, `app/https`, the evidence schema, `acceptance/`'s
+cases, `claims-matrix.json`, the claims `ca` emits and the README. The proposed THEOREM.md entries
+are in this stream's report.
+
+**Verification at `7dc3fae`** (code unchanged since; the launcher gate was **not** rerun, as in the
+first pass: the rattle-http sibling has moved past the `rattle_http_shared` pin):
+
+| Check | Result |
+|---|---|
+| `bazel build //acme/twin:cat_acme_twin //acme/model:cat_acme //acme/laws:cat_acme_laws //cli:acmecli //app/jose_api:cat_jose_api //app/jose_c:cat_jose_c //app/jose_fixture:cat_jose_fixture //app/auth:cat_auth //app/client:cat_client //app/dispatch:cat_dispatch //app/ca:ca //app/enroll:enroll //app/memrun:memrun //app/https/check:https_check` | exit 0; no axiom, `prove!`, `admit` or raised limit in the diff from `7d3c13c` |
+| `tests/memrun.py` (C's instance) | 23 scenarios, 545 checks |
+| `tests/memrun.py --fixture` | 22 scenarios, 529 checks |
+| `tests/acme_traces.py` | 34 traces, 497 checks |
+| `tests/test_harness.py` | 172 tests, OK |
+| `tests/mutations.py --check` | 65 plant patches, each matching exactly once (f32–f39 new; f30 re-anchored) |
+| `tests/confinement.py` (under the slice lock) | PASS |
+| `app/https/check/run.py` | 13 checks, all as expected |
+| `acceptance/run.py` (fixtures) | trace PASS in all three cases; integration NOT SATISFIED (`provider_is_fixture`), as it must be |
+| The launcher gate | **not rerun** |
+
+| Executable | SHA-256 |
+|---|---|
+| `ca` (`//app/ca:ca`) | `0c2b110049c63c4a6ac2e26f1cc011dfe7441f17acb76e4cb84f08efe3a7ec5b` (changed: the canonical-target check, the `kid` construction) |
+| `enroll` (`//app/enroll:enroll`) | `487ecd111c1e11f0779f130d9f537259b20bc695d9a63579f0f418ea96e20dbc` (unchanged) |
+| `memrun` (`//app/memrun:memrun`) | `6a6f8e92bc53869625678513bc5615fe52390b8a0639a3baf3f54c96977258db` (changed, as `ca`) |
+| `acmecli` (`//cli:acmecli`) | `82d6c895738ae5da1f016d74f862f4371403f028248b877c210fecf41345c3b9` (unchanged) |
+| `https_check` (`//app/https/check:https_check`) | `381d13199d5deb8c124ae4a9e6c6c27068d879e431093a71a87362d9b1264938` (unchanged) |
+
 ## The transition record's bound: how "the run fails (aborted)" is realised
 
 PROFILE.md's "Size limits" (line 291) requires the run to fail, aborted, when the transition record
@@ -305,24 +353,36 @@ them is listed under item 2.
    - response construction beyond the certificate response (rendering is tested);
    - the run-level association of each `Request` input in A's history with the dispatch that
      authenticated it (per dispatch it is proved: clauses (c), (h), `isolated`; across the run it
-     rests on `dispatch` being the only caller of `transition`, by encapsulation);
+     rests on `dispatch` being the only caller of `transition`, by encapsulation). The second pass
+     did not replace this with a theorem: `Reach` is existential over A's event list and keeps no
+     record of the dispatch that produced an event, and C's log (the authentication's evidence) is
+     per dispatch. A theorem needs `Core` to carry its event list with, per `Request` event, the
+     authentication that produced it, under an invariant that replaces the existential (or the
+     driver's loop in proved code);
    - the `ca` driver's loop dispatching through the one `Ca` that `Ca::bootstrap` returned (Rust
      dialect, by inspection).
-3. **I-7's refusal side:**
-   - propagate C's exact refusal equations through F's `Jose` trait;
-   - the refusal mapping's functional contract: **done** (`from_jws`'s `exact`);
-   - the route's construction (`cat_wire::route`, Rust dialect) and the key table's `kid`s
-     (`render::account_url`); the table's keys are **done** (`Keys::of`'s `rows`); carry the full
-     authenticated-request relation into A's input.
+3. **I-7's refusal side:** **done** in the second pass (`99ae491`, `9fe74fc`): C's exact refusal
+   equations through F's `Jose` trait (`refusals`, `full`, `verdict`), `authenticate`'s refusals as
+   functions of the request, the tables and the logged verdict, the refusal mapping (`from_jws`'s
+   `exact`), the key table's keys and `kid`s (`Keys::of`'s `rows`), and the route answered only at
+   its canonical target (`paths::path_of`, `dispatch`'s `canonical`). `cat_wire::route` itself stays
+   in the Rust dialect: the canonical check makes its result a proved relation of the request target.
+   Left: carrying the full authenticated-request relation into A's input across the run (item 2).
 4. **The account-key association for T5 (3).** The account key of O_P, under which the finalize
    verified, must be shown to be the key P generated (composition finding 10). The CA's half is
-   proved (`dispatch`'s `account_key`); P's half (its newAccount key is A's key for O_P's account)
-   is open.
-5. **Dispatcher (g)**, `acks = sign_actions` at every dispatch boundary. It is tested in every memrun
-   trace.
+   proved (`dispatch`'s `account_key`). P's side is proved (`261e06a`): P signs every request under
+   its one account key, newAccount by `jwk` and the rest by `kid` = the account URL, which is set
+   only from the newAccount reply's `Location`. Open: that A's key for the account this `Location`
+   names is the `jwk` of P's newAccount (the CA's NewAccount row and its rendered `Location`), and
+   that the reply P received is the CA's reply to it (R-APP).
+5. **Dispatcher (g)**, `acks = sign_actions` at every dispatch boundary. A's half is proved
+   (`c827166`): `H1-acks`, and `Ca::state`'s `acks` for every state the CA reaches (an operation at
+   `Signing` has `acks = 0`; any other has `acks = sign_actions` and no outstanding token). Open:
+   that no operation is at `Signing` between dispatches (tested in every memrun trace); the plan is
+   in "Next smallest useful claim".
 6. **The connection ordering** in `app/https/src/conn.rs`. It is written in the Rust dialect and
    tested.
-7. **A's exact sign-event accounting.** The bounds are proved; equality is open.
+7. **A's exact sign-event accounting.** **Proved** (`c827166`, `Acks.antt` `H1-sign-events-exact`).
 8. **Proved HTTPS observations.** These are the items now observed by tested adapter code. Compute them in `cat_https`, with
    functional contracts tied to E's delivery and response-completion results. The socket items
    stay adapter observations.
@@ -346,12 +406,27 @@ All of A's and F's change requests are ruled, and none is pending:
 
 ## Next smallest useful claim
 
-Dispatcher (g), `acks = sign_actions` at every dispatch boundary (item 5). With the history
-invariant (`Core`'s `reach`) the per-operation counters of A's laws apply to the CA's state; what is
-missing is a boundary invariant (an operation's `acks` equals its `Invoked` count once `resolve`
-has stepped `SignExecuted` after each execution) stated in `resolve`'s and `dispatch`'s contracts.
-After it: I-7's refusal side (item 3), whose route and `KeyLookup` construction would also make
-I-5's "requested id" and the authenticated principal's key run-level facts.
+Dispatcher (g) at the boundary (item 5): no operation at `Signing` between dispatches, which with
+`Ca::state`'s `acks` gives `acks = sign_actions` for every operation there. The plan:
+
+1. Twin lemmas, with `Settled s` (no operation at `Signing`) and `SettledBut s o` (only o may be):
+   a step that emits no `Sign` keeps `Settled` (only P1 enters `Signing`, and it emits `Sign`); only
+   a `PolicyResult` emits `Sign`, P1's token is for its operation and is outstanding after it
+   (`tbs_eqb-refl`); any step from a settled state is `SettledBut` its input's operation; the
+   signer's inputs keep the operations and append `Invoked`/`NotInvoked` of the token's operation;
+   `SignNotExecuted o` after `NotInvoked o`, or `SignExecuted o` after `Invoked o`, settles a state
+   that is `SettledBut` o.
+2. Contracts: `sort` (no `Sign` in the effects: no authorization, A's state unchanged; `[Sign t]`:
+   exactly t, unchanged); `step_at` and `step` (a refused call returns no effects, at the counter's
+   end); `settle` (no authorization: A's state unchanged; one: its `SignerDrop`); `execute` (each
+   `Ran` arm as the signer input it applied); `step_plain` (`quiet` for inputs that are not a
+   `PolicyResult`, `closes` for the two closing inputs, each with "or the counter is at its end");
+   `resolve` (`Settled` in, `Settled` out or the counter at its end) and `dispatch`, or a `Ca`
+   invariant over `core` and `transitions` (`Settled`, or `transitions` at 2^64 − 1), which makes it
+   a run-level theorem from the bootstrap state (no operations).
+
+After it: the run-level association (item 2), which needs `Core` to carry its events with their
+authentication.
 
 ## Output bases
 
