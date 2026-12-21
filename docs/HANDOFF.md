@@ -43,6 +43,42 @@ python3 -I app/https/check/run.py       # the HTTPS adapter's checks
   - a rattle-http checkout at exactly the `rattle_http_shared` pin, for `docs/PROFILE.md`;
   - OpenSSL 3.5.5.
 
+### Result on branch `roadmap`: the gate passed at `4104c40` (21 Dec, 13:32 UTC)
+
+This is the gate for the `roadmap` branch. The result below it, at `c8eff20`, remains the result
+for `main`. The gate ran at rattle-cat `4104c4095fab7d7ac1a542871b537671d584ccee`, in a fresh
+layout: a clone of this repository at that commit, a clone of rattle-http detached at the
+`rattle_http_shared` pin `bfbd2d4`, and a clone of Rattle at `3237c14` with its built compiler
+copied in (SHA-256 `f33002fb…`, checked). Every library came from GitHub by `git_override`;
+rattle-tls and rattle-http1 are pinned to commits on their `roadmap` branches (`d565eac`, tagged
+`roadmap-m6` locally, and `035478d`), the others as in the table below.
+
+- The launcher exited 0 and the manifest attested the drivers.
+- The build was cold, with no disk cache. A first attempt with a Bazel disk cache was refused by
+  the manifest (`not built: bazel-bin/app/ca/ca.verdict`): with a disk cache Bazel writes only
+  top-level outputs, so a gate build must not use one. A second attempt with the toolchain as a
+  symbolic link was refused (`manifest_toolchain_override_not_the_pinned_rattle`): the toolchain
+  must be a real sibling checkout.
+
+| Case | Trace | Integration | Crossed by checked code | Observed by tested adapter code | External checks |
+|---|---|---|---|---|---|
+| `success` | PASS | PASS | 28/28 | 2/2 | 5/5 |
+| `deny` | PASS | PASS | 19/19 | 2/2 | 3/3 |
+| `lost_reply` | PASS | PASS | 22/22 | 2/2 | 4/4 |
+
+The four HTTPS items are now crossed by checked code (CR-13 (a), section "The HTTPS adapter"
+below); the two socket items remain observed by tested adapter code.
+
+| Executable | SHA-256 |
+|---|---|
+| `ca` | `5bda10abe56387724cf55bdd315a0f5ee3f4c629c4bdeaaf9ce6b6434e1159ef` |
+| `enroll` | `30e498cc9b10807424c15fa520a438d5ff1ee47a2a01846dd11cbff3833832c8` |
+
+`MODULE.bazel` SHA-256 `6d8d1f77e371e1df7d67ea765761699e583ff7229f2de084b102c28b001fdd43`;
+`MODULE.bazel.lock` unchanged. Archive `acceptance/archive/2026-12-21T133206Z` (git-ignored, not
+published). This section is a docs-only commit after `4104c40`; the gate was not rerun at it. No
+review has read this branch.
+
 ### Last result: the final gate passed at the published pins (21 Dec, 00:29 UTC)
 
 This is the authoritative run. The gate ran at rattle-cat `c8eff20`, with every library taken from
