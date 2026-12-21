@@ -210,6 +210,27 @@ tests/memrun.py checks each, with the transition count.
 | `response_delivery` | finalize | reply produced after commit, not written | none; recovery by HEAD newNonce, order, cert | 1/1/1/1/1 |
 | `challenge_validation` | challenge ack | `ChallengeResult(Invalid)` | 200, challenge `invalid` | authz and order `invalid` |
 
+## The HTTPS adapter's exchanges and failure records (branch `roadmap`)
+
+What changed on the wire side with HANDOFF items 8 and 9 (`docs/PROOFS.md` §F.1, eighth round):
+
+- **The server's response.** E answers only a dispatched request (`ServerRead::respond`, E's
+  `Dispatched` phase). Its queue is r's own serialization when E's encoder accepts r, and E's
+  500 otherwise; `ca:http_server` and `enroll:http_server_origin` are credited only when TLS
+  accepted the whole queue and it is r's serialization (`ServerWrite::responded`). E's own error
+  responses (after a refused request or an EOF) are sent as before and credit nothing.
+- **The client's response.** The response the ACME client and the health client act on is E's
+  parse of the admitted stream (`ClientRead::answer`), given only once TLS has accepted the whole
+  request and E has delivered; E's client never delivers on EOF, so no response is lost by this.
+  A request E's encoder refuses is not sent (`Broken::Unencodable`, as before).
+- **The health check.** The origin serves `cat_https::health_body()` ("rattle-cat ok" and a line
+  feed); `enroll:health` and the `health` record's status and body digest are read from the
+  proved answer (`ClientRead::health`).
+- **Failure records.** `decided_by` and `category` are D2's proved failure origin
+  (`failure_view`): `record`, `handshake_message`, `certificate` or `unknown`, with the side
+  `client`, `server` or `unknown` (the transport's EOF), never inferred from an alert number
+  (`docs/ACCEPTANCE.md`, "Every case").
+
 ## Deviations and open items
 
 - **Status codes and reasons** are RFC 9110's; `413` is "Content Too Large".

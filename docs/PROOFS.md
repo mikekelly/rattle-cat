@@ -382,3 +382,50 @@ build of `//acme/laws:cat_acme_laws`; then the planted files restored):
 
 f38 is refused by `H1-acks` alone. f39's first versions (P1b, then P1a, counting an emission) were
 refused by A's KATs before the laws were read, so f39 counts for operations the KATs do not reach.
+
+#### F.1, eighth round: the HTTPS adapter on E's loop lemmas and D's M6 exports (HANDOFF items 8, 9)
+
+Branch `roadmap`, 21 December 2026, commits `b8fa945` to the docs commit after `e9cb3d4`, built
+against rattle-http1's roadmap worktree (035478d: `Loop.antt`, `Respond.antt`, `Drained.antt`,
+`Sendable.antt`, the proved `phase()` accessors) and rattle-tls `roadmap-m6` (d565eac: the failure
+origin, the application byte counts, the `consumed` contract) by `local_path_override` (a
+development state; `MODULE.bazel`). Every statement is a contract or lemma of `cat_https`, checked
+by the build of `//app/https:cat_https` and of the drivers that link it; no axiom, `admit`,
+`prove!` or raised limit was added. `ServerWrite::send` is `#[partial]` as `server_send` and
+`ClientRead::send` are, because D2's `Server::step` is.
+
+| Item | Statement | Where |
+|---|---|---|
+| The read loops on E's invariants | `SAgree` is E's `server_reads` and `CAgree` E's `client_reads` (`Loop.antt`), each with the adapter's `ADMIT_MAX` bound, and `CAgree` with `Submitted` (the request E queued is E's `encode_request` of a request of its method); `feed` keeps them by `server-reads-input` / `client-reads-input`, `ClientRead::send` by `client-reads-ack`. `server-read-feed` and `client-read-feed_mixed`, the copies of E's `server-reads-feed` and `client-reads-feed_mixed`, are deleted | `specs/Model.antt`, `proofs/Lib.antt` |
+| The server's write loop | `ServerRead::respond(r)` (E `Dispatched m` only, a runtime check of the proved `phase()`) gives a `ServerWrite` whose invariant `SWrites` is E's `server_writes auth date m r h t` at t = \|sent\|, with `sent ≡ take t (respond_queue m r date)` and the admitted stream completing a request of method m (`writes-respond`: `server-reads-dispatched`, `server-writes-respond`); each accepted offer of k bytes keeps it with `sent` grown by exactly the first k bytes E queued (`writes-ack`: `responding-out`, `server-writes-ack`, `sent-grow`) | `specs/Feed.antt`; `ServerRead::respond`, `ServerWrite::send` |
+| Server observation (`ca:http_server`, `enroll:http_server_origin`) | `ServerWrite::responded` ensures `responded`: true only if E is `Closed`, `sent ≡ respond_queue m r date` (`writes-closed`: `server-writes-closed`, `sent-all`), `sent ≡ serialize_response m r` (E's `encode_response` accepted r: `respond-ok`; every `response_sendable` r passes, `response_sendable-queue`), and `Completes auth admitted m` | `ServerWrite::responded`; `proofs/Lib.antt` |
+| Client observation (`enroll:http_client`) | `ClientRead::answer` ensures `answer`: `Some q` only if `acked ≡ length req`, E is `Done`, `parse_response m admitted ≡ RespComplete q n` (E's proved parser `http1_wire::parse_response`; E's `client-reads-done`), and `Submitted`. `ClientRead::send` ensures `done`: a `Done` client's offer is `Idle` (`reads-done-out`), so `acked` no longer moves after delivery: the delivery came after the whole request was accepted (`client-reads-drained`). `ClientRead::submit` checks E's encoder first and ensures `req ≡ serialize_request r` | `ClientRead::answer`, `send`, `submit` |
+| Health observation (`enroll:health`) | `ClientRead::health` ensures `health`: that answer, `q.status ≡ 200` and `q.body ≡ specs.HEALTH_BODY` (E's `same`, `same-eq`); `health_body()` is the origin's body | `ClientRead::health`, `health_body` |
+| The failure origin (HANDOFF item 9) | `failure_view` ensures `result ≡ (specs.decider f.origin, specs.category f.origin validated)` over D2's `Failure` (M6 `Client::failure` / `Server::failure`; `step`'s `failed` ensures make it the connection's one `Fail`): record refusal → (this, `record`); stage-2 refusal → (this, `handshake_message`); message refusal → (this, `unknown`), or `certificate` with the client's validation refusal (M6 `VLink`); local → (this, `unknown`); the peer's alert → (peer, `unknown`); the transport's EOF → (`unknown`, `unknown`) | `specs/Model.antt` `decider`, `category`; `failure_view` |
+
+`conn.rs` (Rust dialect) only transcribes these results: `http_responded` is `ServerWrite::responded`
+when E closes; the client's response is `ClientRead::answer`; `health` and `failure_view` call the
+core. The drivers write the items and records from them.
+
+**Not proved here:** the connection ordering in `conn.rs` (HANDOFF item 6), so that the bytes the
+adapter feeds E are the connection's AppData and the bytes it offers TLS are E's output rests on
+`conn.rs` (tested; R-APP); the run-level request–response association; a message refusal's stage
+(D2 exports the phase only); the socket items.
+
+**Planted bugs** (each planted alone with `tests/mutations.py` on a clean tree in the stream's
+own worktree, `bazel run //app/https:cat_https.dev`, then the file restored; f43–f46 were also
+rerun with their hand answers removed, and their goals stayed open):
+
+| Id | Bug | First refused | Property |
+|---|---|---|---|
+| f40 | The write loop records the offered bytes as sent before TLS accepted them | `ServerWrite::send`: `returns-then-consumed-eq0-clause-blocked`, `invariant_of-self-2` (and the hand answer's facts) | the write invariant |
+| f41 | `respond` answers whatever E's phase | `ServerRead::respond`: `returns-clause-answered` (the hand answer's `match-phase` is gone) | the write invariant's start |
+| f42 | The server's read loop gives E only the new chunk | `ServerRead::feed`: `returns-clause-fed` (the hand answer's `joined-inp` is gone) | the read invariant |
+| f43 | `responded` without E's encoder check | `ServerWrite::responded`: `returns-clause-responded` | never the 500 |
+| f44 | `responded` without the `Closed` check | the same | the whole queue sent |
+| f45 | `answer` without the acknowledgement check | `ClientRead::answer`: `returns-clause-answer` | the whole request |
+| f46 | `health` checks the status only | `ClientRead::health`: `returns-clause-health` | the health body |
+| f47 | `ClientRead::send` is `Broken` when E has nothing queued | `ClientRead::send`: `returns-then-n-eq0-clause-done` | `acked` frozen after delivery |
+| f48 | `submit` keeps a request witness with two extra bytes | `ClientRead::submit`: `invariant_of-result`, `returns-clause-submitted` | `Submitted` |
+| f49 | `failure_view` names this endpoint for the peer's alert | `failure_view`: `returns` | the failure origin |
+| f50 | `failure_view` calls every message refusal a certificate refusal | `failure_view`: `returns` | the failure origin |

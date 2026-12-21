@@ -244,6 +244,62 @@ first pass: the rattle-http sibling has moved past the `rattle_http_shared` pin)
 | `acmecli` (`//cli:acmecli`) | `82d6c895738ae5da1f016d74f862f4371403f028248b877c210fecf41345c3b9` (unchanged) |
 | `https_check` (`//app/https/check:https_check`) | `381d13199d5deb8c124ae4a9e6c6c27068d879e431093a71a87362d9b1264938` (unchanged) |
 
+## The HTTPS adapter on rattle-http1's item 7 and rattle-tls M6 (branch `roadmap`, 21 December)
+
+HANDOFF items 8 and 9 below, and R-APP's per-call parts, on rattle-http1's roadmap worktree
+(035478d) and rattle-tls `roadmap-m6` (d565eac). The statements, proofs and plants are in
+`docs/PROOFS.md` (§F.1, eighth round), the claims rows in `docs/CLAIMS.md`.
+
+- **Development state.** `MODULE.bazel` takes `rattle_http1` from `../rattle-http1-roadmap` and
+  `rattle_tls` from `../rattle-tls-m6` by `local_path_override` (`b8fa945`), every other pin
+  unchanged. `acceptance/manifest.py` refuses a local override by design, so **the launcher gate
+  cannot run in this state and was not rerun**; it also needs rattle-http at the
+  `rattle_http_shared` pin. At publication both become `git_override`s at the published commits.
+- **The loops** (`007b72c`). `SAgree` / `CAgree` are E's `server_reads` / `client_reads`; the
+  copies of E's inductions are gone; `ServerRead::respond` and `ServerWrite` carry E's
+  `server_writes` with the bytes TLS accepted `take t (respond_queue m r date)`.
+- **The HTTPS observations** (`adca381`, item 8). `ServerWrite::responded`, `ClientRead::answer`
+  and `ClientRead::health` compute `ca:http_server`, `enroll:http_server_origin`,
+  `enroll:http_client` and `enroll:health`, each with a contract stating what it means (PROOFS.md).
+  By the orchestrator's ruling (CR-13 (a)) those four items are now crossed by checked code:
+  `acceptance/cases.py` `ADAPTER_ITEMS` is the two socket items, `HTTPS_PROVED_ITEMS` names the
+  four and their functions. The client's response is the proved answer.
+- **The failure origin** (`e9cb3d4`, item 9). The drivers take each failure's `decided_by` and
+  `category` from D2's proved `failure()` through the proved `failure_view` (CR-13 (b)), within
+  schema v3's existing values; `acceptance/cases.py` requires those values where it required
+  `unknown`.
+- **Not changed:** the evidence schema, `claims-matrix.json`, the claims `ca` emits, the README
+  (its gate counts, 24/24, 17/17, 20/20 and 6/6, 4/4, 4/4, become 28/28, 19/19, 22/22 and 2/2 at
+  the next gate), every other pin.
+
+**Verification at `e9cb3d4`** (the launcher gate was **not** rerun: see above):
+
+| Check | Result |
+|---|---|
+| `bazel build` of the 14 targets (as in the second pass) | exit 0; no axiom, `admit`, `prove!` or raised limit in the diff from `b53fa83` |
+| `tests/memrun.py` (C's instance) | 23 scenarios, 545 checks |
+| `tests/memrun.py --fixture` | 22 scenarios, 529 checks |
+| `tests/acme_traces.py` | 34 traces, 497 checks |
+| `tests/test_harness.py` | 173 tests, OK |
+| `tests/mutations.py --check` | 76 plant patches, each matching exactly once (f40–f50 new) |
+| `tests/confinement.py` (under the slice lock) | PASS |
+| `app/https/check/run.py` | 13 checks, all as expected (the loopback exchange now checks the proved `health`, `answer` and `responded`; `garbage-to-server` the proved failure origin) |
+| `acceptance/run.py` (fixtures) | trace PASS in all three cases; `0/28`, `0/19`, `0/22` crossed and `0/2` observed; integration NOT SATISFIED (`provider_is_fixture`), as it must be |
+| The drivers by hand, by the driver protocol (not the launcher, not the gate) | `success`, `deny`, `lost_reply`: both drivers exit 0, every scenario item present, the health record from the proved answer |
+| The launcher gate | **not rerun** |
+
+| Executable | SHA-256 |
+|---|---|
+| `ca` (`//app/ca:ca`) | `4210edce7480f5612b8242954dc641619697d95f5e4263726109a0d78f6639b7` (changed: the libraries at the roadmap revisions, the write loop, the observations, the failure origin) |
+| `enroll` (`//app/enroll:enroll`) | `88256b6dcb786700cd7441bcf4589739a9325be58e3787b386c73f71e42b8a9a` (changed, as `ca`, and the health observation) |
+| `memrun` (`//app/memrun:memrun`) | `6a6f8e92bc53869625678513bc5615fe52390b8a0639a3baf3f54c96977258db` (unchanged) |
+| `acmecli` (`//cli:acmecli`) | `82d6c895738ae5da1f016d74f862f4371403f028248b877c210fecf41345c3b9` (unchanged) |
+| `https_check` (`//app/https/check:https_check`) | `e8a80f5904c1312ee1e350398c3f7166bc1c1d8c8a78a5b6cffe86ee462525a8` |
+
+Each driver's published copy equals its verdict output, and neither lists axioms. `MODULE.bazel`
+SHA-256 `d1c44e5e65900226a5ee0940c75c8fa9cf9246966050835de533cd4d3f1bc6fe`; `MODULE.bazel.lock`
+unchanged (`19909a57…`).
+
 ## The transition record's bound: how "the run fails (aborted)" is realised
 
 PROFILE.md's "Size limits" (line 291) requires the run to fail, aborted, when the transition record
@@ -342,7 +398,11 @@ them is listed under item 2.
    - **What waits on them:** I-1, I-2 and I-4 are tested only because of them, and I-8, I-9, I-D,
      I-L and T5 are conditional on them.
    - **Owners:** D with F for the `ClientTls` fold (`app/https/specs/Run.antt`); F with D's
-     accepted-send and admitted-AppData exports (F-CR9 items 1–3).
+     accepted-send and admitted-AppData exports (F-CR9 items 1–3), which rattle-tls M6 now
+     provides (`app_received`, `app_sent`, `consumed`). F's part of R-APP (that E is fed exactly
+     the connection's AppData and TLS accepts exactly E's output) needs the data path of
+     `conn.rs` in proved code (item 6); the run-level statement over the TLS history (I3 (3),
+     the `ClientTls` fold's transcript facts) waits for the TLS stream's later tags.
 2. **The dispatcher's run invariant** (`app/dispatch`). **Proved** (item 8): refusal isolation over
    a per-dispatch trace of transition calls, a `Dropped` refusal included; the launch-selected policy
    (R-POLICY at the dispatcher); A's state as a run of the twin (the history), with every
@@ -381,13 +441,22 @@ them is listed under item 2.
    that no operation is at `Signing` between dispatches (tested in every memrun trace); the plan is
    in "Next smallest useful claim".
 6. **The connection ordering** in `app/https/src/conn.rs`. It is written in the Rust dialect and
-   tested.
+   tested. Since the HTTPS adapter round it only transcribes the proved observations (item 8) and
+   the failure origin (item 9); what it still decides is the order of events and which bytes
+   reach E and TLS: that every AppData payload TLS delivers is fed to E, in order, and that only
+   the core's send functions offer TLS bytes (R-APP's adapter part; see item 1).
 7. **A's exact sign-event accounting.** **Proved** (`c827166`, `Acks.antt` `H1-sign-events-exact`).
-8. **Proved HTTPS observations.** These are the items now observed by tested adapter code. Compute them in `cat_https`, with
-   functional contracts tied to E's delivery and response-completion results. The socket items
-   stay adapter observations.
-9. **The TLS failure origin.** D2 reports `Fail(a)` but not which endpoint decided it, so the drivers
-   record `unknown` (owner D, for an export).
+8. **Proved HTTPS observations.** **Done** (branch `roadmap`, `adca381`): `ServerWrite::responded`,
+   `ClientRead::answer` and `ClientRead::health`, with contracts tied to E's response-completion
+   (`server-writes-closed`, `sent-all`, `respond-ok`) and delivery results (E's parser,
+   `client-reads-done`, the drained acknowledgement); the four HTTPS items are crossed by checked
+   code (CR-13 (a)). The socket items stay adapter observations. Left: the transcription through
+   `conn.rs` and the drivers (Rust dialect, item 6).
+9. **The TLS failure origin.** **Done** (`e9cb3d4`): D2's proved `failure()` (rattle-tls M6) through
+   the proved `failure_view` (CR-13 (b)). Left, as schema v3 cannot express it or D2 does not
+   export it: a message refusal's stage (D2 exports the phase only, so `unknown`), a local
+   failure's category (v3 has no `local`), the transport's EOF as a side (v3 has no
+   `transport_eof`).
 10. **Policy preservation across the run**: proved at the dispatcher (item 2; `launch`, `Ca`'s
     invariant `launch`, `dispatch`'s `launched` and `configured`, `Core`'s `reach`). The proposed
     THEOREM.md change is recorded below ("Roadmap item 8"); until it is ruled, R-POLICY stays a
