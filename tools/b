@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# tools/b BAZEL-ARGS...: the build host's wrapper. It runs one Bazel command on rattle-cat's slice
-# (16-23, or $RATTLE_CAT_SLICE) through rattle-http's slice-lock, a sibling checkout that exists on
-# the build host only, with the lock's descriptor closed for Bazel itself, so that the Bazel server
-# the command may start does not inherit it and hold the slice after the command ends. It checks the
-# pinned Rattle compiler first. Elsewhere, run `bazel` directly (README, "Reproduce").
+# tools/b BAZEL-ARGS...: an optional helper that runs one Bazel command after checking the pinned
+# Rattle compiler. With RATTLE_CPUS unset it runs `bazel` directly. With RATTLE_CPUS set to a
+# `taskset` CPU list, and rattle-http checked out as a sibling, it runs Bazel through
+# ../rattle-http/tools/slice-lock on those CPUs, with the lock's descriptor closed for Bazel
+# itself, so that the Bazel server the command may start does not inherit it and hold the lock
+# after the command ends.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ "$(sha256sum ../rattle/rattle/build/rattle | cut -d' ' -f1)" = f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0 ] || { echo "tools/b: wrong rattle compiler" >&2; exit 3; }
-exec ../rattle-http/tools/slice-lock "${RATTLE_CAT_SLICE:-16-23}" -- bash -c 'bazel "$@" 9>&-' bazel "$@"
+if [ -n "${RATTLE_CPUS:-}" ] && [ -x ../rattle-http/tools/slice-lock ]; then
+  exec ../rattle-http/tools/slice-lock "$RATTLE_CPUS" -- bash -c 'bazel "$@" 9>&-' bazel "$@"
+fi
+exec bazel "$@"

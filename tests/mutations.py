@@ -12,9 +12,9 @@ reachable and effect-level counterparts, after Astra's A-R3 B2).
     python3 -I tests/mutations.py --check     # every patch matches exactly once, nothing written
 
 Plant only in a disposable checkout (CONVENTIONS.md, "Twins, mutation and planted bugs"; Astra
-S7), never in the main one: `git -C ~/code/rattle-cat worktree add <dir> HEAD`, plant there, build
+S7), never in the main one: `git worktree add <dir> HEAD`, plant there, build
 `//acme/twin:cat_acme_twin //acme/laws:cat_acme_laws` (twin plants) or `//acme/model:cat_acme`
-(implementation plants) through slice-lock, record which theorem or goal fails first, then
+(implementation plants), record which theorem or goal fails first, then
 `git checkout -- acme` there; expunge and remove the worktree at the end. Each replacement must
 match exactly once, or nothing is written. The results are in docs/PROOFS.md, §A.2 (twin) and
 §A.3 (implementation).

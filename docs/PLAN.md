@@ -1,6 +1,6 @@
 # Plan for A (ACME lifecycle) and F (CAT integration and evidence), Wave 1
 
-Lead: the A/F deliverable lead (Opus 5.5). Slice 8-15. Written 20 December 2026. **Revision 2**,
+Lead: the A/F deliverable lead (Opus 5.5). Written 20 December 2026. **Revision 2**,
 after Astra's plan review A-R1 (verdict "revise first"), **revision 3** after its re-review A-R2
 (verdict "A0 not released"), **revision 4** after A-R3 ("A0 not released", narrower), and **revision 5** after A-R4 ("A0 not released" on three named corrective items); `docs/REVIEWS.md` A-R1 and A-R2, and the two revision tables at the
 end). Revisions 1 (`9efd9e9`) and 2 (`cc60c75`) were the reviewed texts. Where this plan and the
@@ -291,7 +291,7 @@ declaration | intended law, in `docs/PROOFS.md` §A.2 (twin) and §A.3 (implemen
 refused by the refinement proof, `cb6da1c`).
 
 **Revision 2 (A-R1 S7).** Plants are applied only in a **disposable git worktree**
-(`/home/ubuntu/code/rattle-cat-mut`), never in the main checkout. To stay within two output bases,
+(`rattle-cat-mut`), never in the main checkout. To stay within two output bases,
 the finished shared crate's base was expunged first (17:10 UTC); the worktree's base is expunged and
 the worktree removed when the campaign ends. The plants are those of A-R1 S4: a second `Sign`
 through a *second operation* on the same order driven through approval (per-order H1 and
@@ -537,7 +537,7 @@ S5's mixed-chain recipe and OpenSSL checkpoint as soon as B's and D2's executabl
 | An inductive `Inv` that is too weak | state H1–H12 over one strengthened `Inv` (tokens ↔ `Signing` with no history entry; records only after `Invoked`; at most one op per order) |
 | The twin agreeing with the implementation because one was copied from the other | the twin is written from this table and the RFC first, by a different worker from the model's |
 | A-local abstract types drifting from B's and C's | §A.2's refinement obligations are named and tracked in the claims table |
-| Shared host | slice 8-15 only, `slice-lock` for full builds (server started outside the lock, F-CR4), two output bases (`rattle-http/shared`, `rattle-cat`) |
+| Shared host | one assigned CPU slice only, `slice-lock` for full builds (server started outside the lock, F-CR4), two output bases (`rattle-http/shared`, `rattle-cat`) |
 
 ## Delegation
 

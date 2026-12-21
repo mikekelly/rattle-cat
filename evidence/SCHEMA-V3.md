@@ -142,7 +142,7 @@ evidence can satisfy an acceptance case.
    it is required when the status is `reviewed` and forbidden otherwise. The hypothesis registry
    adds `R-TLS-HIST` and `R-APP`, the implementation refinements THEOREM.md's ledger names
    (CR-9). Every claim in command evidence, not only the required ones, must equal its row of
-   `acceptance/claims-matrix.json` (README "Claims emitted in integration evidence", `7fda008`):
+   `acceptance/claims-matrix.json` (the README's table "Claims emitted in integration evidence" at `7fda008`, now in `docs/CLAIMS.md`):
    same ids, status, review and hypothesis set; extra, missing or stronger claims are refused.
    **Scenario-specific requirements:** `success` needs T5 with I-1–I-9 and I-R; `deny` needs
    T5-deny with I-D, I-5 and I-8; `lost_reply` needs T5-lost with I-L, I-4, I-5, I-6 and I-8.
@@ -199,7 +199,7 @@ evidence can satisfy an acceptance case.
 8. **Launcher (B4, S6; Astra F-R2 S3).** Under `--provider command` a missing or malformed
    manifest, any mismatch, and a missing `RATTLE_SLICE` all refuse before a child process
    starts. There is no unattested trial mode in phase 1. The drivers are `//app/ca:ca` and
-   `//app/enroll:enroll`; the gate runs under slice 16-23.
+   `//app/enroll:enroll`; the gate runs under `slice-lock`.
 9. **Archive (CR-9, Astra final #16).** `run.started_utc` is taken when the run starts, before
    any check or launch. Each `--provider command` invocation archives, under
    `acceptance/archive/<started_utc>/` (ignored by git), every case's validated merged evidence,

@@ -3,8 +3,8 @@
 ## A. The ACME twin and its laws (worker T)
 
 Crates: `acme/twin` (`cat_acme_twin`, the specification) and `acme/laws` (`cat_acme_laws`, the
-theorems). Verdict: `~/code/rattle-http/tools/slice-lock 8-15 -- bash -c 'bazel build
-//acme/twin:cat_acme_twin //acme/laws:cat_acme_laws 9>&-'` exits 0. No axiom, no `unproved`, no
+theorems). Verdict: `bazel build //acme/twin:cat_acme_twin
+//acme/laws:cat_acme_laws` exits 0. No axiom, no `unproved`, no
 `proved = False`, no raised step limit, no `prove!`. Every law over runs has the premise
 `bootstrap cfg root inter leaf ider ≡ Some s0` and holds for every configuration and every finite
 list `es` of `(input, now)` events, the signer's inputs among them. H1's `sign_actions` is A-CR1's
@@ -34,7 +34,7 @@ Known answers: `acme/twin/specs/Kats.antt`, `OpKats.antt`, `acme/laws/specs/Trac
 
 ### A.2 Planted bugs of the twin (`tests/mutations.py` ids 1–12, disposable worktree)
 
-Campaign of 20 December 2026, 17:46–17:48 UTC, worktree `/home/ubuntu/code/rattle-cat-mut3` at
+Campaign of 20 December 2026, 17:46–17:48 UTC, worktree `rattle-cat-mut3` at
 `20bbd3a` (baseline build exit 0; the worktree was then removed and its output base expunged; an
 earlier campaign of ids 1–9 ran at 17:18 in `rattle-cat-mut` at `0d07d08`). Each plant was built
 twice: the twin with its known answers, then the twin without them (`Kats.antt` and `OpKats.antt`
@@ -67,7 +67,7 @@ the function it touches.
 
 **Campaign of 20 December 2026, 18:00–18:08 UTC, against the revision-3 model** (twin
 `f748bec` Op.antt rev 3 and later twin commits; model `1e110be`; plants at `120b5ef`). Worktree
-`/home/ubuntu/code/rattle-cat-mut4` at `120b5ef`: baseline `bazel build //acme/model:cat_acme`
+`rattle-cat-mut4` at `120b5ef`: baseline `bazel build //acme/model:cat_acme`
 green first (exit 0); then one plant at a time, `git checkout -- acme` between plants; the
 worktree's output base expunged and the worktree removed afterwards. Every plant was refused at
 "Checking the theorem of //acme/model:cat_acme" (exit 1: a goal the tactic cannot prove, never a
@@ -97,7 +97,7 @@ plants; m2b and m4b are the mandatory witnesses that A-R3 B2 asked for.
 Crate `acme/model` (`cat_acme`): `transition` is proved equal to the twin's `step`, and every
 function under it carries the contract of the twin definition it mirrors, so a plant is refused by
 the contract of the function it touches. Campaign of 20 December 2026, 17:25–17:27 UTC, worktree
-`/home/ubuntu/code/rattle-cat-mut2` at `cc60c75` (baseline `bazel build //acme/model:cat_acme`
+`rattle-cat-mut2` at `cc60c75` (baseline `bazel build //acme/model:cat_acme`
 green first; one plant at a time, `git checkout -- acme` between plants; output base expunged and
 worktree removed afterwards). Every plant was refused at "Checking the theorem of
 //acme/model:cat_acme" (a goal the tactic cannot prove, never a parse or type error). "Caught by"
@@ -136,7 +136,7 @@ implementation is proved equal to it.
 ### F.1 F-M2 planted bugs: nonces, `authenticate` and the JOSE instance (`tests/mutations.py` f1–f9)
 
 Run 20:54–21:00 UTC on 20 December 2026, at `1633144`, in the disposable worktree
-`/home/ubuntu/code/rattle-cat-fplants`. Each plant was built alone through `slice-lock 16-23`, and
+`rattle-cat-fplants`. Each plant was built alone, and
 the worktree was reset with `git checkout -- .` between plants. The worktree was then expunged and
 removed. f1–f7 are the plants of PLAN-F §4 for F-M2. f8 and f9 come from Astra F-R2 S6.
 
@@ -174,8 +174,8 @@ refused the same way, C's included. The plants that this run does not cover are 
 #### F.1, second round: the dispatcher plants (`tests/mutations.py` f10–f16, f12b, f14b)
 
 These ran from 21:02 to 21:10 UTC, at `d4e802f`, in the disposable worktree
-`/home/ubuntu/code/rattle-cat-fplants2`. The worktree has since been expunged and removed. Each
-plant was built alone, as `//app/dispatch:cat_dispatch` through `slice-lock 16-23`, and before any
+`rattle-cat-fplants2`. The worktree has since been expunged and removed. Each
+plant was built alone, as `//app/dispatch:cat_dispatch`, and before any
 plant ran, the same build at `d4e802f` passed unchanged. The patches match the text of
 `app/dispatch/src/lib.rt` at that commit.
 
@@ -216,7 +216,7 @@ own `cfg.policy`) and `step`'s local `deny` clause. That the `Pair`'s policy is 
 selected, and stays so across `bootstrap`, `step_plain`, `resolve` and `dispatch`, is part of the
 dispatcher's run invariant, which is **Open** (with the authentication outcome, the trace of
 transition calls, clock samples, the issued-nonce relation and response construction). Re-run in the disposable worktree
-`/home/ubuntu/code/rattle-cat-fplants3` at `a29e916` (expunged and removed), one plant at a time:
+`rattle-cat-fplants3` at `a29e916` (expunged and removed), one plant at a time:
 
 | # | Bug | Where | First refused declaration | Intended property |
 |---|---|---|---|---|
@@ -230,7 +230,7 @@ and f16, and by the compiler for f12 and f12b.
 
 #### F.1, third round: the evidence record of A's transitions (f17)
 
-The record is `cat_dispatch` `step`'s clause `trail` (specs/Trail.antt `transitions_of`); `Ca::acme_transitions`, `acme_orders` and `acme_issuers` are proved equal to `specs.transitions_of`-built records, `specs.orders_obs` and `specs.issuers_obs` of A's state. Run 22:01–22:03 UTC at `9f7f310` in the disposable worktree `/home/ubuntu/code/rattle-cat-trailcheck`, since expunged and removed.
+The record is `cat_dispatch` `step`'s clause `trail` (specs/Trail.antt `transitions_of`); `Ca::acme_transitions`, `acme_orders` and `acme_issuers` are proved equal to `specs.transitions_of`-built records, `specs.orders_obs` and `specs.issuers_obs` of A's state. Run 22:01–22:03 UTC at `9f7f310` in the disposable worktree `rattle-cat-trailcheck`, since expunged and removed.
 
 | Id | Bug | Where | First refused goal | Intended property |
 |---|---|---|---|---|
@@ -240,7 +240,7 @@ Runtime check in the same worktree (`memrun` with a temporary `trail` command, C
 
 #### F.1, fourth round: the signer's history, `Invoked` before the signing call (f18, f19)
 
-CR-9 finding 5 (I4: `Invoked(op)` no later than the signing call). `cat_signer` `execute` appends `Invoked(op)` to the signer's private history and then makes its one `issue_by_intermediate` call through `invoke_once`, whose `requires invoked` is that the history's last entry is `Invoked(op)`; clause `sim` makes the signer's history gain exactly what A's history gains in the same step. Run 23:03 UTC at `0b80edb` (`app/signer` as at `62c6587`) in the disposable worktree `/home/ubuntu/code/rattle-cat-fverify` (S2's, by agreement), `bazel run //app/signer:cat_signer.dev`; the patches are `tests/mutations.py` f18 and f19, reverted after each run.
+CR-9 finding 5 (I4: `Invoked(op)` no later than the signing call). `cat_signer` `execute` appends `Invoked(op)` to the signer's private history and then makes its one `issue_by_intermediate` call through `invoke_once`, whose `requires invoked` is that the history's last entry is `Invoked(op)`; clause `sim` makes the signer's history gain exactly what A's history gains in the same step. Run 23:03 UTC at `0b80edb` (`app/signer` as at `62c6587`) in the disposable worktree `rattle-cat-fverify` (S2's, by agreement), `bazel run //app/signer:cat_signer.dev`; the patches are `tests/mutations.py` f18 and f19, reverted after each run.
 
 | Id | Bug | Where | First refused goal | Intended property |
 |---|---|---|---|---|
@@ -270,7 +270,7 @@ lemmas `kept-grown`, `result-cases`, `lt-cases` in `specs/Lemmas.antt`):
   definition and is cited, not restated as a `dispatch` clause. `signer_runs` (`Invoked`, which also
   covers failed and unsigned executions) credits nothing.
 
-Plants, each built alone (`slice-lock 16-23`) and reverted, both refused by proof:
+Plants, each built alone and reverted, both refused by proof:
 
 | Bug | First refused goal | Intended property |
 |---|---|---|

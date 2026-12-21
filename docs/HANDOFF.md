@@ -6,10 +6,12 @@ published GitHub commits.
 - **Plans:** `docs/PLAN.md` (A, revision 5) and `docs/PLAN-F.md` (F, revision 2).
 - **Reviews and dispositions:** `docs/REVIEWS.md`.
 - **Planted bugs:** `docs/PROOFS.md` and `tests/mutations.py`.
-- **Claims table:** `README.md`.
-- **Frozen design and rulings (CR-1 to CR-11):** rattle-http's `docs/`.
+- **Claims table:** `docs/CLAIMS.md` (in `README.md` until the README was restructured).
+- **Commands, the cases, the build manifest:** `docs/REPRODUCING.md` and `docs/ACCEPTANCE.md`.
 
-Paths under `/home/ubuntu/code` name the programme's build host and are not published.
+Where a record below names "the README's" claims table or rows, that content is now in
+`docs/CLAIMS.md`.
+- **Frozen design and rulings (CR-1 to CR-11):** rattle-http's `docs/`.
 
 ## Reproduce the last result
 
@@ -17,13 +19,16 @@ The libraries come from GitHub by `git_override` at the commits pinned in `MODUL
 below). Building needs only the toolchain sibling, `../rattle/rattle`, at the pinned Rattle commit
 with its compiler built.
 
-On the build host, run these from `~/code/rattle-cat` with a clean tree. `tools/b` is the build-host
-Bazel wrapper: rattle-http's `slice-lock` on slice 16-23, after checking the compiler.
+Run these from the repository root with a clean tree. The two launcher steps refuse to run without
+`RATTLE_SLICE`: run them under `rattle-http/tools/slice-lock`, which sets it, or set it yourself
+(`docs/REPRODUCING.md`, "`RATTLE_SLICE`"; the example below pins the drivers to CPUs 0 to 3).
+`tools/b` is an optional helper that checks the compiler before running Bazel.
 
 ```sh
-tools/b build //app/ca:ca //app/enroll:enroll //app/memrun:memrun //cli:acmecli //acme/laws:cat_acme_laws //app/https/check:https_check
-../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/manifest.py
-../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/run.py --provider command --require-integration --keep
+export RATTLE_SLICE=0-3
+bazel build //app/ca:ca //app/enroll:enroll //app/memrun:memrun //cli:acmecli //acme/laws:cat_acme_laws //app/https/check:https_check
+python3 -I acceptance/manifest.py
+python3 -I acceptance/run.py --provider command --require-integration --keep
 python3 -I tests/memrun.py              # stage 3 in memory, with C's JOSE
 python3 -I tests/acme_traces.py         # A's driver traces
 python3 -I tests/test_harness.py        # the launcher and evidence self-tests
@@ -34,8 +39,6 @@ python3 -I app/https/check/run.py       # the HTTPS adapter's checks
 
 - **Confinement:** `manifest.py` runs `tests/confinement.py` itself, and writes no manifest if it
   fails.
-- **Off the build host:** run `bazel` directly, and set `RATTLE_SLICE` to any non-empty value for
-  the two Python steps.
 - **What the gate also needs:**
   - a rattle-http checkout at exactly the `rattle_http_shared` pin, for `docs/PROFILE.md`;
   - OpenSSL 3.5.5.
@@ -81,8 +84,8 @@ The other checks at the same revision:
 - the completed `build.log`;
 - the launcher's `report.json`.
 
-The archive is git-ignored, so it exists on the build host only. The kept run directories under
-`/tmp` are temporary.
+The archive is git-ignored, so it is not published. The run directories kept by `--keep` are
+temporary.
 
 This file is a docs-only commit after `c8eff20`. The gate is re-run at it, with the same driver
 hashes. Earlier gates are superseded:
@@ -281,22 +284,18 @@ Extending it to the trace turns finding 6's narrowed (a) into the full refusal-i
 
 ## Output bases
 
-There is one live base, for this checkout:
-`~/.cache/bazel/_bazel_ubuntu/1a1b4828a58a6944ff8dda1763992120`, about 12 GB, which is over the
-programme's ~7 GB guideline. It is the gate's output root, and holds the fetched library sources
-under `external/` (links into the build host's repository contents cache).
+There is one live base, for this checkout, of about 12 GB, which is over the programme's ~7 GB
+guideline. It is the gate's output root, and holds the fetched library sources under `external/`
+(links into Bazel's repository contents cache).
 
 - The disposable worktrees' bases are expunged, and the worktrees are removed.
-- Two 8 KB stub directories (`0f0f292e…` and `96d3a64b…`) hold only a `lock` file.
-- The shared repository cache (`~/.cache/bazel/_bazel_ubuntu/cache`, about 2.6 GB) is
-  concurrency-safe.
 
 ## Publication
 
 Done at `c8eff20`, after CR-11.
 
 - **Overrides.** The six libraries are `git_override`s at their published commits. Each commit
-  equals GitHub `main` and the build host's checkout. Only the toolchain, `rattle`, stays a local
+  equals GitHub `main` and the checkout the gate was built from. Only the toolchain, `rattle`, stays a local
   override (`../rattle/rattle`).
 - **What the manifest binds:** every `bazel_dep`, each pin's commit and remote, and each fetched
   source's tree digest.

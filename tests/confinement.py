@@ -1,7 +1,7 @@
 """CR-9 (Astra final-composition finding 5): the production drivers cannot record a signer
 execution except through F's signer, and never link the test-only stand-in.
 
-    python3 -I tests/confinement.py            # from rattle-cat, under slice-lock like any Bazel use
+    python3 -I tests/confinement.py            # from rattle-cat (it runs `bazel query`)
 
 Checks, with `bazel query` over the build graph, failing closed (any query error is a failure):
 

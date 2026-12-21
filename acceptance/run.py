@@ -10,7 +10,7 @@ Providers:
            checks). Every item counts as crossed by a fixture, whatever the file says. A
            fixture can never satisfy an integration case.
   command  The launcher. For each case it does the following in a fresh 0700 run directory with
-           a fresh run token, and only under slice-lock (RATTLE_SLICE; the gate uses 16-23):
+           a fresh run token, and only with RATTLE_SLICE set (rattle-http's slice-lock sets it):
            * starts the `ca` driver itself, from the configured Bazel *verdict* output, which in
              Rattle is the compiled executable (rattle/bazel/rules.bzl `_publish`);
            * checks `openssl version` (tool and library 3.5.5) and runs the mixed-chain recipe
@@ -78,8 +78,8 @@ SINGLE_OWNER = {"acme": "ca", "enrollment": "enroll", "health": "enroll", "outco
 SCHEMA = validate.load_schema(3)
 PROFILE_MD = ("rattle-http", "docs", "PROFILE.md")
 # The profile lives in the rattle-http repository, published with `rattle_http_shared` (its
-# `shared/` directory) at the commit MODULE.bazel pins. The launcher reads PROFILE.md from the build
-# host's rattle-http checkout only when that checkout is at exactly that commit with PROFILE.md
+# `shared/` directory) at the commit MODULE.bazel pins. The launcher reads PROFILE.md from the
+# sibling rattle-http checkout only when that checkout is at exactly that commit with PROFILE.md
 # unmodified (publication; CR-11 follow-up).
 PROFILE_MODULE = "rattle_http_shared"
 # The profile states its own revision in its opening paragraph: "Frozen by ..., **revision N**".

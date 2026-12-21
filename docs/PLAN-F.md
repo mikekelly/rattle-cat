@@ -1,6 +1,6 @@
 # Plan for F, Waves 3–4: CAT integration and evidence
 
-Lead: the A/F deliverable lead. Slice **16-23** (through `slice-lock`). Written 20 December 2026,
+Lead: the A/F deliverable lead. Builds go through `slice-lock`. Written 20 December 2026,
 revision 1, for Astra's plan review. Time box for this session: 02:30 UTC, 21 December.
 Frozen inputs: rattle-http `docs/` at the current head (revision 3 with W0-D2-1 and CR-1..CR-4),
 WORKSTREAMS.md's F brief ("Waves 3–4 scope", "Phase-1 exit gate", "F obligations before the
@@ -206,7 +206,7 @@ relying on delivery. Sockets bind `127.0.0.1` only.
 | Risk | Mitigation |
 |---|---|
 | C and D2 land late (boxes 00:30) | F-M1–F-M4 need neither; the adapter is written against D2's current engine; the C trait lets F's proofs close before C |
-| One output base for many crates, heavy first build (B, E, shared, ML-DSA proofs) | one main checkout; workers own disjoint packages; builds serialize through slice 16-23; plants only in one disposable worktree at a time (second base) |
+| One output base for many crates, heavy first build (B, E, shared, ML-DSA proofs) | one main checkout; workers own disjoint packages; builds serialize through one `slice-lock` slice; plants only in one disposable worktree at a time (second base) |
 | Editing under another worker's build | packages are owned; a dependency's owner commits before dependants rebuild; no edits to `acme/` by F workers except the A refactor of §2.5 |
 | Serial counters of A and B diverging | runtime check before signing, fail closed; proof if B's counter contract allows |
 | Socket I/O is outside every verdict | A-TRANS; the drivers' observation emitters are proved functions of checked results (I5 emitter contract) |
@@ -221,7 +221,7 @@ lead owns this plan, the claims, the change requests, integration of C and D2, a
 
 ## Revision 2: Astra's plan review F-R2 ("revise first") and what changed
 
-Review: `/home/ubuntu/code/rattle/logs/astra-cat-f-plan/` on `3e72afb`. F-M1, F-M2 and F-M4 had
+Review: `astra-cat-f-plan` on `3e72afb`. F-M1, F-M2 and F-M4 had
 started during the review (their scope is fixed by frozen documents); their results already answer
 several findings and are cited. Where this table and §§0–6 differ, this table wins.
 
@@ -241,8 +241,8 @@ several findings and are cited. Where this table and §§0–6 differ, this tabl
 | S4 | OpenSSL specifics | Mostly done (F-M4); the anchor fingerprint is SHA-256 of B's `TrustAnchor::spki()` (not `ValidatedPeer::anchor`, a SHA-384 id). |
 | S5 | Client earlier; enroll's event loop | The transport-independent client is moved into F-M3 (worker S6): request sequence, single finalize, order association, recovery, denial terminal state and installation guards, proved; reused unchanged over HTTPS. `enroll` runs the origin and the health client in one cooperative event loop (non-blocking sockets, one poll loop). F-M5 repeats the three traces and the four original negatives with real C. |
 | S6 | Plant matrix | Added: a substituted signature and another operation's log; plants at the CSR, signer, enrollment and health decisions; every plant recorded with its goal, diagnostic or test, baseline included. A's exact sign-event equality stays Open. |
-| M1 | Slice and revisions | Slice 16-23 was assigned to F by the orchestrator for this phase (E's slice after E's handover). Frozen documents at `cd78255`; shared code at `fbe939b`; one disposable worktree at a time (programme-wide four-base limit). |
-| M2 | Final milestones | **F-M7**: the fixed-revision F conformance review, dispositions, handoff (`docs/HANDOFF.md`), and the slice-locked gate command `../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/run.py --provider command --require-integration`. |
+| M1 | Slice and revisions | One build slice was assigned to F by the orchestrator for this phase (E's slice after E's handover). Frozen documents at `cd78255`; shared code at `fbe939b`; one disposable worktree at a time (programme-wide four-base limit). |
+| M2 | Final milestones | **F-M7**: the fixed-revision F conformance review, dispositions, handoff (`docs/HANDOFF.md`), and the slice-locked gate command `python3 -I acceptance/run.py --provider command --require-integration`, run under `../rattle-http/tools/slice-lock`. |
 | M3 | Terminology | Generic results over the C trait are "Proved, given C's instance" (Open until F-M5); the wire row refers to §2.4. |
 
 **Workers from here:** S3 the dispatcher, A's production views, serial and DER invariants, the wire

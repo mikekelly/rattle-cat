@@ -15,8 +15,8 @@
 transition table), against rattle-http `docs/` revision 3 with W0-D2-1, DECISIONS.md, and
 `rattle-http/shared` after the I1 gate.
 
-**The run.** `/home/ubuntu/code/rattle/logs/astra-cat-plan/` (`question.md`, `events.jsonl`,
-`verdict.md`), with CONVENTIONS.md's read-only `codex exec` command, started 15:50 UTC. Astra made no
+**The run.** `astra-cat-plan` (its question, event log and verdict are kept by the maintainer and
+not published), with CONVENTIONS.md's read-only `codex exec` command, started 15:50 UTC. Astra made no
 changes and ran no builds.
 
 **Verdict: "Revise first."** "The design is sound enough to retain, including the separation of the
@@ -42,7 +42,7 @@ re-proved after the twin's revision 2. Nothing proved against revision 1 is clai
 | S4 | Two mandatory plants were inert | **Fixed** (PLAN.md §A.8 revision 2; results in `docs/PROOFS.md` §A.2): the second `Sign` through a second op driven through approval; a completion with another op's record and the binding bypassed; plus the non-owner `orderNotReady` plant. |
 | S5 | Trace coverage | **Fixed**: the injection-point × operation matrix (`docs/SPEC-REVIEW.md` §A.5) and the added traces, as known answers of the twin and through the proved driver. |
 | S6 | F priorities | **Accepted** (PLAN.md §F, revision 2); B4's launcher side done (`1ca8dce`). |
-| S7 | Mutations in the main checkout violate CONVENTIONS | **Accepted.** The shared crate's output base was expunged (17:10 UTC); plants run in the disposable worktree `/home/ubuntu/code/rattle-cat-mut`, expunged and removed afterwards. |
+| S7 | Mutations in the main checkout violate CONVENTIONS | **Accepted.** The shared crate's output base was expunged (17:10 UTC); plants run in the disposable worktree `rattle-cat-mut`, expunged and removed afterwards. |
 | M1 | Claims plan | **Fixed.** The laws crate is linked into the proved driver `acmecli`; README claims table with Open rows. |
 | M2 | Config domain | The laws hold for **every** `cfg` (stronger than a well-formed-config premise); small-limit configurations appear only in traces. |
 | M3 | Wording | **Fixed.** |
@@ -51,7 +51,7 @@ re-proved after the twin's revision 2. Nothing proved against revision 1 is clai
 
 **What was reviewed.** `rattle-cat@cc60c75`: PLAN.md revision 2, this file's A-R1 disposition,
 the twin, the laws, the Rattle model, the driver, the traces and the plants. **The run:**
-`/home/ubuntu/code/rattle/logs/astra-cat-plan-r2/`, read-only, 17:21–17:27 UTC. No builds or tests
+`astra-cat-plan-r2`, read-only, 17:21–17:27 UTC. No builds or tests
 were run by Astra.
 
 **Verdict: "A0 not released."** Credited: the corrected P8 guard, the ownership-qualified H10,
@@ -91,7 +91,7 @@ against Op.antt rev 3 and added the driver coverage (`09a6403`, `67f2f8f`). CR-2
 ## A-R3: Astra 6.3 (high), second focused re-review of revision 3
 
 **What was reviewed.** `rattle-cat@7ee3dee` against A-R2 and `rattle-http@670c0cb`. **The run:**
-`/home/ubuntu/code/rattle/logs/astra-cat-plan-r3/`, read-only, 17:51–17:55 UTC.
+`astra-cat-plan-r3`, read-only, 17:51–17:55 UTC.
 
 **Verdict: "A0 not released"**, with blockers "considerably narrower than in revision 2". Credited:
 A-R2's B1 (counters), B3 (signing effects and issuance facts), S1 (law gaps), S2 (refinement
@@ -115,7 +115,7 @@ implementation to be retained.
 ## A-R4: Astra 6.3 (high), third focused re-review of revision 4
 
 **What was reviewed.** `rattle-cat@a84091f` against A-R3 and `rattle-http@f44d6d7`. **The run:**
-`/home/ubuntu/code/rattle/logs/astra-cat-plan-r4/`, read-only, 18:09–18:15 UTC. The lead's own
+`astra-cat-plan-r4`, read-only, 18:09–18:15 UTC. The lead's own
 rebuild at `a84091f`: build exit 0, `acmecli` `d4782e02…6de7`, 33 traces / 455 checks, 74 harness
 tests, 23 plant patches, no proof escapes.
 
@@ -150,7 +150,7 @@ started: these three items are the work that releases A0.
 ## A-R5: Astra 6.3 (high), narrow re-review of A-R4's release conditions and the orphan-order fix
 
 **What was reviewed.** `rattle-cat@00efd36` against `rattle-http@565de72`, scoped to A-R4's three
-release conditions and its S6. **The run:** `/home/ubuntu/code/rattle/logs/astra-cat-plan-r5/`,
+release conditions and its S6. **The run:** `astra-cat-plan-r5`,
 read-only, 18:19–18:21 UTC. The lead's rebuild at `4814782` (the code reviewed): build exit 0,
 `acmecli` `4268b4d276adb7fc1ad4c7c5ba2cbb9ebd99e93c4d75b6c1fb07e51bfc6d3df0`, 34 traces / 497
 checks, 82 harness tests, 23 plant patches, no proof escapes.
@@ -171,7 +171,7 @@ further Astra round (the orchestrator's instruction):
 ## F-R2: Astra 6.3 (high), plan review of `docs/PLAN-F.md` revision 1 (workstream F, Waves 3–4)
 
 **What was reviewed.** `rattle-cat@3e72afb` against rattle-http `cd78255`, A's released revision 5,
-and the providers. **The run:** `/home/ubuntu/code/rattle/logs/astra-cat-f-plan/`, read-only.
+and the providers. **The run:** `astra-cat-f-plan`, read-only.
 **Verdict: "revise first."** "The decomposition is sensible … starting the signer, authentication
 and evidence work independently is the right decision"; eight blocking findings: D2's server key
 reuse (B1), bootstrap pinning (B2), the C trait's strength (B3), the signer simulation and DER store
@@ -185,7 +185,7 @@ F conformance review at F-M7.
 ## astra-final-2026-12-20: Astra 6.3 (high), final programme composition conformance review
 
 **What was reviewed:** the composition at the phase-1 gate's pins (rattle-cat `d4e4335`).
-**The run:** `/home/ubuntu/code/rattle/logs/astra-final-composition/`, which is read-only.
+**The run:** `astra-final-composition`, which is read-only.
 **Verdict: "Does not conform."** The reviewer found the three gate runs to be credible integration
 successes. The 17 findings concern how strong the claims are, the evidence contract, and departures
 from the frozen profile. The orchestrator ruled on them in rattle-http's WORKSTREAMS.md (CR-9).
@@ -203,7 +203,7 @@ archived. Not re-reviewed.
 ## astra-final-rereview: Astra 6.3 (high), re-review of the CR-9 round
 
 **What was reviewed:** the CR-9 round, at rattle-cat `8a3450f`. **The run:**
-`/home/ubuntu/code/rattle/logs/astra-final-rereview/`, which is read-only.
+`astra-final-rereview`, which is read-only.
 
 **Verdict: "Does not conform."** 8 of the 10 blockers are resolved, and the archived gate and all 28
 claims are confirmed. Three items remain:

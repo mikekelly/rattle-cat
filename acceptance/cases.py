@@ -79,7 +79,7 @@ REQUIRED_CLAIMS = {
 }
 # The reviews a `reviewed` claim may name (schema v3 `claims[].review`).
 REVIEWS = {"astra-final-2026-12-20"}
-# Every claim command evidence may carry, exactly (acceptance/claims-matrix.json, README
+# Every claim command evidence may carry, exactly (acceptance/claims-matrix.json, docs/CLAIMS.md
 # "Claims emitted in integration evidence"; Astra final #13).
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "claims-matrix.json"), "rb") as _f:
     CLAIMS_MATRIX = {c["id"]: c for c in json.loads(_f.read())["claims"]}

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The build manifest: what the trusted build attests about the `ca` and `enroll` drivers.
 
-Usage (right after `bazel build` of the verdict targets, under slice-lock like every build):
-  ../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/manifest.py [--config FILE]
+Usage (right after `bazel build` of the verdict targets, under rattle-http's tools/slice-lock or
+with RATTLE_SLICE set):
+  RATTLE_SLICE=1 python3 -I acceptance/manifest.py [--config FILE]
 
 It writes the manifest named by the configuration (default `bazel-bin/cat-build-manifest.json`,
 next to the outputs) and prints why the build could not be attested, if it cannot. Exit status:
@@ -13,7 +14,8 @@ The launcher (`run.py --provider command`) recomputes the same facts with `colle
 launches anything and requires them to be exactly equal to the manifest (`check`). Equality binds
 each executable to the sources, overrides, compiler and proof configuration that were in place
 when the build ran, and refuses anything changed or copied since. The facts are deterministic:
-no timestamps, sorted lists. README, "Build manifest", documents the format.
+no timestamps, sorted lists. docs/ACCEPTANCE.md, "Build manifest (B4)",
+documents the format.
 
 This is trusted test code (THEOREM.md A-LAUNCH). Standard library only, run with `-I`.
 """

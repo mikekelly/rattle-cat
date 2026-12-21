@@ -24,6 +24,9 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The CPU list the stand-in drivers are pinned to (the launcher passes RATTLE_SLICE to `taskset -c`):
+# the CPUs this process may run on, so the tests run on any machine.
+SLICE = ",".join(str(c) for c in sorted(os.sched_getaffinity(0)))
 sys.path.insert(0, os.path.join(ROOT, "acceptance"))
 sys.path.insert(0, os.path.join(ROOT, "evidence"))
 sys.path.insert(0, os.path.join(ROOT, "fixtures"))
@@ -627,7 +630,7 @@ def stand_in_run(case, cfg):
     counts as checked. The command line has no way to reach it without the pre-launch checks."""
     r = run.Run(case, "command")
     drivers = {role: manifest.verdict_path(cfg, role) for role in ("ca", "enroll")}
-    return run._launch(r, case, cfg, drivers, attested=set(), slice_="8-15", keep=False)
+    return run._launch(r, case, cfg, drivers, attested=set(), slice_=SLICE, keep=False)
 
 
 class Launcher(unittest.TestCase):
@@ -653,7 +656,7 @@ class Launcher(unittest.TestCase):
         return cfg
 
     def setUp(self):
-        os.environ["RATTLE_SLICE"] = "8-15"
+        os.environ["RATTLE_SLICE"] = SLICE
 
     def tearDown(self):
         os.environ.pop("RATTLE_SLICE", None)
@@ -948,7 +951,7 @@ class BuildManifest(unittest.TestCase):
     pin. Its drivers are stand-ins, so even a fully attested run must never integrate."""
 
     def setUp(self):
-        os.environ["RATTLE_SLICE"] = "8-15"
+        os.environ["RATTLE_SLICE"] = SLICE
         self.tmp = tempfile.mkdtemp(prefix="cat-manifest-test-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         code = self.code = os.path.join(self.tmp, "code")
@@ -1188,7 +1191,7 @@ class BuildManifest(unittest.TestCase):
                 'local_path_override(\n    module_name = "rattle_sib",\n    path = "../rattle-sib",\n)')),
             ("branch", self.module_text.replace('commit = "2222222222222222222222222222222222222222"', 'branch = "main"')),
             ("short commit", self.module_text.replace("2222222222222222222222222222222222222222", "2222222")),
-            ("not https", self.module_text.replace("https://example.invalid/rattle-sib.git", "file:///tmp/rattle-sib.git")),
+            ("not https", self.module_text.replace("https://example.invalid/rattle-sib.git", "file:///rattle-sib.git")),
             ("no override", self.module_text + 'bazel_dep(name = "rattle_new")\n'),
         ]:
             with self.subTest(label=label):
@@ -1389,13 +1392,13 @@ class BuildManifest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "RATTLE_SLICE"}
         self.assertEqual(subprocess.run(cmd + [cfg_path], env=env, capture_output=True).returncode, 2)
         # In a fresh process the real pin applies, so the stand-in compiler is refused.
-        r = subprocess.run(cmd + [cfg_path], env=dict(env, RATTLE_SLICE="8-15"), capture_output=True, text=True)
+        r = subprocess.run(cmd + [cfg_path], env=dict(env, RATTLE_SLICE=SLICE), capture_output=True, text=True)
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertIn("manifest_compiler_digest_not_pinned", r.stdout)
         self.assertTrue(os.path.exists(os.path.join(self.out, "cat-build-manifest.json")))
         os.chmod(os.path.join(self.out, "app", "ca.verdict"), stat.S_IRWXU)
         os.remove(os.path.join(self.out, "app", "ca.verdict"))
-        r = subprocess.run(cmd + [cfg_path], env=dict(env, RATTLE_SLICE="8-15"), capture_output=True)
+        r = subprocess.run(cmd + [cfg_path], env=dict(env, RATTLE_SLICE=SLICE), capture_output=True)
         self.assertEqual(r.returncode, 3)
 
 
@@ -2331,8 +2334,8 @@ class Claims(unittest.TestCase):
             m = json.load(f)
         self.assertEqual(len(m["claims"]), 28)
         self.assertEqual(m["readme_commit"], "ce1f1f2")
-        # The matrix is the README's table, row by row.
-        with open(os.path.join(ROOT, "README.md")) as f:
+        # The matrix is the table of docs/CLAIMS.md (the README's until it moved), row by row.
+        with open(os.path.join(ROOT, "docs", "CLAIMS.md")) as f:
             readme = f.read()
         sec = readme[readme.index("### Claims emitted in integration evidence"):]
         sec = sec[:sec.index("\n## ")]
@@ -2687,7 +2690,7 @@ class OpenSSLChecks(unittest.TestCase):
 
 class Guards(unittest.TestCase):
     """Mutation check of cases.py: every check has a plant that names it, so neutralising any
-    single check makes a test fail (the sweep is described in README "Commands")."""
+    single check makes a test fail (the sweep is described in docs/REPRODUCING.md)."""
 
     @staticmethod
     def op(ev, operation):
@@ -2873,7 +2876,7 @@ class AdapterItemsAndProfileRevision(unittest.TestCase):
         self.assertEqual(with_policy, {"I-D", "T5-deny"})
 
     def test_an_unreadable_profile_refuses_the_run(self):
-        os.environ["RATTLE_SLICE"] = "8-15"
+        os.environ["RATTLE_SLICE"] = SLICE
         self.addCleanup(os.environ.pop, "RATTLE_SLICE", None)
         for text in (None, "# Phase-1 profile\n\nFrozen by Wave 0, revision six.\n", "revision 6\n"):
             with self.subTest(text=text):
@@ -2885,7 +2888,7 @@ class AdapterItemsAndProfileRevision(unittest.TestCase):
                 self.assertIsNone(run.profile_revision(cfg))
                 drivers = {role: manifest.verdict_path(cfg, role) for role in ("ca", "enroll")}
                 r = run._launch(run.Run("deny", "command"), "deny", cfg, drivers, attested=set(),
-                                slice_="8-15", keep=False)
+                                slice_=SLICE, keep=False)
                 self.assertIn("profile_revision_unreadable", r.integration_problems)
                 self.assertTrue(r.error.startswith("refused before launch: profile_revision_unreadable"), r.error)
                 self.assertEqual(set(r.crossed.values()), {"not_crossed"})
