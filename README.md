@@ -32,6 +32,16 @@ use. The end-to-end theorem is a reviewed paper argument over parts that are pro
 are tested only, and three open refinements: read [the claims](docs/CLAIMS.md) before relying on
 anything here.
 
+**Update, 21 December 2026 (later the same day).** Work since publication is merged here: the
+dispatcher's run invariant in part (refusal isolation, the launch-selected policy, and the
+postconditions behind I-5 and I-6), I-7's refusal side, and an HTTPS adapter that rests on new
+theorems in rattle-http1 and rattle-tls. The gate passed again at `4104c40`, with four of the six
+HTTPS and socket items now crossed by checked code (28/28, 19/19 and 22/22 checked; 2/2 observed
+by the adapter in each case). The summary below and [the claims](docs/CLAIMS.md) emitted in
+evidence still give the statuses of the published review round, because rattle-http's THEOREM.md
+has not yet been revised; [HANDOFF.md](docs/HANDOFF.md) records what is proved now, what is
+still open, and the gate's result. No review has read this state.
+
 ## At a glance
 
 **The end-to-end result.** After a trusted build of the two drivers, `ca` and `enroll`, a launcher
@@ -133,8 +143,8 @@ python3 -I acceptance/run.py --provider command --require-integration
 ```
 
 A successful gate prints three integration passes: `required items crossed by checked code:
-24/24`, `17/17` and `20/20`, and `required items observed by tested adapter code: 6/6`, `4/4` and
-`4/4`. Without a matching build manifest the launcher refuses before any driver starts.
+28/28`, `19/19` and `22/22`, and `required items observed by tested adapter code: 2/2`, `2/2` and
+`2/2`. Without a matching build manifest the launcher refuses before any driver starts.
 
 The manifest generator and the launcher refuse to run unless `RATTLE_SLICE` is set: run them under
 rattle-http's `tools/slice-lock`, which sets it, or set it yourself. The launcher passes the value
