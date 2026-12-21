@@ -18,6 +18,7 @@ use core::marker::Model;
 
 mod trail;
 mod obs;
+pub mod paths;
 pub use obs::{IssuerObservation, OrderObservation};
 pub use trail::{cause_name, id_prefix, phase_name, resource_name, Transition, TRAIL_MAX};
 use trail::{call_code, kind_of, post, pre, Pre};
@@ -307,6 +308,7 @@ impl Keys {
         ensures rows {
             (k : ℕ) (r : List ℕ × ℕ × List ℕ) → get_elem? result.0 k ≡ Some r
             → (a : specs.st.Account) × (get_elem? s.now.accounts r.1 ≡ Some a) × (a.key ≡ r.2)
+              × (r.0 ≡ base.now ++ specs.path_of (au.TAccount r.1) None)
         }
         ensures route { result.1 ≡ jwk }
     {
@@ -316,7 +318,7 @@ impl Keys {
         while i < n {
             if let Some(a) = cat_acme::view::account(s, AccountId { ix: i }) {
                 if let Some(pk) = public65(a.key.as_slice()) {
-                    rows.push(KeyRow { kid: render::account_url(base, i), ix: i, key: pk });
+                    rows.push(KeyRow { kid: joined(copy(base), paths::path_of(Target::Account(i), None).as_slice()), ix: i, key: pk });
                 }
             }
             i += 1;
@@ -1477,8 +1479,12 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         → (ca.new.crossed.0 ≡ true)
           × (r : au.AuthReq) × (J-Jose.decode req.now.body ≡ Some (r.jws.header, r.jws.payload))
           × (r.target ≡ t) × (r.url ≡ ca.old.base ++ req.now.target) × (r.jws.header.url ≡ r.url)
-          × (rows : List (List ℕ × ℕ × List ℕ)) × (au.resolve r.jws.header.key (specs.find_kid rows) t ≡ Some r.principal)
-          × elim a [ None ↦ (k : List ℕ) × (r.principal ≡ au.PNewAccountKey k) | Some ix ↦ r.principal ≡ au.PAccount ix ]
+    }
+    ensures authed_principal {
+        (t : _) (a : Option ℕ) → ca.new.authed ≡ Some (t, a)
+        → (h : jm.Header) × (p : List ℕ) × (J-Jose.decode req.now.body ≡ Some (h, p))
+          × (rows : List (List ℕ × ℕ × List ℕ)) × (pr : au.Principal) × (au.resolve h.key (λ kid. specs.find_kid rows kid) t ≡ Some pr)
+          × elim a [ None ↦ (k : List ℕ) × (pr ≡ au.PNewAccountKey k) | Some ix ↦ pr ≡ au.PAccount ix ]
     }
     // The run invariant, clause 3: I-5. A certificate request answered with the certificate
     // (`served`) was authenticated for exactly that certificate by an account that owns its
@@ -1507,6 +1513,12 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
               × (l : _) × (ca.new.log ≡ Some l)
               × ((i : ℕ) × (get_elem? l.entries i
                              ≡ Some (jm.verify_ok acct.key (J-Jose.signing_input req.now.body) (J-Jose.sig req.now.body)))) ]
+    }
+    // The route's canonical target: an authenticated request's target is exactly the canonical
+    // path of the resource it was routed to; with `authed`, the signed URL is the base followed by
+    // it (for certificate k, base ‖ "/acme/cert/" ‖ the decimal of k).
+    ensures canonical {
+        (t : _) (a : Option ℕ) → ca.new.authed ≡ Some (t, a) → (c : Option ℕ) × (req.now.target ≡ specs.path_of t c)
     }
     ensures certificate_only {
         (resp : msg.Response) (p : _) (k : ℕ) (a : Option ℕ) → result ≡ types.Dispatched.Response resp p
@@ -1541,6 +1553,12 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         Endpoint::BadQuery => return respond(&mut ca.nonces, ca.base.as_slice(), src, render::malformed(), date, Path::Early),
         Endpoint::Acme(t, c) => (t, c),
     };
+    // The canonical target (docs/WIRE.md "Routes"): an authenticated route is answered only for
+    // the canonical request target of its resource (`paths::path_of`), so the URL that the JWS
+    // signs is that resource's canonical URL. `route` itself is tested; this check is proved.
+    if !bytes_eq(paths::path_of(target, cursor).as_slice(), req.target.as_slice()) {
+        return respond(&mut ca.nonces, ca.base.as_slice(), src, render::not_found(), date, Path::Early);
+    }
     // Injection points before and at the nonce (ACME.md): no transition.
     if is_finalize(target) {
         if let Inject::BeforeAuthenticate = ca.inject {

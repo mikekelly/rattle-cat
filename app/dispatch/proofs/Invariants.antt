@@ -14,6 +14,9 @@ from Rattle.cat_dispatch.specs.Dispatch use find_kid, known_in
 from RattleGenerated.Prelude use drop, length, ℕ, ◌-◌, ◌≡◌, ◌≤◌
 
 from Rattle.cat_acme_twin.specs.State use Account
+from Rattle.cat_dispatch.specs.Paths use path_of
+from Rattle.cat_auth.specs.Auth use TAccount
+from RattleGenerated.Prelude use None, ◌++◌
 from native.List use get_elem?
 from RattleGenerated.Prelude use List, Some
 
@@ -21,7 +24,8 @@ from RattleGenerated.Prelude use List, Some
 abbrev pub impl-Keys-of {𝓁} : impl-Keys-of-given {𝓁, _}
 impl-Keys-of = record {
   loop-i = λ now. (k : ℕ) (r : List ℕ × ℕ × List ℕ) → get_elem? now.rows k ≡ Some r
-    → (a : Account) × (get_elem? now.s.now.accounts r.1 ≡ Some a) × (a.key ≡ r.2);
+    → (a : Account) × (get_elem? now.s.now.accounts r.1 ≡ Some a) × (a.key ≡ r.2)
+      × (r.0 ≡ now.base.now ++ path_of (TAccount r.1) None);
 }
 
 -- What is left decides: no row before i matched.

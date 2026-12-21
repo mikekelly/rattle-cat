@@ -371,17 +371,24 @@ F_BUGS_RUN = {
             [(F_DISP, "                None => non_200(render::reply(&core.pair.acme, ca.base.as_slice(), r, false, cursor, denied, None)),\n",
                       "                None => render::reply(&core.pair.acme, ca.base.as_slice(), r, false, cursor, denied, None),\n")]),
     "f30": ("The key table's construction: a row names account i but carries the first account's key",
-            [(F_DISP, "                    rows.push(KeyRow { kid: render::account_url(base, i), ix: i, key: pk });\n",
+            [(F_DISP, "                    rows.push(KeyRow { kid: joined(copy(base), paths::path_of(Target::Account(i), None).as_slice()), ix: i, key: pk });\n",
                       "                    let _ = pk;\n"
                       "                    let first = match cat_acme::view::account(s, AccountId { ix: 0 }) {\n"
                       "                        Some(f) => public65(f.key.as_slice()),\n"
                       "                        None => None,\n"
                       "                    };\n"
                       "                    if let Some(k0) = first {\n"
-                      "                        rows.push(KeyRow { kid: render::account_url(base, i), ix: i, key: k0 });\n"
+                      "                        rows.push(KeyRow { kid: joined(copy(base), paths::path_of(Target::Account(i), None).as_slice()), ix: i, key: k0 });\n"
                       "                    }\n")]),
     "f31": ("I-7's refusal mapping: a bad signature answered as malformed (build //app/auth:cat_auth)",
             [(F_AUTH, "        JwsError::BadSignature => Refusal::Unauthorized,\n", "        JwsError::BadSignature => Refusal::Malformed,\n")]),
+    "f34": ("The route's canonical target: the dispatcher answers a routed resource for any request "
+            "target (the canonical check dropped), so the signed URL need not be the resource's",
+            [(F_DISP, "    if !bytes_eq(paths::path_of(target, cursor).as_slice(), req.target.as_slice()) {\n",
+                      "    if false && !bytes_eq(paths::path_of(target, cursor).as_slice(), req.target.as_slice()) {\n")]),
+    "f35": ("The key table's kid: a row's kid is the account's orders URL, not its own",
+            [(F_DISP, "joined(copy(base), paths::path_of(Target::Account(i), None).as_slice()), ix: i, key: pk });\n",
+                      "joined(copy(base), paths::path_of(Target::Orders(i), None).as_slice()), ix: i, key: pk });\n")]),
     "f32": ("I-7's refusal side, C's errors through F's trait: the adapter answers a URL mismatch as "
             "malformed (build //app/jose_c:cat_jose_c)",
             [("app/jose_c/src/lib.rt", "        CRefusal::WrongUrl => FErr::WrongUrl,\n", "        CRefusal::WrongUrl => FErr::Malformed,\n")]),

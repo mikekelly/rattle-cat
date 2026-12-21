@@ -1,0 +1,74 @@
+-- The canonical request targets of the authenticated routes (docs/WIRE.md "Routes"; PROFILE.md
+-- "ACME profile"), with decimal indices. The dispatcher answers an authenticated route only for
+-- the canonical target of its resource (`dispatch`'s `canonical`), and the key table's `kid`s are
+-- the accounts' canonical URLs (`Keys::of`'s `rows`).
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, None, Option, Some, [], cond, ltb, ℕ, ◌++◌, ◌+◌, ◌/◌, ◌%◌, ◌∷◌, ◌≡◌
+from Rattle.cat_auth.specs.Auth use
+    Target, TNewAccount, TNewOrder, TAccount, TOrders, TOrder, TAuthz, TChallenge, TFinalize, TCert
+
+-- The decimal digits of n, most significant first, without leading zeros, within f digits.
+abbrev pub digits : ℕ → ℕ → List ℕ
+digits zero n = []
+digits (suc f) n = cond (ltb n 10) [ 48 + n ] (digits f (n / 10) ++ [ 48 + n % 10 ])
+
+-- n in decimal (20 digits cover every u64).
+abbrev pub decimal : ℕ → List ℕ
+decimal n = digits 20 n
+
+-- "/acme/new-account"
+abbrev pub P_NEW_ACCOUNT : List ℕ
+P_NEW_ACCOUNT = [ 47, 97, 99, 109, 101, 47, 110, 101, 119, 45, 97, 99, 99, 111, 117, 110, 116 ]
+
+-- "/acme/new-order"
+abbrev pub P_NEW_ORDER : List ℕ
+P_NEW_ORDER = [ 47, 97, 99, 109, 101, 47, 110, 101, 119, 45, 111, 114, 100, 101, 114 ]
+
+-- "/acme/acct/"
+abbrev pub P_ACCT : List ℕ
+P_ACCT = [ 47, 97, 99, 109, 101, 47, 97, 99, 99, 116, 47 ]
+
+-- "/orders"
+abbrev pub P_ORDERS : List ℕ
+P_ORDERS = [ 47, 111, 114, 100, 101, 114, 115 ]
+
+-- "?cursor="
+abbrev pub P_CURSOR : List ℕ
+P_CURSOR = [ 63, 99, 117, 114, 115, 111, 114, 61 ]
+
+-- "/acme/order/"
+abbrev pub P_ORDER : List ℕ
+P_ORDER = [ 47, 97, 99, 109, 101, 47, 111, 114, 100, 101, 114, 47 ]
+
+-- "/finalize"
+abbrev pub P_FINALIZE : List ℕ
+P_FINALIZE = [ 47, 102, 105, 110, 97, 108, 105, 122, 101 ]
+
+-- "/acme/authz/"
+abbrev pub P_AUTHZ : List ℕ
+P_AUTHZ = [ 47, 97, 99, 109, 101, 47, 97, 117, 116, 104, 122, 47 ]
+
+-- "/acme/chall/"
+abbrev pub P_CHALL : List ℕ
+P_CHALL = [ 47, 97, 99, 109, 101, 47, 99, 104, 97, 108, 108, 47 ]
+
+-- "/acme/cert/"
+abbrev pub P_CERT : List ℕ
+P_CERT = [ 47, 97, 99, 109, 101, 47, 99, 101, 114, 116, 47 ]
+
+abbrev pub cursor_of : Option ℕ → List ℕ
+cursor_of None = []
+cursor_of (Some n) = P_CURSOR ++ decimal n
+
+-- The canonical request target of a resource (and, for the orders list, its page's cursor).
+abbrev pub path_of : Target → Option ℕ → List ℕ
+path_of TNewAccount c = P_NEW_ACCOUNT
+path_of TNewOrder c = P_NEW_ORDER
+path_of (TAccount a) c = P_ACCT ++ decimal a
+path_of (TOrders a) c = P_ACCT ++ (decimal a ++ (P_ORDERS ++ cursor_of c))
+path_of (TOrder o) c = P_ORDER ++ decimal o
+path_of (TAuthz z) c = P_AUTHZ ++ decimal z
+path_of (TChallenge x) c = P_CHALL ++ decimal x
+path_of (TFinalize o) c = P_ORDER ++ (decimal o ++ P_FINALIZE)
+path_of (TCert k) c = P_CERT ++ decimal k

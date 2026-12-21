@@ -1,0 +1,72 @@
+//! The canonical request targets of the authenticated routes (docs/WIRE.md "Routes";
+//! specs/Paths.antt). Proved: `path_of` is exactly `specs.path_of`, with `decimal` digits.
+
+use cat_auth::Target;
+
+/// Appends n's decimal digits, within `fuel` digits (`specs.digits`).
+fn push_digits(out: &mut Vec<u8>, n: u64, fuel: u32)
+    ensures { out.new ≡ out.old ++ specs.digits fuel n }
+{
+    if fuel == 0 {
+        return;
+    }
+    if n < 10 {
+        out.push(48 + n as u8);
+        return;
+    }
+    push_digits(out, n / 10, fuel - 1);
+    out.push(48 + (n % 10) as u8);
+}
+
+/// Appends the bytes.
+fn push_bytes(out: &mut Vec<u8>, b: &[u8])
+    ensures { out.new ≡ out.old ++ b.now }
+{
+    out.extend_from_slice(b);
+}
+
+/// The canonical request target of a resource (`specs.path_of`).
+pub fn path_of(t: Target, cursor: Option<usize>) -> Vec<u8>
+    ensures { result ≡ specs.path_of t cursor }
+{
+    let mut out = Vec::new();
+    match t {
+        Target::NewAccount => push_bytes(&mut out, b"/acme/new-account"),
+        Target::NewOrder => push_bytes(&mut out, b"/acme/new-order"),
+        Target::Account(a) => {
+            push_bytes(&mut out, b"/acme/acct/");
+            push_digits(&mut out, a as u64, 20);
+        }
+        Target::Orders(a) => {
+            push_bytes(&mut out, b"/acme/acct/");
+            push_digits(&mut out, a as u64, 20);
+            push_bytes(&mut out, b"/orders");
+            if let Some(n) = cursor {
+                push_bytes(&mut out, b"?cursor=");
+                push_digits(&mut out, n as u64, 20);
+            }
+        }
+        Target::Order(o) => {
+            push_bytes(&mut out, b"/acme/order/");
+            push_digits(&mut out, o as u64, 20);
+        }
+        Target::Authz(z) => {
+            push_bytes(&mut out, b"/acme/authz/");
+            push_digits(&mut out, z as u64, 20);
+        }
+        Target::Challenge(c) => {
+            push_bytes(&mut out, b"/acme/chall/");
+            push_digits(&mut out, c as u64, 20);
+        }
+        Target::Finalize(o) => {
+            push_bytes(&mut out, b"/acme/order/");
+            push_digits(&mut out, o as u64, 20);
+            push_bytes(&mut out, b"/finalize");
+        }
+        Target::Cert(k) => {
+            push_bytes(&mut out, b"/acme/cert/");
+            push_digits(&mut out, k as u64, 20);
+        }
+    }
+    out
+}
