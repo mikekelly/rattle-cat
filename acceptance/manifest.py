@@ -37,6 +37,12 @@ ZERO_COMMIT, ZERO_SHA256 = "0" * 40, "0" * 64
 ROLES = ("ca", "enroll")
 SECTIONS = ("format", "output_root", "drivers", "revisions", "rattle", "module", "proof")
 TOOLCHAIN_MODULE = "rattle"                 # Rattle's trusted base, bound by its commit and compiler digest
+# Publication: every other module is a `git_override` pinned to a full commit of an https remote;
+# the manifest binds the pin (from MODULE.bazel) and the fetched source tree's digest, not any
+# sibling checkout. Only the toolchain may be a `local_path_override`.
+COMMIT = re.compile(r"[0-9a-f]{40}")
+REMOTE = re.compile(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]+\.git")
+GIT_PIN_KEYS = {"kind", "module_name", "commit", "remote", "strip_prefix", "source_sha256"}
 RATTLE_RULES = "@rattle//bazel:rules.bzl"   # the only rules a driver's packages may load
 
 # The proof-configuration scan. Each pattern runs on a BUILD file with its comments removed. Any
@@ -215,6 +221,41 @@ def revisions(config):
     return out
 
 
+def output_base(config):
+    """Bazel's output base, from the output root (`<output_base>/execroot/...`); None if not one."""
+    real = os.path.realpath(paths(config)["output_root"])
+    i = real.find(os.sep + "execroot" + os.sep)
+    return real[:i] if i > 0 else None
+
+
+def fetched_dir(config, module_name):
+    """Where Bazel put a non-registry module's fetched source (`external/<module>+`)."""
+    base = output_base(config)
+    return os.path.join(base, "external", module_name + "+") if base else None
+
+
+def tree_sha256(path):
+    """The digest of a fetched source tree: each file's path, executable bit and SHA-256, and each
+    symlink's target, sorted; `.git` is excluded. None when `path` is not a directory."""
+    if not path or not os.path.isdir(path):
+        return None
+    root = os.path.realpath(path)
+    entries = []
+    for d, dirs, files in os.walk(root):
+        rel_d = os.path.relpath(d, root)
+        links = [x for x in dirs if os.path.islink(os.path.join(d, x))]
+        dirs[:] = sorted(x for x in dirs if x != ".git" and x not in links)
+        for name in files + links:
+            full = os.path.join(d, name)
+            rel = os.path.normpath(os.path.join(rel_d, name))
+            if os.path.islink(full):
+                entries.append(f"L {rel} -> {os.readlink(full)}")
+            else:
+                x = "x" if os.stat(full).st_mode & 0o111 else "-"
+                entries.append(f"F{x} {rel} {sha256_file(full)}")
+    return hashlib.sha256("\n".join(sorted(entries)).encode()).hexdigest()
+
+
 def rattle(config):
     rattle_dir = paths(config)["rattle"]
     commit, clean = git_revision(rattle_dir, untracked=False)
@@ -232,24 +273,47 @@ def module(config):
             text = strip_comments(f.read())
     except OSError:
         text = None
+    deps = []
     for func, body in calls(text or ""):
+        if func == "bazel_dep":
+            kw = string_kwargs(body)
+            deps.append({k: kw[k] for k in ("name", "version") if k in kw})
+            continue
         if not func.endswith("_override"):
             continue
         entry = {"kind": func} | string_kwargs(body)
         if func == "local_path_override" and "path" in entry:
             real = os.path.realpath(os.path.join(module_dir, entry["path"]))
             entry["repo"] = os.path.relpath(real, code_root)
+        if func == "git_override" and "module_name" in entry:
+            entry["source_sha256"] = tree_sha256(fetched_dir(config, entry["module_name"]))
         overrides.append(entry)
     overrides.sort(key=lambda o: (o.get("module_name", ""), o["kind"]))
+    deps.sort(key=lambda d: d.get("name", ""))
     return {"module_bazel_sha256": sha256_or_none(p["module_bazel"]),
             "lock_sha256": sha256_or_none(os.path.join(module_dir, "MODULE.bazel.lock")),
+            "deps": deps,
             "overrides": overrides}
 
 
-def _repo_dirs(config, mod):
-    """Module name -> repo directory (relative to the code root) for local overrides."""
-    return {o["module_name"]: o["repo"] for o in mod["overrides"]
-            if o["kind"] == "local_path_override" and "module_name" in o and "repo" in o}
+def _module_sources(config, mod):
+    """Module name -> (package-key prefix, source directory) for the modules the proof scan reads:
+    the configured `scanned_modules` (the programme's libraries) from their fetched sources, and
+    any non-toolchain local override from its directory (which attestation refuses anyway)."""
+    code_root = paths(config)["code_root"]
+    scanned = set(config.get("scanned_modules", []))
+    out = {}
+    for o in mod["overrides"]:
+        name = o.get("module_name")
+        if name is None or name == TOOLCHAIN_MODULE:
+            continue
+        if o["kind"] == "local_path_override" and "repo" in o:
+            out[name] = (o["repo"], os.path.join(code_root, o["repo"]))
+        elif o["kind"] == "git_override" and name in scanned:
+            out[name] = (f"@{name}", fetched_dir(config, name) or os.path.join(os.devnull, name))
+    for name in scanned - set(out):
+        out[name] = (f"@{name}", os.path.join(os.devnull, name))    # scanned but not fetched: missing
+    return out
 
 
 def _parse_label(label, repo, pkg):
@@ -271,16 +335,18 @@ def proof(config, mod):
     """Scan the BUILD files of every package in the drivers' dependency closure."""
     code_root = paths(config)["code_root"]
     workspace_repo = os.path.relpath(os.path.realpath(paths(config)["workspace"]), os.path.realpath(code_root))
-    repo_of = _repo_dirs(config, mod)
+    source_of = _module_sources(config, mod)
+    source_of[None] = (workspace_repo, os.path.join(code_root, workspace_repo))
     targets = sorted({target_of(config, r) for r in ROLES})
     packages, unscanned, violations, seen = {}, set(), set(), set()
 
-    def read_package(repo, pkg):
-        key = f"{repo}//{pkg}"
+    def read_package(src, pkg):
+        prefix, root = src
+        key = f"{prefix}//{pkg}"
         if key not in packages:
             text = None
             for base in ("BUILD.bazel", "BUILD"):
-                path = os.path.join(code_root, repo, pkg, base)
+                path = os.path.join(root, pkg, base)
                 if os.path.isfile(path):
                     with open(path, "rb") as f:
                         raw = f.read()
@@ -300,15 +366,15 @@ def proof(config, mod):
             packages[key]["_text"] = text
         return packages[key]["_text"]
 
-    def visit(repo, pkg, name, is_driver):
-        if (repo, pkg, name) in seen:
+    def visit(src, pkg, name, is_driver):
+        if (src[0], pkg, name) in seen:
             return
-        seen.add((repo, pkg, name))
-        text = read_package(repo, pkg)
+        seen.add((src[0], pkg, name))
+        text = read_package(src, pkg)
         if text is None:
             return
         block = next(((f, b) for f, b in calls(text) if string_kwargs(b).get("name") == name), None)
-        key = f"{repo}//{pkg}:{name}"
+        key = f"{src[0]}//{pkg}:{name}"
         if block is None:
             violations.add(f"target_not_found {key}")
             return
@@ -320,17 +386,17 @@ def proof(config, mod):
                 violations.add(f"unresolved_deps {key}")
                 continue
             for label in labels:
-                parsed = _parse_label(label, repo, pkg)
+                parsed = _parse_label(label, src[0], pkg)
                 if parsed is None:
                     violations.add(f"unresolved_deps {key}")
                     continue
                 dep_mod, dep_pkg, dep_name = parsed
                 if dep_mod is None:
-                    visit(repo, dep_pkg, dep_name, False)
+                    visit(src, dep_pkg, dep_name, False)
                 elif dep_mod == TOOLCHAIN_MODULE:
                     continue
-                elif dep_mod in repo_of:
-                    visit(repo_of[dep_mod], dep_pkg, dep_name, False)
+                elif dep_mod in source_of:
+                    visit(source_of[dep_mod], dep_pkg, dep_name, False)
                 else:
                     unscanned.add(dep_mod)
 
@@ -339,7 +405,7 @@ def proof(config, mod):
         if parsed is None or parsed[0] is not None:
             violations.add(f"unresolved_target {target}")
             continue
-        visit(workspace_repo, parsed[1], parsed[2], True)
+        visit(source_of[None], parsed[1], parsed[2], True)
     for p in packages.values():
         p.pop("_text", None)
     pinned = {o["module_name"]: o for o in mod["overrides"] if "module_name" in o}
@@ -396,17 +462,24 @@ def attestable(config, facts):
         problems.append("manifest_rattle_checkout_dirty_or_unknown")
     if facts["module"]["module_bazel_sha256"] is None:
         problems.append("manifest_module_bazel_missing")
-    repos = [r["repo"] for r in facts["revisions"]]
+    # Publication: the toolchain is the one local override; every other override is a git_override
+    # pinned to a full commit of an https remote whose fetched source was found; a bazel_dep with no
+    # override must name a registry version (bound by MODULE.bazel.lock's digest).
+    overridden = set()
     for o in facts["module"]["overrides"]:
         name = o.get("module_name", "?")
-        if o["kind"] != "local_path_override":
-            continue
-        repo = o.get("repo", "")
+        overridden.add(name)
         if name == TOOLCHAIN_MODULE:
-            if repo != os.path.join("rattle", "rattle"):
+            if o["kind"] != "local_path_override" or o.get("repo") != os.path.join("rattle", "rattle"):
                 problems.append("manifest_toolchain_override_not_the_pinned_rattle")
-        elif not any(repo == r or repo.startswith(r + os.sep) for r in repos):
-            problems.append(f"manifest_override_not_revision_pinned {name}")
+        elif o["kind"] != "git_override" or set(o) - GIT_PIN_KEYS \
+                or not COMMIT.fullmatch(o.get("commit", "")) or not REMOTE.fullmatch(o.get("remote", "")):
+            problems.append(f"manifest_dependency_not_pinned {name}")
+        elif o.get("source_sha256") is None:
+            problems.append(f"manifest_fetched_source_missing {name}")
+    for d in facts["module"].get("deps", []):
+        if d.get("name") not in overridden and not d.get("version"):
+            problems.append(f"manifest_dependency_not_pinned {d.get('name', '?')}")
     problems.extend(f"manifest_proof_violation {v}" for v in facts["proof"]["violations"])
     for d in facts["drivers"]:
         role = d["role"]

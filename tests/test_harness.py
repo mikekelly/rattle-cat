@@ -888,15 +888,28 @@ local_path_override(
 )
 
 bazel_dep(name = "rattle_sib")
-local_path_override(
+git_override(
     module_name = "rattle_sib",
-    path = "../rattle-sib",
+    commit = "2222222222222222222222222222222222222222",
+    remote = "https://example.invalid/rattle-sib.git",
 )
 
+bazel_dep(name = "rattle_http_shared")
+git_override(
+    module_name = "rattle_http_shared",
+    commit = "PROFILE_COMMIT",
+    remote = "https://example.invalid/rattle-http.git",
+    strip_prefix = "shared",
+)
+
+bazel_dep(name = "rattle_mldsa")
 git_override(
     module_name = "rattle_mldsa",
     commit = "f36032f396461e2c6e6f765230f46ea36685694d",
+    remote = "https://example.invalid/rattle-mldsa.git",
 )
+
+bazel_dep(name = "rules_rust", version = "0.74.0")
 """
 
 STAND_IN_APP_BUILD = """\
@@ -929,9 +942,10 @@ rattle_library(
 
 
 class BuildManifest(unittest.TestCase):
-    """B4. A stand-in workspace whose layout is the real one: sibling repos under a code root,
-    `bazel-bin` a link into an output tree, a Rattle checkout with its compiler. Its drivers are
-    stand-ins, so even a fully attested run must never integrate."""
+    """B4. A stand-in workspace whose layout is the real one after publication: the dependencies
+    pinned by git_override and fetched under the output base's `external/`, `bazel-bin` a link into
+    the output tree, a Rattle checkout with its compiler, and a rattle-http checkout at the profile's
+    pin. Its drivers are stand-ins, so even a fully attested run must never integrate."""
 
     def setUp(self):
         os.environ["RATTLE_SLICE"] = "8-15"
@@ -939,13 +953,23 @@ class BuildManifest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         code = self.code = os.path.join(self.tmp, "code")
         self.ws = os.path.join(code, "rattle-cat")
-        self.sib = os.path.join(code, "rattle-sib")
+        external = os.path.join(self.tmp, "output-base", "external")
+        self.sib = os.path.join(external, "rattle_sib+")             # its fetched source
         self.rattle = os.path.join(code, "rattle")
         self.out = os.path.join(self.tmp, "output-base", "execroot", "_main", "bazel-out", "k8-fastbuild", "bin")
-        write(os.path.join(self.ws, "MODULE.bazel"), STAND_IN_MODULE)
-        # The launcher reads the profile's revision from the code root's rattle-http (CR-10).
-        write(os.path.join(code, "rattle-http", "docs", "PROFILE.md"),
+        # The launcher reads the profile's revision from the code root's rattle-http (CR-10), at
+        # exactly the commit MODULE.bazel pins for rattle_http_shared.
+        self.http = os.path.join(code, "rattle-http")
+        write(os.path.join(self.http, "docs", "PROFILE.md"),
               "# Phase-1 profile\n\nFrozen by Wave 0, 20 December 2026, **revision 6** (stand-in).\n")
+        git(self.http, "init", "-q")
+        commit_all(self.http)
+        self.http_head = subprocess.run(["git", "-C", self.http, "rev-parse", "HEAD"], capture_output=True,
+                                        text=True, check=True).stdout.strip()
+        self.module_text = STAND_IN_MODULE.replace("PROFILE_COMMIT", self.http_head)
+        write(os.path.join(self.ws, "MODULE.bazel"), self.module_text)
+        write(os.path.join(external, "rattle_http_shared+", "README.md"), "stand-in fetched source\n")
+        write(os.path.join(external, "rattle_mldsa+", "README.md"), "stand-in fetched source\n")
         write(os.path.join(self.ws, "app", "BUILD.bazel"), STAND_IN_APP_BUILD)
         write(os.path.join(self.ws, "app", "lib", "BUILD.bazel"), STAND_IN_LIB_BUILD.format(name="lib"))
         # As rattle-cat's own .gitignore: the generator imports tests/confinement.py, which leaves
@@ -955,7 +979,7 @@ class BuildManifest(unittest.TestCase):
         write(os.path.join(self.rattle, "rattle", "build", "rattle"), "a stand-in compiler\n")
         write(os.path.join(self.rattle, ".gitignore"), "/rattle/build/\n")
         write(os.path.join(self.rattle, "README"), "stand-in toolchain checkout\n")
-        for repo in (self.ws, self.sib, self.rattle):
+        for repo in (self.ws, self.rattle):
             git(repo, "init", "-q")
             commit_all(repo)
         os.makedirs(self.out)
@@ -981,7 +1005,7 @@ class BuildManifest(unittest.TestCase):
             os.chmod(path, stat.S_IRUSR | stat.S_IXUSR)
 
     def config(self):
-        return {"workspace": self.ws, "code_root": self.code, "repos": ["rattle-cat", "rattle-sib"],
+        return {"workspace": self.ws, "code_root": self.code, "repos": ["rattle-cat"], "scanned_modules": ["rattle_sib"],
                 "module_bazel": "rattle-cat/MODULE.bazel", "external_checks": False, "timeout_s": 60,
                 "ca": {"verdict": "bazel-bin/app/ca.verdict", "target": "//app:ca"},
                 "enroll": {"verdict": "bazel-bin/app/enroll.verdict", "target": "//app:enroll"}}
@@ -1052,7 +1076,7 @@ class BuildManifest(unittest.TestCase):
             recorded = json.load(f)
         self.assertEqual(recorded["format"], "rattle-cat-build-manifest-v1")
         self.assertEqual([p["package"] for p in recorded["proof"]["packages"]],
-                         ["rattle-cat//app", "rattle-cat//app/lib", "rattle-sib//lib"])
+                         ["@rattle_sib//lib", "rattle-cat//app", "rattle-cat//app/lib"])
         self.assertEqual(recorded["proof"]["violations"], [])
         self.assertEqual(recorded["proof"]["unscanned_modules"], [])
         for case in cases.CASES:
@@ -1101,8 +1125,8 @@ class BuildManifest(unittest.TestCase):
         self.assertIn("ca_manifest_digest_mismatch", r.integration_problems)
         self.assertEqual(set(r.crossed.values()), {"not_crossed"})
         self.assertFalse(any(os.path.exists(m) for m in markers))
-        # A manifest that matches a build which cannot be attested (here a dirty pin) refuses too.
-        write(os.path.join(self.sib, "lib", "edit.rs"), "// an uncommitted edit\n")
+        # A manifest that matches a build which cannot be attested (here a dirty workspace) refuses too.
+        write(os.path.join(self.ws, "app", "edit.rs"), "// an uncommitted edit\n")
         manifest.write(self.config())
         r = run.run_command("deny", self.config(), keep=False)
         self.assertTrue(r.error.startswith("refused before launch"), r.error)
@@ -1115,9 +1139,9 @@ class BuildManifest(unittest.TestCase):
         manifest.write(self.config())
         self.assertIn("ca_published_executable_differs_from_verdict", self.problems())
 
-    def test_dirty_pin(self):
+    def test_dirty_workspace(self):
         manifest.write(self.config())
-        write(os.path.join(self.sib, "lib", "edit.rs"), "// an uncommitted edit\n")
+        write(os.path.join(self.ws, "app", "edit.rs"), "// an uncommitted edit\n")
         found = self.problems()
         self.assertIn("manifest_mismatch revisions", found)
         self.assertIn("manifest_dirty_or_unknown_revisions", found)
@@ -1128,9 +1152,73 @@ class BuildManifest(unittest.TestCase):
 
     def test_new_commit_after_the_build(self):
         manifest.write(self.config())
-        write(os.path.join(self.sib, "lib", "edit.rs"), "// committed after the build\n")
-        commit_all(self.sib)
+        write(os.path.join(self.ws, "app", "edit.rs"), "// committed after the build\n")
+        commit_all(self.ws)
         self.assertIn("manifest_mismatch revisions", self.problems())
+
+    def test_fetched_source_changed_after_the_build(self):
+        # Publication: the manifest binds each pinned dependency's fetched source tree.
+        manifest.write(self.config())
+        write(os.path.join(self.sib, "lib", "edit.rs"), "// changed in the fetched tree\n")
+        self.assertIn("manifest_mismatch module", self.problems())
+        manifest.write(self.config())
+        self.assertEqual([p for p in self.problems() if p.startswith("manifest_mismatch")], [])
+        shutil.rmtree(self.sib)
+        manifest.write(self.config())
+        found = self.problems()
+        self.assertIn("manifest_fetched_source_missing rattle_sib", found)
+        self.assertIn("manifest_proof_violation package_missing @rattle_sib//lib", found)
+        self.assert_never_checked(self.config())
+
+    def test_pin_differing_from_the_recorded_one(self):
+        manifest.write(self.config())
+        write(os.path.join(self.ws, "MODULE.bazel"),
+              self.module_text.replace("2222222222222222222222222222222222222222", "3" * 40))
+        commit_all(self.ws)
+        self.assertIn("manifest_mismatch module", self.problems())
+        self.assert_never_checked(self.config())
+
+    def test_unpinned_or_local_dependencies_are_refused(self):
+        # Only the toolchain may be a local override; every other module is a git_override with a
+        # full commit of an https remote; a bazel_dep with neither override nor version is refused.
+        for label, text in [
+            ("local_path_override", self.module_text.replace(
+                'git_override(\n    module_name = "rattle_sib",\n    commit = "2222222222222222222222222222222222222222",\n'
+                '    remote = "https://example.invalid/rattle-sib.git",\n)',
+                'local_path_override(\n    module_name = "rattle_sib",\n    path = "../rattle-sib",\n)')),
+            ("branch", self.module_text.replace('commit = "2222222222222222222222222222222222222222"', 'branch = "main"')),
+            ("short commit", self.module_text.replace("2222222222222222222222222222222222222222", "2222222")),
+            ("not https", self.module_text.replace("https://example.invalid/rattle-sib.git", "file:///tmp/rattle-sib.git")),
+            ("no override", self.module_text + 'bazel_dep(name = "rattle_new")\n'),
+        ]:
+            with self.subTest(label=label):
+                write(os.path.join(self.code, "rattle-sib", "lib", "BUILD.bazel"), STAND_IN_LIB_BUILD.format(name="sib"))
+                write(os.path.join(self.ws, "MODULE.bazel"), text)
+                commit_all(self.ws)
+                manifest.write(self.config())
+                found = self.problems()
+                name = "rattle_new" if label == "no override" else "rattle_sib"
+                self.assertIn(f"manifest_dependency_not_pinned {name}", found)
+                self.assert_never_checked(self.config())
+        # The toolchain stays local, and only as ../rattle/rattle.
+        write(os.path.join(self.ws, "MODULE.bazel"), self.module_text.replace('path = "../rattle/rattle"', 'path = "../rattle"'))
+        commit_all(self.ws)
+        manifest.write(self.config())
+        self.assertIn("manifest_toolchain_override_not_the_pinned_rattle", self.problems())
+
+    def test_profile_checkout_not_at_the_pin(self):
+        manifest.write(self.config())
+        self.assertEqual(self.problems(), [])
+        self.assertTrue(run.profile_pinned(self.config()))
+        write(os.path.join(self.http, "docs", "PROFILE.md"),
+              "# Phase-1 profile\n\nFrozen by Wave 0, 20 December 2026, **revision 9** (edited).\n")
+        self.assertFalse(run.profile_pinned(self.config()))
+        r = run.run_command("deny", self.config(), keep=False)
+        self.assertIn("profile_not_at_the_pinned_commit", r.integration_problems)
+        self.assertTrue(r.error.startswith("refused before launch"), r.error)
+        commit_all(self.http)                                            # a commit other than the pin
+        self.assertFalse(run.profile_pinned(self.config()))
+        self.assertIn("profile_not_at_the_pinned_commit", run.run_command("deny", self.config(), keep=False).integration_problems)
 
     def test_all_zero_compiler_digest(self):
         os.remove(os.path.join(self.rattle, "rattle", "build", "rattle"))
@@ -1157,10 +1245,9 @@ class BuildManifest(unittest.TestCase):
     def test_proof_configuration_violation_in_a_dependency(self):
         build = os.path.join(self.sib, "lib", "BUILD.bazel")
         write(build, STAND_IN_LIB_BUILD.format(name="sib").replace("    deps", "    proved = False,\n    deps"))
-        commit_all(self.sib)
         manifest.write(self.config())
         found = self.problems()
-        self.assertIn("manifest_proof_violation proved_false rattle-sib//lib", found)
+        self.assertIn("manifest_proof_violation proved_false @rattle_sib//lib", found)
         self.assertFalse(any(p.startswith("manifest_mismatch") for p in found))
         self.assert_never_checked(self.config())
 
@@ -1202,7 +1289,7 @@ class BuildManifest(unittest.TestCase):
     def test_override_mismatch(self):
         manifest.write(self.config())
         module = os.path.join(self.ws, "MODULE.bazel")
-        write(module, STAND_IN_MODULE.replace("f36032f396461e2c6e6f765230f46ea36685694d", "1" * 40))
+        write(module, self.module_text.replace("f36032f396461e2c6e6f765230f46ea36685694d", "1" * 40))
         commit_all(self.ws)
         found = self.problems()
         self.assertIn("manifest_mismatch module", found)
@@ -1212,14 +1299,6 @@ class BuildManifest(unittest.TestCase):
         manifest.write(self.config())
         write(os.path.join(self.ws, "MODULE.bazel.lock"), "{}\n")
         self.assertIn("manifest_mismatch module", self.problems())
-
-    def test_local_override_outside_the_pinned_repos(self):
-        other = os.path.join(self.code, "rattle-other")
-        write(os.path.join(other, "lib", "BUILD.bazel"), STAND_IN_LIB_BUILD.format(name="sib"))
-        write(os.path.join(self.ws, "MODULE.bazel"), STAND_IN_MODULE.replace("../rattle-sib", "../rattle-other"))
-        commit_all(self.ws)
-        manifest.write(self.config())
-        self.assertIn("manifest_override_not_revision_pinned rattle_sib", self.problems())
 
     def test_copy_outside_the_build(self):
         manifest.write(self.config())
@@ -2820,8 +2899,17 @@ class Pin(unittest.TestCase):
         self.assertEqual(run.REQUIRED_COMPILER_SHA256, pinned)
         with open(os.path.join(ROOT, "acceptance", "command.json")) as f:
             cfg = json.load(f)
-        self.assertTrue({"rattle-cat", "rattle-http", "rattle-jose", "rattle-sha2-sha256", "rattle-tls", "rattle-pki",
-                         "rattle-http1"} <= set(cfg["repos"]))
+        # Publication: rattle-cat is the one checkout bound by revision; the libraries are git pins
+        # whose fetched sources the proof scan reads, and only the toolchain is a local override.
+        self.assertEqual(cfg["repos"], ["rattle-cat"])
+        self.assertEqual(set(cfg["scanned_modules"]), {"rattle_http_shared", "rattle_pki", "rattle_jose", "rattle_tls",
+                                                       "rattle_http1", "rattle_sha2"})
+        mod = manifest.module({})
+        local = [o["module_name"] for o in mod["overrides"] if o["kind"] == "local_path_override"]
+        self.assertEqual(local, ["rattle"])
+        pinned = {o["module_name"] for o in mod["overrides"] if o["kind"] == "git_override"
+                  and manifest.COMMIT.fullmatch(o.get("commit", "")) and manifest.REMOTE.fullmatch(o.get("remote", ""))}
+        self.assertTrue(set(cfg["scanned_modules"]) <= pinned)
         # S5's driver packages (Astra F-R2 S3).
         self.assertEqual((cfg["ca"]["target"], cfg["ca"]["verdict"]), ("//app/ca:ca", "bazel-bin/app/ca/ca.verdict"))
         self.assertEqual((cfg["enroll"]["target"], cfg["enroll"]["verdict"]),

@@ -1,28 +1,44 @@
 # Handoff (workstreams A and F, rattle-cat)
 
-21 December 2026, after the final programme review's fix rounds (CR-9, and CR-10 after Astra's
-re-review). The plans are
-`docs/PLAN.md` (A, revision 5) and `docs/PLAN-F.md` (F, revision 2). Reviews and dispositions are in
-`docs/REVIEWS.md`, the planted bugs in `docs/PROOFS.md` and `tests/mutations.py`, and the claims
-table in `README.md`. The frozen design and the rulings (CR-1 to CR-10) are in rattle-http's `docs/`.
+21 December 2026, at publication: after the final programme review's fix rounds (CR-9; CR-10
+after Astra's re-review; CR-11 after its final check). The libraries are now pinned to their
+published GitHub commits.
+- **Plans:** `docs/PLAN.md` (A, revision 5) and `docs/PLAN-F.md` (F, revision 2).
+- **Reviews and dispositions:** `docs/REVIEWS.md`.
+- **Planted bugs:** `docs/PROOFS.md` and `tests/mutations.py`.
+- **Claims table:** `README.md`.
+- **Frozen design and rulings (CR-1 to CR-11):** rattle-http's `docs/`.
+
+Paths under `/home/ubuntu/code` name the programme's build host and are not published.
 
 ## Reproduce the last result
 
-Run these from `~/code/rattle-cat` on the shared host (slice 16-23), with every sibling at the pins
-below and a clean tree:
+The libraries come from GitHub by `git_override` at the commits pinned in `MODULE.bazel` (table
+below). Building needs only the toolchain sibling, `../rattle/rattle`, at the pinned Rattle commit
+with its compiler built.
+
+On the build host, run these from `~/code/rattle-cat` with a clean tree. `tools/b` is the build-host
+Bazel wrapper: rattle-http's `slice-lock` on slice 16-23, after checking the compiler.
 
 ```sh
-../rattle-http/tools/slice-lock 16-23 -- sh -c 'bazel build //app/ca:ca //app/enroll:enroll //app/memrun:memrun //cli:acmecli //acme/laws:cat_acme_laws && python3 -I acceptance/manifest.py'
+tools/b build //app/ca:ca //app/enroll:enroll //app/memrun:memrun //cli:acmecli //acme/laws:cat_acme_laws //app/https/check:https_check
+../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/manifest.py
 ../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/run.py --provider command --require-integration --keep
 python3 -I tests/memrun.py              # stage 3 in memory, with C's JOSE
 python3 -I tests/acme_traces.py         # A's driver traces
 python3 -I tests/test_harness.py        # the launcher and evidence self-tests
 python3 -I tests/mutations.py --check   # every planted bug's patch still matches exactly once
 python3 -I tests/confinement.py         # the ca and enroll closures exclude the stand-in signer
-python3 -I app/https/check/run.py       # the HTTPS adapter's checks (after building //app/https/check:https_check)
+python3 -I app/https/check/run.py       # the HTTPS adapter's checks
 ```
 
-`manifest.py` runs `tests/confinement.py` itself and writes no manifest if it fails.
+- **Confinement:** `manifest.py` runs `tests/confinement.py` itself, and writes no manifest if it
+  fails.
+- **Off the build host:** run `bazel` directly, and set `RATTLE_SLICE` to any non-empty value for
+  the two Python steps.
+- **What the gate also needs:**
+  - a rattle-http checkout at exactly the `rattle_http_shared` pin, for `docs/PROFILE.md`;
+  - OpenSSL 3.5.5.
 
 ### Last result: the phase-1 gate passed (21 Dec, 00:00 UTC, after CR-10)
 

@@ -77,6 +77,11 @@ LIST_CATEGORIES = ("handshakes", "failures", "closures", "credentials", "fingerp
 SINGLE_OWNER = {"acme": "ca", "enrollment": "enroll", "health": "enroll", "outcome": "enroll"}
 SCHEMA = validate.load_schema(3)
 PROFILE_MD = ("rattle-http", "docs", "PROFILE.md")
+# The profile lives in the rattle-http repository, published with `rattle_http_shared` (its
+# `shared/` directory) at the commit MODULE.bazel pins. The launcher reads PROFILE.md from the build
+# host's rattle-http checkout only when that checkout is at exactly that commit with PROFILE.md
+# unmodified (publication; CR-11 follow-up).
+PROFILE_MODULE = "rattle_http_shared"
 # The profile states its own revision in its opening paragraph: "Frozen by ..., **revision N**".
 PROFILE_REVISION = re.compile(r"^Frozen by [^\n]*?\*\*revision ([1-9][0-9]{0,3})\*\*", re.M)
 
@@ -196,6 +201,21 @@ def profile_revision(config):
         return None
     m = PROFILE_REVISION.search(head)
     return int(m.group(1)) if m else None
+
+
+def profile_pinned(config):
+    """Whether the code root's rattle-http checkout, which `profile_revision` reads, is at the commit
+    MODULE.bazel pins for `rattle_http_shared` with docs/PROFILE.md unmodified."""
+    pins = [o.get("commit") for o in manifest.module(config)["overrides"]
+            if o["kind"] == "git_override" and o.get("module_name") == PROFILE_MODULE]
+    checkout = os.path.join(manifest.paths(config)["code_root"], PROFILE_MD[0])
+    head, _ = manifest.git_revision(checkout, untracked=False)
+    try:
+        dirty = subprocess.run(["git", "-C", checkout, "status", "--porcelain", "--", os.path.join(*PROFILE_MD[1:])],
+                               capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    return len(pins) == 1 and head == pins[0] and head != manifest.ZERO_COMMIT and dirty == ""
 
 
 def evidence_facts(config):
@@ -583,6 +603,10 @@ def run_command(case, config, keep):
     problems = manifest_problems + [p for r in drivers for p in role_problems[r]]
     if problems:
         return refuse(run, f"the build manifest does not attest the drivers ({problems[0]})")
+    if not profile_pinned(config):
+        run.integration_problems.append("profile_not_at_the_pinned_commit")
+        return refuse(run, "profile_not_at_the_pinned_commit (rattle-http is not at rattle_http_shared's pin, "
+                           "or its docs/PROFILE.md is modified)")
     return _launch(run, case, config, drivers, attested=set(drivers), slice_=slice_, keep=keep)
 
 

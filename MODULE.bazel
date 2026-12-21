@@ -15,40 +15,46 @@ local_path_override(
     path = "../rattle/rattle",
 )
 
-# Waves 3-4 (F): the siblings come in by local_path_override, each built at a commit with a clean
-# tree (the build manifest binds their revisions); the root restates every transitive override
-# with the programme's pin set (CONVENTIONS.md, "Bazel modules" and "Pin set").
+# The programme's libraries, pinned at their published commits (GitHub `main`; publication, after
+# CR-11). Only the toolchain, `rattle`, stays a local override. The root restates every transitive
+# override with the programme's pin set (CONVENTIONS.md, "Bazel modules" and "Pin set"); the build
+# manifest binds each pin and the fetched source (acceptance/manifest.py).
 bazel_dep(name = "rattle_http_shared")
-local_path_override(
+git_override(
     module_name = "rattle_http_shared",
-    path = "../rattle-http/shared",
+    commit = "bfbd2d467a771b83264cb9a32ebc3b33198af12c",
+    remote = "https://github.com/mikekelly/rattle-http.git",
+    strip_prefix = "shared",
 )
 
 bazel_dep(name = "rattle_pki")
-local_path_override(
+git_override(
     module_name = "rattle_pki",
-    path = "../rattle-pki",
+    commit = "3806e5d75a0bf83be76dfc8cdbd643ef2cf1466a",
+    remote = "https://github.com/mikekelly/rattle-pki.git",
 )
 
 bazel_dep(name = "rattle_http1")
-local_path_override(
+git_override(
     module_name = "rattle_http1",
-    path = "../rattle-http1",
+    commit = "f7a7c0de5326abb3af10d1c5dab4636ea1f5db6a",
+    remote = "https://github.com/mikekelly/rattle-http1.git",
 )
 
-# D2's TLS engines (F-M6, the HTTPS adapter `cat_https`): rattle-tls at c7d6e09 (code as at 136dce7, CR-10 docs since; D2 closed, CR-6; CR-8: F-CR7, F-CR9 in part, Client::new contract, exported run lemmas; CR-9:
-# tools, plants and docs only since 52af737; was 2eae1ea, 698a395, acb9b6e), its own transitive pins restated below (unchanged).
-# F-M5: C, the JOSE profile (rattle-jose aa11b0d; code as at fa628ed, CR-9 tests/tools/docs since).
+# F-M5: C, the JOSE profile. F-M6: D2's TLS engines (the HTTPS adapter `cat_https`), its own
+# transitive pins restated below.
 bazel_dep(name = "rattle_jose")
-local_path_override(
+git_override(
     module_name = "rattle_jose",
-    path = "../rattle-jose",
+    commit = "eef5c6aa96fb338187d8d165ae47174d061e9a53",
+    remote = "https://github.com/mikekelly/rattle-jose.git",
 )
 
 bazel_dep(name = "rattle_tls")
-local_path_override(
+git_override(
     module_name = "rattle_tls",
-    path = "../rattle-tls",
+    commit = "0bb89a10bfcd761c199ca42352f664691efef69b",
+    remote = "https://github.com/mikekelly/rattle-tls.git",
 )
 
 bazel_dep(name = "rattle_x25519mlkem768")
@@ -88,12 +94,12 @@ git_override(
     remote = "https://github.com/mikekelly/rattle-sha3.git",
 )
 
-# F-M5: rattle-sha2's unmerged `sha256` branch (917a2f2; code as at cd39a31, a descendant of the pinned c8a2f37), for
-# C's thumbprints and F's SHA-256 fingerprints; consumed from its worktree as C does.
+# F-M5: rattle-sha2 with SHA-256 (`main`), for C's thumbprints and F's SHA-256 fingerprints.
 bazel_dep(name = "rattle_sha2")
-local_path_override(
+git_override(
     module_name = "rattle_sha2",
-    path = "../rattle-sha2-sha256",
+    commit = "917a2f28aa20026a19ffb1c5fb2e102ed3e6b0c3",
+    remote = "https://github.com/mikekelly/rattle-sha2.git",
 )
 
 bazel_dep(name = "rules_rust", version = "0.74.0")

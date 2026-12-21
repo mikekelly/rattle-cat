@@ -9,13 +9,15 @@
     "target": "//app/enroll:enroll"
   },
   "repos": [
-    "rattle-cat",
-    "rattle-http",
-    "rattle-pki",
-    "rattle-jose",
-    "rattle-tls",
-    "rattle-http1",
-    "rattle-sha2-sha256"
+    "rattle-cat"
+  ],
+  "scanned_modules": [
+    "rattle_http_shared",
+    "rattle_pki",
+    "rattle_jose",
+    "rattle_tls",
+    "rattle_http1",
+    "rattle_sha2"
   ],
   "external_checks": true,
   "timeout_s": 600,

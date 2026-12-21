@@ -128,16 +128,38 @@ the named implementation refinements of THEOREM.md's ledger (CR-9) that the pape
 | H1–H12 | proved | — | — | A's laws, linked by `acmecli` |
 | RETRY | tested_only | — | — | A's `Retry.RETRY` and F's AUTH-AFTER lemmas are proved; the composition over two signed requests is tested |
 
+## Reproduce (publication)
+
+The libraries come from GitHub by `git_override`, each pinned to a full commit in `MODULE.bazel`
+(rattle-http's `shared/` as `rattle_http_shared`, rattle-pki, rattle-jose, rattle-tls,
+rattle-http1, rattle-sha2). Building needs only one sibling checkout, the toolchain:
+`../rattle/rattle`, Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` with its compiler built
+(SHA-256 `f33002fb…47e0`). With it, `bazel build //app/ca:ca //app/enroll:enroll` fetches the pinned
+libraries and reproduces the drivers; their SHA-256s are in `docs/HANDOFF.md`.
+
+**Paths and wrappers.** Paths under `/home/ubuntu/code` in this repository's records name the
+programme's build host and are not published. On that host every Bazel command goes through
+`tools/b` (the build-host wrapper: rattle-http's `slice-lock` on slice 16-23, after checking the
+compiler), and the Python steps that need the slice run under `../rattle-http/tools/slice-lock
+16-23 -- …`, as "Commands" shows. Elsewhere, run `bazel` directly, and set `RATTLE_SLICE` to any
+non-empty value for `acceptance/manifest.py` and `acceptance/run.py`, which refuse to run without
+it.
+
+**The gate's further inputs.** The launcher reads the profile's revision from
+`../rattle-http/docs/PROFILE.md`, and only from a rattle-http checkout at exactly the commit pinned
+for `rattle_http_shared`, with `docs/PROFILE.md` unmodified (`profile_not_at_the_pinned_commit`
+otherwise). Its external checks need OpenSSL 3.5.5.
+
 ## Commands
 
 | Stage | Command (from this directory) | Expected result now | Remaining trust assumptions |
 |---|---|---|---|
 | Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. Two lines each: `required items crossed by checked code: 0/24`, `0/17` and `0/20` (the non-adapter items), and `required items observed by tested adapter code: 0/6`, `0/4` and `0/4` (`cases.ADAPTER_ITEMS`; CR-10 1(c)). Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
 | Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Harness self-tests | `python3 -I tests/test_harness.py` | 167 tests OK (about 20 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v3 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 172 tests OK (about 20 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v3 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
 | Validate evidence | `python3 -I evidence/validate.py [--v1 \| --v3] FILE.json` | `valid (schema v3)`, or the first problem. Rejected values are never echoed. `--v3` (the launcher's path) refuses v1 evidence and `--v1` refuses v3. Schema v2 is retired and refused on every path (`--v2` exits 2); the archived CR-9 evidence was validated by the validator at rattle-cat `080745a`. | — |
 | The mixed-chain recipe (S5) | `python3 -I acceptance/mixed_chain.py [--keep DIR]` | `mixed chain: pass`: OpenSSL 3.5.5 builds and verifies a chain of the profile's shape, and refuses another root and the wrong name | A-LAUNCH (OpenSSL is trusted test code) |
-| Trusted build of the drivers, then their build manifest | `../rattle-http/tools/slice-lock 16-23 -- sh -c 'bazel build //app/ca:ca //app/enroll:enroll > bazel-bin/cat-build.log 2>&1 && python3 -I acceptance/manifest.py'` | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
+| Trusted build of the drivers, then their build manifest | `tools/b build //app/ca:ca //app/enroll:enroll > bazel-bin/cat-build.log 2>&1 && ../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/manifest.py` (on the build host; see "Reproduce") | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
 | **Phase-1 gate** | `../rattle-http/tools/slice-lock 16-23 -- python3 -I acceptance/run.py --provider command --require-integration` | Three integration passes. Each prints `required items crossed by checked code: 24/24`, `17/17` and `20/20`, and `required items observed by tested adapter code: 6/6`, `4/4` and `4/4`: every required non-adapter item crossed by checked code and every required adapter item (`cases.ADAPTER_ITEMS`) observed by tested adapter code, never counted as checked (These six items' flags come from the tested Rust adapter (conn.rs, the net adapter, the driver), not from proved code with functional contracts tied to E's results (CR-10 ruling 1(c))). Each has every claim matching the claims matrix (none `open`), and every external check passed; the result is archived with the merged evidence, the manifest and the build log (`docs/HANDOFF.md`). Without slice-lock or a matching build manifest it refuses before launch, and no driver starts. Every invocation archives its result (below). | THEOREM.md's ledger: H-WRAP-*, H-TAKEONCE, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
 
 **Gate archive (Astra final #16).** Each `--provider command` invocation writes
@@ -318,15 +340,17 @@ keys and no timestamps, so two builds of the same inputs write the same bytes.
 | `format` | `rattle-cat-build-manifest-v1` |
 | `output_root` | The real path of `bazel-bin`: this workspace's output tree |
 | `drivers` | Per role (`ca`, `enroll`): the `target` label, the `verdict` path relative to the output root, its `sha256`, the `published_sha256` of the copy Bazel publishes beside it (`NAME` for `NAME.verdict`), and `axioms_listed` (whether `NAME.verdict.axioms` exists) |
-| `revisions` | Per repo in `command.json`'s `repos` (the `rattle-sha2-sha256` worktree included): `commit` and `clean` (`git status --porcelain`, untracked files count) |
+| `revisions` | Per repo in `command.json`'s `repos`, after publication rattle-cat alone: `commit` and `clean` (`git status --porcelain`, untracked files count). The libraries are bound by their pins and fetched sources in `module`, not by any sibling checkout |
 | `rattle` | The toolchain checkout's `commit`, `clean` (tracked files only: it holds untracked logs and downloads) and `compiler_sha256` of `rattle/rattle/build/rattle` (all zeros when unreadable) |
-| `module` | `module_bazel_sha256`, `lock_sha256` of `MODULE.bazel.lock` (or null) and every `*_override` call in the root `MODULE.bazel` with its string arguments; a `local_path_override` also has the `repo` it resolves to |
+| `module` | `module_bazel_sha256`, `lock_sha256` of `MODULE.bazel.lock` (or null), every `bazel_dep` (`name`, and `version` if any) and every `*_override` call in the root `MODULE.bazel` with its string arguments. A `git_override` also has `source_sha256`, the digest of the source Bazel fetched for it (`<output_base>/external/MODULE+`: each file's path, executable bit and SHA-256 and each symlink's target, `.git` excluded); a `local_path_override` has the `repo` it resolves to |
 | `proof` | The `targets` built, the `packages` scanned with each BUILD file's SHA-256, the `unscanned_modules` and the `violations` |
 
 **The proof-configuration scan** is the build's attestation that no verdict was weakened. From
-each driver target it follows `deps` and `test_deps` through the workspace and every module with
-a `local_path_override`. It skips `@rattle` (Rattle's trusted base, bound by commit and compiler
-digest) and lists any other module as unscanned. Each scanned BUILD file, with its comments
+each driver target it follows `deps` and `test_deps` through the workspace and the programme's
+libraries (`command.json`'s `scanned_modules`), read from the sources Bazel fetched at their pins;
+a scanned module that was not fetched is `package_missing`. It skips `@rattle` (Rattle's trusted
+base, bound by commit and compiler digest) and lists any other module as unscanned (the published
+crypto modules, as before publication). Each scanned BUILD file, with its comments
 removed, must have none of the following anywhere, even in another target of the package:
 `proved = ` anything but `True`; a non-empty `unproved` or `unproved_tests`; non-empty `axioms`;
 `cc_deps` or `rust_deps` (foreign code makes a verdict conditional); a `load` of anything but
@@ -359,10 +383,12 @@ check below passes.
 | `ROLE_executable_not_a_bazel_output` | Its real path is outside the output tree, for instance a copy elsewhere or a link to one |
 | `ROLE_executable_is_not_its_targets_verdict` | Its path is not `PKG/NAME.verdict` for its `target` |
 | `ROLE_published_executable_differs_from_verdict`, `ROLE_verdict_lists_axioms`, `ROLE_executable_unreadable` | As named |
-| `manifest_dirty_or_unknown_revisions` | A repo is dirty or not a git checkout |
+| `manifest_dirty_or_unknown_revisions` | rattle-cat is dirty or not a git checkout |
 | `manifest_compiler_digest_zero`, `manifest_compiler_digest_not_pinned` | The compiler is unreadable, or not `f33002fb…47e0` |
 | `manifest_rattle_checkout_dirty_or_unknown` | The toolchain checkout has modified tracked files |
-| `manifest_module_bazel_missing`, `manifest_override_not_revision_pinned MODULE`, `manifest_toolchain_override_not_the_pinned_rattle` | A local override points outside the repos whose revisions are bound, or Rattle is not `../rattle/rattle` |
+| `manifest_module_bazel_missing`, `manifest_toolchain_override_not_the_pinned_rattle` | No `MODULE.bazel`, or the toolchain is not the local override `../rattle/rattle` |
+| `manifest_dependency_not_pinned MODULE` | Any other module is not a `git_override` with a full 40-hex `commit` of an `https://…git` remote (a `local_path_override`, a branch or tag, a short commit, other override kinds), or is a `bazel_dep` with neither an override nor a registry `version` |
+| `manifest_fetched_source_missing MODULE` | A pinned module's fetched source is not in the output base |
 | `manifest_proof_violation KIND PACKAGE` | The scan found `proved_false`, `unproved`, `axioms`, `foreign_code`, `load_outside_rattle_rules`, `unresolved_deps`, `package_missing`, `target_not_found` or `driver_not_rattle_binary` |
 | `ROLE_executable_changed_during_run` | Its bytes changed between the check and the end of the run |
 
@@ -446,6 +472,7 @@ a version bump for that, so v3 replaces v2, which is retired. `evidence/schema-v
 | `evidence/` | `schema-v3.json`, `SCHEMA-V3.md` (its change requests), `validate.py`; `schema-v1.json` for old records | F |
 | `fixtures/` | generated schema-v3 traces and their generator; `v1-success.json`, the last v1 trace | F |
 | `tests/` | harness self-tests | F |
+| `tools/b` | the build-host Bazel wrapper (slice-lock on 16-23, compiler check) | F |
 | `acme/` (Wave 1) | the ACME model twin and the checked transition function | A |
 | `app/` (Waves 3–4) | binding, nonces, dispatcher, signer, HTTPS adapter, and the `ca` and `enroll` drivers | F |
 
