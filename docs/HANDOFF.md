@@ -308,4 +308,6 @@ Done at `c8eff20`, after CR-11.
   before.
 - **The profile check:** the launcher reads PROFILE.md only from a rattle-http checkout at the
   `rattle_http_shared` pin.
-- **Not pushed.** The coordinator verifies, pushes, and runs the GitHub fresh-clone check.
+- **Published** on 21 December 2026 (`ee59a3e`, then documentation commits). A fresh clone from GitHub, with
+  rattle-http at the pinned commit and Rattle beside it, reproduced the gate: three passes, the same
+  `ca` and `enroll` hashes as above.

@@ -222,3 +222,19 @@ claims are confirmed. Three items remain:
   reports it. The injected-loss `close_notify` behaviour is described for PROFILE.
 
 The gate passed again at `546f6d6`; its archive is `2026-12-21T000036Z`.
+
+## astra-final-check: Astra 6.3 (high), check of the CR-10 round
+
+**What was reviewed:** the CR-10 round, at rattle-cat `db9e3e3` with rattle-http `73887f8`. **The
+run:** `astra-final-check`, read-only.
+
+**Verdict: "Does not conform."** The substance of C3, C6 and versioning was confirmed; three
+consistency items remained: the shared documents still called every success observation proved,
+R-POLICY was missing from this repository's deny claims, and the schema fixed the profile revision
+at 6.
+
+**Disposition (CR-11):** R-POLICY added to T5-deny and I-D in the claims table, the claims matrix,
+`ca`'s emitted claims and the schema; the `quiet` claim narrowed to the paths it is proved for;
+schema v3 amended before first release with a bounded profile revision checked exactly against the
+PROFILE that the run read. The authoritative gate then ran at the published pins (`c8eff20`,
+archive `2026-12-21T002929Z`) and was reproduced from a fresh GitHub clone.

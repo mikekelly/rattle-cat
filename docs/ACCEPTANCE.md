@@ -28,7 +28,7 @@ They correlate events rather than test for their existence.
   decider's alert or none. A `close_notify` received was sent, where both ends are Rattle
   drivers. Every record carries the connection's `tuple` (loopback addresses and ports, never
   port 0), the same on both sides, and `conn_id` is `c` + its client port. A closure's `ending`
-  agrees with its flags, in PROFILE rev 6's D-T9 terms (`orderly`: this side's close_notify sent;
+  agrees with its flags, in PROFILE's D-T9 terms (revision 6, as corrected for the injected loss in revision 7) (`orderly`: this side's close_notify sent;
   `truncated`: the peer ended without one; `injected_loss`: only the server's, on a dropped
   response); a `truncated`, `timeout` or `broken_adapter` closure anywhere fails the run.
 - **External connections** (Astra final #12). A bijection, by server role and tuple: every
