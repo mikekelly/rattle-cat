@@ -201,7 +201,11 @@ pub struct Pair {
 /// signer record (A's `EntryId`; `None` for a record that failed), and the record that each
 /// committed certificate (A's `CertId`) was committed from. Every ok production record has B's
 /// certificate, with its signature, prepared under the bootstrap intermediate for the record's
-/// TBS; every committed certificate names the ok record whose TBS and signature it holds.
+/// TBS; every committed certificate names the ok record whose TBS and signature it holds. And the
+/// **history** (the run invariant, `specs.Reach`): A's state is the twin's `run` from the
+/// bootstrap state of this run's keys over the events applied to it (each `transition` call at
+/// its clock time, each signer input), every `PolicyResult` among them `decide` of the configured
+/// policy.
 #[derive(Drop)]
 pub struct Core {
     pair: Pair,
@@ -212,6 +216,7 @@ pub struct Core {
     csr_errs: Vec<(usize, u8)>,
     notes_full: bool,
     ghost der: { specs.DerInv pair.acme pair.signer.3 issued certs },
+    ghost reach: { specs.Reach pair.cfg pair.acme },
 }
 
 /// The CA. `core` is `None` only while a dispatch holds it (never between dispatches).
@@ -452,7 +457,16 @@ impl Ca {
     }
 
     /// A's state (read only: counters, orders, the store); `None` never between dispatches.
-    pub fn state(&self) -> Option<&State> {
+    /// The history refinement (the run invariant): it is the twin's `run` from the bootstrap state
+    /// of this run's keys, over a history whose every `PolicyResult` decides by the policy that the
+    /// launch selected, so A's laws H1–H12 (acme/laws, over every such `run`) hold of it.
+    pub fn state(&self) -> Option<&State>
+        ensures history {
+            elim result [
+              None ↦ ⊤
+            | Some s ↦ (cfg : specs.st.Config) × specs.Reach cfg s.now × (cfg.policy ≡ self.now.launched) ]
+        }
+    {
         match &self.core {
             Some(c) => Some(&c.pair.acme),
             None => None,
@@ -755,6 +769,7 @@ fn sort(s: &mut State, signer: &mut Signer, mut effects: Vec<Effect>, pending: P
     ensures records { s.new.records ≡ s.old.records }
     ensures store { s.new.store ≡ s.old.store }
     ensures signer_keys { (signer.new.3 ≡ signer.old.3) × (signer.new.4 ≡ signer.old.4) }
+    ensures reach { (cfg : specs.st.Config) → specs.Reach cfg s.old → specs.Reach cfg s.new }
 {
     match effects.pop() {
         None => {

@@ -1,0 +1,69 @@
+-- The dispatcher's history (the run invariant; rattle-cat docs/HANDOFF.md "First open proof
+-- obligations" 2): A's state in the CA is the twin's `run` from the bootstrap state of this run's
+-- keys, over a finite list of events: each `transition` call at the time its clock sample gave,
+-- and each signer input. Every `PolicyResult` among those events is `decide` of the configured
+-- policy (R-POLICY over the whole history). A's laws (acme/laws, H1–H12), which hold of `run`
+-- from the bootstrap state for every finite list of events, therefore hold of the CA's state.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, None, Option, Some, [], ℕ, ◌++◌, ◌≡◌, ◌⊎◌, ◌∷◌, inl, inr
+from native.List use get_elem?
+from std.Path use refl, sym, ap, ◌∙◌
+from Rattle.cat_acme_twin.specs.State use Config, State, Policy, Decision, OpId, Outcome, decide
+from Rattle.cat_acme_twin.specs.Op use Effect, SignerInput, signer_step, PolicyResult
+from Rattle.cat_acme_twin.specs.Acme use Event, Input, OpIn, SignerIn, bootstrap, run, step
+from Rattle.cat_dispatch.specs.Lemmas use get-append
+
+-- Every `PolicyResult` event of a history decides by the policy p.
+abbrev pub Decides : Policy → List Event → Type 0
+Decides p es =
+  (k : ℕ) (e : Event) (o : OpId) (d : Decision) → get_elem? es k ≡ Some e
+  → e.input ≡ OpIn (PolicyResult o d) → d ≡ decide p
+
+-- s is reached from the bootstrap state of some keys by a history whose every `PolicyResult`
+-- decides by the configured policy.
+abbrev pub Reach : Config → State → Type 0
+Reach cfg s =
+  (root inter leaf ider : List ℕ) × (s0 : State) × (bootstrap cfg root inter leaf ider ≡ Some s0)
+  × (es : List Event) × (run cfg s0 es ≡ s) × Decides cfg.policy es
+
+pub run-snoc : (cfg : Config) (s : State) (es : List Event) (e : Event)
+  → run cfg s (es ++ [ e ]) ≡ (step cfg (run cfg s es) e.input e.now).0
+run-snoc cfg s [] e = refl
+run-snoc cfg s (x ∷ es) e = run-snoc cfg (step cfg s x.input x.now).0 es e
+
+pub decides-snoc : (p : Policy) (es : List Event) (e : Event) → Decides p es
+  → ((o : OpId) (d : Decision) → e.input ≡ OpIn (PolicyResult o d) → d ≡ decide p)
+  → Decides p (es ++ [ e ])
+decides-snoc p es e h he k x o d g q =
+  elim (get-append es e x k g) [
+    inl a ↦ h k x o d a.1 q
+  | inr b ↦ he o d (grind only (b.1, q)) ]
+
+-- The bootstrap state is reached by no event.
+pub reach-boot : (cfg : Config) (root inter leaf ider : List ℕ) (s : State)
+  → bootstrap cfg root inter leaf ider ≡ Some s → Reach cfg s
+reach-boot cfg root inter leaf ider s b =
+  (root, inter, leaf, ider, s, b, [], refl, λ k e o d g q. absurd (grind only g))
+
+-- One `transition` call: a timed input at its time, a `PolicyResult` only of the policy's.
+pub reach-step : (cfg : Config) (s : State) (i : Input) (now : ℕ)
+  → ((o : OpId) (d : Decision) → i ≡ OpIn (PolicyResult o d) → d ≡ decide cfg.policy)
+  → Reach cfg s → Reach cfg (step cfg s i now).0
+reach-step cfg s i now hp r =
+  let e : Event = record { input = i; now = now } in
+  let h : run cfg r.4 (r.6 ++ [ e ]) ≡ (step cfg s i now).0 =
+    run-snoc cfg r.4 r.6 e ∙ ap (λ t. (step cfg t i now).0) r.7 in
+  (r.0, r.1, r.2, r.3, r.4, r.5, r.6 ++ [ e ], h, decides-snoc cfg.policy r.6 e r.8 hp)
+
+-- One signer input (the signer's state update, `signer_step`), which `run` takes as
+-- `SignerIn x` at any time.
+pub reach-signer : (cfg : Config) (s s2 : State) (x : SignerInput) (fx : List Effect) (out : Outcome)
+  → signer_step s x ≡ (s2, fx, out) → Reach cfg s → Reach cfg s2
+reach-signer cfg s s2 x fx out h r =
+  let e : Event = record { input = SignerIn x; now = 0 } in
+  let q : (step cfg s (SignerIn x) 0).0 ≡ s2 = ap (λ t. t.0) h in
+  let h2 : run cfg r.4 (r.6 ++ [ e ]) ≡ s2 =
+    run-snoc cfg r.4 r.6 e ∙ ap (λ t. (step cfg t (SignerIn x) 0).0) r.7 ∙ q in
+  (r.0, r.1, r.2, r.3, r.4, r.5, r.6 ++ [ e ], h2,
+   decides-snoc cfg.policy r.6 e r.8 (λ o d c. absurd (grind only c)))

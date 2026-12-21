@@ -343,6 +343,17 @@ F_BUGS_RUN = {
                       "        let cfg = cat_acme::production::production_config(Policy::ApproveAll, signer.int_info().not_after());\n")]),
     "f23": ("R-POLICY at the selection: the `deny` case selects the approving policy",
             [(F_DISP, "        Some((Policy::DenyAll, Inject::None))\n", "        Some((Policy::ApproveAll, Inject::None))\n")]),
+    "f24": ("R-POLICY over the history: `step_at` drops its policy precondition, so a caller may step "
+            "a `PolicyResult` of any decision into A",
+            [(F_DISP, "fn step_at(core: Core, transitions: &mut u64, input: Input, now: u64)\n"
+                      "    -> (Core, Vec<Effect>, Outcome, u64, Option<SerialAlloc>)\n"
+                      "    // (d) at every step: a `PolicyResult` stepped into A is the configured policy's decision.\n"
+                      "    requires policy {\n"
+                      "        (o : specs.st.OpId) (d : specs.st.Decision) → input ≡ specs.acme.OpIn (specs.op.PolicyResult o d)\n"
+                      "        → d ≡ specs.st.decide core.pair.cfg.policy\n"
+                      "    }\n",
+                      "fn step_at(core: Core, transitions: &mut u64, input: Input, now: u64)\n"
+                      "    -> (Core, Vec<Effect>, Outcome, u64, Option<SerialAlloc>)\n")]),
 }
 
 BUGS.update(F_BUGS_RUN)

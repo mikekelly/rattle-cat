@@ -43,6 +43,10 @@ from RattleGenerated.Prelude use ℕ, Some
 from Rattle.cat_dispatch.specs.Trail use dl, emit, dl-step-in, dl-step-out
 from Rattle.cat_dispatch.specs.Obs use count_issued-le, count_boot-le, count_invoked-le, count_ok-le, obs_from-step
 from RattleGenerated.Prelude use drop, ◌++◌, ◌+◌, ◌<◌, ◌≤◌, length
+from Rattle.cat_dispatch.specs.Run use Reach, reach-boot, reach-step, reach-signer
+from Rattle.cat_acme_twin.specs.Op use SignerRun, SignerDrop
+from std.Path use subst
+from Rattle.cat_dispatch.crate.needs use sort-returns-clause-reach-goal, settle-invariant_of-result-2-goal, execute-invariant_of-result-in-Dropped-2-goal
 
 pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc, nonce_count-append, count_issued-le, count_boot-le, count_invoked-le, count_ok-le)
 
@@ -101,7 +105,10 @@ impl-Ca-bootstrap-invariant_of-core generics known =
   let st = known.bootstrap.ensures.state r known.in-Some.is known.production_config-cfg.result in
   let hs = known.into_parts-state.ensures.value in
   let e0 = der-empty known.into_parts-state.result.0 r.0.3 (grind (st, hs)) (grind (st, hs)) in
-  record { der = grind (e0, known.new.ensures.value, known.new-2.ensures.value) }
+  let b : Rattle.cat_acme_twin.specs.Acme.bootstrap known.production_config-cfg.result r.0.0 r.0.1 r.1.1 r.1.3 ≡ Some known.into_parts-state.result.0 =
+    grind (st, hs) in
+  record { der = grind (e0, known.new.ensures.value, known.new-2.ensures.value);
+           reach = reach-boot known.production_config-cfg.result r.0.0 r.0.1 r.1.1 r.1.3 known.into_parts-state.result.0 b }
 
 -- (f) After one transition: the records are A's timed input's (unchanged); the store is unchanged
 -- or grown by the commit that the input names, which `certs` now records; the issuer
@@ -142,7 +149,10 @@ step_at-invariant_of-result-3 known =
                               known.args.core.issued known.args.core.certs inv hr2 (grind (same, eqn)), way.certs-is)
         | inr g ↦ absurd (grind (g.2.2, eqn, way.if-store_count-held.is, known.store_count.ensures.value,
                                  known.store_count-held.ensures.value, lengths)) ] ] in
-  record { der = grind (d, i3) }
+  let r1 = reach-step known.args.core.pair.cfg known.args.core.pair.acme known.args.input known.args.now
+             known.requires.policy known.ranges.core-invariant.reach in
+  let se = ap (λ t. t.0) (sym eqn) in
+  record { der = grind (d, i3); reach = subst (λ t. Reach known.args.core.pair.cfg t) se r1 }
 
 -- (f) A production record that signed: B's certificate joins the store's `issued` at the
 -- record's index, with its signature and its preparation for the record's TBS (F-M1's `produced`).
@@ -160,7 +170,10 @@ execute-invariant_of-result-in-Produced generics known =
   let d = der-signed known.args.core.pair.acme known.borrow-execute.new known.args.core.pair.signer.3 known.args.core.issued known.args.core.certs
             (run_record known.args.auth.op known.args.auth (Produced known.in-Produced.field-0)) known.in-Produced.field-2
             inv sr.0 sr.1 (sym c2) pf in
-  record { der = grind (d, known.push.ensures.value, known.execute-_ran.ensures.keys) }
+  let rc = reach-signer known.args.core.pair.cfg known.args.core.pair.acme known.borrow-execute.new
+             (SignerRun known.args.auth (Produced known.in-Produced.field-0)) [] known.execute-_ran.result.0 p.4
+             known.ranges.core-invariant.reach in
+  record { der = grind (d, known.push.ensures.value, known.execute-_ran.ensures.keys); reach = rc }
 
 -- (f) A production record that failed: no certificate.
 pub execute-invariant_of-result-in-Failed-2 {𝓁}
@@ -173,7 +186,10 @@ execute-invariant_of-result-in-Failed-2 generics known =
   let sr = signer-run known.args.core.pair.acme known.borrow-execute.new known.args.auth SignerError [] known.execute-_ran.result.0 p.3 p.2 in
   let d = der-failed known.args.core.pair.acme known.borrow-execute.new known.args.core.pair.signer.3 known.args.core.issued known.args.core.certs
             (run_record known.args.auth.op known.args.auth SignerError) inv sr.0 sr.1 refl in
-  record { der = grind (d, known.push-in-Failed.ensures.value, known.execute-_ran.ensures.keys) }
+  let rc = reach-signer known.args.core.pair.cfg known.args.core.pair.acme known.borrow-execute.new
+             (SignerRun known.args.auth SignerError) [] known.execute-_ran.result.0 p.3
+             known.ranges.core-invariant.reach in
+  record { der = grind (d, known.push-in-Failed.ensures.value, known.execute-_ran.ensures.keys); reach = rc }
 
 -- (f) B refused after `Invoked` (F-M1's `unsigned`): A holds a failed record; no certificate.
 pub execute-invariant_of-result-in-Unsigned-2 {𝓁}
@@ -186,7 +202,10 @@ execute-invariant_of-result-in-Unsigned-2 generics known =
   let sr = signer-run known.args.core.pair.acme known.borrow-execute.new known.args.auth SignerError [] known.execute-_ran.result.0 p.2 p.1 in
   let d = der-failed known.args.core.pair.acme known.borrow-execute.new known.args.core.pair.signer.3 known.args.core.issued known.args.core.certs
             (run_record known.args.auth.op known.args.auth SignerError) inv sr.0 sr.1 refl in
-  record { der = grind (d, known.push-in-Unsigned.ensures.value, known.execute-_ran.ensures.keys) }
+  let rc = reach-signer known.args.core.pair.cfg known.args.core.pair.acme known.borrow-execute.new
+             (SignerRun known.args.auth SignerError) [] known.execute-_ran.result.0 p.2
+             known.ranges.core-invariant.reach in
+  record { der = grind (d, known.push-in-Unsigned.ensures.value, known.execute-_ran.ensures.keys); reach = rc }
 
 -- (f) I-5: the DER that `cert_der` lends for certificate k is B's `encode_cert(p.tbs, 87, sig)`
 -- of the certificate that the DER store holds for k's record, whose signature is the committed
@@ -317,3 +336,49 @@ dispatch-returns-clause-csr_verified generics known = λ c.
                     grind (o.8, at_end, w.log-is, way.log-is)))
               | inr v ↦ absurd (grind (c, known.end-ca, v.csr_ok-is, w.csr_ok-is, way.csr_ok-is)) ] ]
     | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way))))))))) ↦ absurd (grind (c, known.end-ca, way.csr_ok-is)) ]
+
+-- The history across an unexecuted authorization (`SignerDrop`): the signer's state update is one
+-- more signer event; the DER store keeps its records and certificates (`signer-drop`).
+pub execute-invariant_of-result-in-Dropped-2 {𝓁}
+  : ⦃h1 : SignAuthorization-read-Hidden {𝓁}⦄ → ⦃h2 : State-read-Hidden {𝓁}⦄ → ⦃h3 : sig-LogIds-read-Hidden {𝓁}⦄
+  → ⦃h4 : issue-PreparedCertificate-read-Hidden {𝓁}⦄ → ⦃h5 : IssuedCertificate-read-Hidden {𝓁}⦄ → ⦃h6 : Signer-read-Hidden {𝓁}⦄
+  → execute-invariant_of-result-in-Dropped-2-goal {𝓁}
+execute-invariant_of-result-in-Dropped-2 generics known =
+  let p = known.execute-_ran.ensures.dropped known.in-Dropped.field-0 known.in-Dropped.is in
+  let sd = signer-drop known.args.core.pair.acme known.borrow-execute.new known.args.auth [] known.execute-_ran.result.0 p.1 in
+  let d = der-same known.args.core.pair.acme known.borrow-execute.new known.args.core.pair.signer.3 known.args.core.issued
+            known.args.core.certs known.ranges.core-invariant.der sd.1 sd.0 in
+  record { der = grind (d, known.execute-_ran.ensures.keys);
+           reach = reach-signer known.args.core.pair.cfg known.args.core.pair.acme known.borrow-execute.new
+                     (SignerDrop known.args.auth) [] known.execute-_ran.result.0 p.1 known.ranges.core-invariant.reach }
+
+pub settle-invariant_of-result-2 {𝓁} : settle-invariant_of-result-2-goal {𝓁}
+settle-invariant_of-result-2 known =
+  let inv = known.ranges.core-invariant in
+  elim known.after-match-auth.branch [
+    inl way ↦
+      let eq = way.decline.ensures.value in
+      let sd = signer-drop known.args.core.pair.acme way.borrow-decline.new way.in-Some.field-0 [] way.decline.result eq in
+      let d = der-same known.args.core.pair.acme way.borrow-decline.new known.args.core.pair.signer.3 known.args.core.issued
+                known.args.core.certs inv.der sd.1 sd.0 in
+      let r = reach-signer known.args.core.pair.cfg known.args.core.pair.acme way.borrow-decline.new
+                (SignerDrop way.in-Some.field-0) [] way.decline.result eq inv.reach in
+      record { der = grind (d, way.acme-is, way.signer-is, way.decline.ensures.keys);
+               reach = subst (λ t. Reach known.args.core.pair.cfg t) (sym way.acme-is) r }
+  | inr way ↦
+      record { der = grind (inv.der, way.acme-is, way.signer-is);
+               reach = subst (λ t. Reach known.args.core.pair.cfg t) (sym way.acme-is) inv.reach } ]
+
+-- The history across `sort`: each unexecuted second authorization is one more signer event.
+pub sort-returns-clause-reach {𝓁} : sort-returns-clause-reach-goal {𝓁}
+sort-returns-clause-reach known = λ cfg r.
+  elim known.match-pop.branch [
+    inl way ↦ subst (λ t. Reach cfg t) (sym way.end-s) r
+  | inr way ↦ elim way.match-pop-in-Some.branch [
+        inl w ↦ w.sort.ensures.reach cfg r
+      | inr (inl w) ↦ w.sort-in-ValidateChallenge.ensures.reach cfg r
+      | inr (inr w) ↦ elim w.match-auth.branch [
+            inl v ↦ v.sort-in-None.ensures.reach cfg r
+          | inr v ↦ v.sort-in-Some.ensures.reach cfg
+              (reach-signer cfg known.args.s.old v.borrow-decline.new (SignerDrop w.in-Sign.field-0) [] v.decline.result
+                 v.decline.ensures.value r) ] ] ]
