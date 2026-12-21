@@ -484,7 +484,7 @@ class CaseChecks(unittest.TestCase):
         for obs in ("client", "server"):
             ev["failures"].append({"conn_id": cid, "server_role": "origin", "observer": obs, "source": "fixture",
                                    "tuple": make_fixtures.tuple_of(cid, "origin"),
-                                   "decided_by": "client" if obs == "client" else "unknown",
+                                   "decided_by": "client",
                                    "category": "certificate" if obs == "client" else "unknown",
                                    "alert": "bad_certificate", "after_handshake": False})
         ev["failures"][0]["validation_error"] = "wrong_name"
@@ -1992,15 +1992,25 @@ class ConnectionRecords(unittest.TestCase):
                      "tuple": make_fixtures.tuple_of(cid, role), "decided_by": decided_by, "category": category, "alert": alert, "after_handshake": False}, **extra)
 
     def test_a_refused_handshake_beside_the_run_is_accepted(self):
-        # e.g. a client that offers no acceptable group: neither engine reports a certificate error,
-        # so both sides are `unknown` with the alert each saw (CR-10); or a client's certificate
-        # validation error, the one case a driver names its own side.
+        # CR-13 (b): the records D2's proved failure origin gives (cat_https `failure_view`). A
+        # client that offers no acceptable group: the server refuses the ClientHello (a message:
+        # side `server`, category `unknown`), the client receives its alert (the peer decided).
+        # A client's certificate validation refusal (`certificate`), received by the server. A
+        # record refusal (`record`). A server's local failure (no alert sent) and the client's
+        # transport EOF before completion (no side). Also the CR-10 record of a validation
+        # refusal's receiver, `unknown` with no alert, stays acceptable (nothing to compare).
         ev = load("deny")
-        ev["failures"] = [self.failure("c49990", "server", "unknown", "unknown", "handshake_failure"),
-                          self.failure("c49990", "client", "unknown", "unknown", "handshake_failure"),
+        ev["failures"] = [self.failure("c49990", "server", "server", "unknown", "handshake_failure"),
+                          self.failure("c49990", "client", "server", "unknown", "handshake_failure"),
                           self.failure("c49993", "client", "client", "certificate", "unknown_ca",
                                        validation_error="wrong_anchor"),
-                          self.failure("c49993", "server", "unknown", "unknown", "no_alert_sent")]
+                          self.failure("c49993", "server", "client", "unknown", "unknown_ca"),
+                          self.failure("c49994", "server", "server", "record", "bad_record_mac"),
+                          self.failure("c49994", "client", "server", "unknown", "bad_record_mac"),
+                          self.failure("c49995", "server", "server", "unknown", "internal_error"),
+                          self.failure("c49995", "client", "unknown", "unknown", "no_alert_sent"),
+                          self.failure("c49996", "client", "client", "handshake_message", "unexpected_message"),
+                          self.failure("c49996", "server", "unknown", "unknown", "no_alert_sent")]
         self.assertEqual(self.codes("deny", ev), [])
 
     def test_terminal_records(self):
@@ -2022,10 +2032,15 @@ class ConnectionRecords(unittest.TestCase):
 
     def test_failure_categories_and_alerts(self):
         for rec, code in [
-            # CR-10: `unknown` side iff `unknown` category; an inferred side with an unknown category
-            # is refused, as is a known category without a side.
-            (self.failure("c49990", "client", "server", "unknown", "bad_certificate"), "failure_category_inconsistent"),
-            (self.failure("c49990", "client", "client", "unknown", "bad_certificate"), "failure_category_inconsistent"),
+            # CR-13 (b): the values D2's proved origin gives. No side only for the transport's EOF
+            # (no alert); the peer decided only by its alert; a category only for this observer's
+            # own refusal and only one the origin determines; `certificate` exactly with a
+            # validation error.
+            (self.failure("c49990", "client", "unknown", "unknown", "bad_certificate"), "failure_undecided_with_an_alert"),
+            (self.failure("c49990", "client", "server", "unknown", "no_alert_sent"), "failure_peer_decided_without_an_alert"),
+            (self.failure("c49990", "client", "server", "record", "bad_record_mac"), "failure_category_inconsistent"),
+            (self.failure("c49990", "client", "client", "framing", "decode_error"), "failure_category_not_from_the_origin"),
+            (self.failure("c49990", "client", "client", "negotiation", "handshake_failure"), "failure_category_not_from_the_origin"),
             (self.failure("c49990", "client", "unknown", "certificate", "bad_certificate"), "failure_category_inconsistent"),
             (self.failure("c49990", "client", "client", "certificate", "unlisted_alert"), "failure_category_inconsistent"),
             (self.failure("c49990", "client", "client", "certificate", "bad_certificate", validation_error="wrong_anchor"),
@@ -2039,6 +2054,17 @@ class ConnectionRecords(unittest.TestCase):
                 ev = load("deny")
                 ev["failures"] = [rec]
                 self.assertIn(code, self.codes("deny", ev))
+
+    def test_the_receiver_must_agree_with_the_decider(self):
+        # CR-13 (b): both records name the decider; the receiver saw the decider's alert or none.
+        ev = load("deny")
+        ev["failures"] = [self.failure("c49990", "server", "server", "record", "bad_record_mac"),
+                          self.failure("c49990", "client", "client", "unknown", "internal_error")]
+        self.assertIn("failure_deciding_endpoint_disagrees", self.codes("deny", ev))
+        ev = load("deny")
+        ev["failures"] = [self.failure("c49990", "server", "server", "record", "bad_record_mac"),
+                          self.failure("c49990", "client", "server", "unknown", "decode_error")]
+        self.assertIn("failure_alert_disagrees", self.codes("deny", ev))
 
     def test_every_validation_kind_maps_to_its_alert(self):
         for kind, alert in cases.VALIDATION_ALERT.items():
@@ -2060,8 +2086,9 @@ class ConnectionRecords(unittest.TestCase):
                 ev = load("deny")
                 ev["failures"] = [bad]
                 self.assertIn("failure_category_inconsistent", self.codes("deny", ev))
-        # Where either side is unknown there is nothing to compare.
-        for other in (self.failure("c49990", "server", "unknown", "unknown", "decode_error"),
+        # The receiver's record of the same refusal (CR-13 (b): the peer decided, with the alert
+        # received), or no side (the transport's EOF): consistent.
+        for other in (self.failure("c49990", "server", "client", "unknown", "unknown_ca"),
                       self.failure("c49990", "server", "unknown", "unknown", "no_alert_sent")):
             with self.subTest(other=other["alert"]):
                 ev = load("deny")

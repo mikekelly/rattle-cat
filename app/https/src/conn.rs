@@ -34,7 +34,7 @@
 // configuration to a new server connection, and `give_back(conn.retire_config())` returns it
 // when that connection is over (one connection at a time).
 
-use crate::{server_send, ClientRead, ClientTls, NetIn, Sent, ServerRead, ServerWrite};
+use crate::{failure_view, server_send, Category, ClientRead, ClientTls, Decider, NetIn, Sent, ServerRead, ServerWrite};
 pub use crate::NET_IN_MAX;
 use http1_engine::{Action as HAction, Client as HClient, Reason, Server as HServer, Step as HStep};
 use http1_types::{Request, Response};
@@ -42,7 +42,7 @@ use rattle_http_shared::sig::CryptoLog;
 use pki_validate::ValidationError;
 use tls_engine::conn::{ReadSide, Status, WriteSide};
 use tls_engine::{
-    ClientConfig, ClientEntropy, HandshakeFacts, Server as TServer, ServerConfig, ServerEntropy,
+    ClientConfig, ClientEntropy, Failure, HandshakeFacts, Server as TServer, ServerConfig, ServerEntropy,
     Step as TStep, TlsAction, TlsEvent,
 };
 
@@ -67,21 +67,24 @@ pub enum Broken {
 
 /// The client's engine is the core's `ClientTls` (every client step goes through its proved fold,
 /// which keeps the completion's facts); the server's is D2's `Server` itself.
-/// D2's public observations of a connection (F-CR9: write side, read side, status, and the
-/// client's validation refusal), kept when the server engine is retired.
+/// D2's public observations of a connection (F-CR9: write side, read side, status, the client's
+/// validation refusal; M6: the failure and who decided it), kept when the server engine is retired.
 #[derive(Clone, Copy)]
 pub struct Observed {
     pub close_notify_sent: bool,
     pub close_notify_received: bool,
     pub failed: bool,
     pub validation_error: Option<&'static str>,
+    /// D2's proved failure origin (`Client::failure` / `Server::failure`, rattle-tls M6).
+    pub failure: Option<Failure>,
 }
 
-fn observe(ws: &WriteSide, rs: &ReadSide, st: &Status, ve: Option<ValidationError>) -> Observed {
+fn observe(ws: &WriteSide, rs: &ReadSide, st: &Status, ve: Option<ValidationError>, failure: Option<Failure>) -> Observed {
     Observed {
         close_notify_sent: matches!(ws, WriteSide::CloseSent),
         close_notify_received: matches!(rs, ReadSide::PeerClosed),
         failed: matches!(st, Status::Failed),
+        failure,
         validation_error: match ve {
             None => None,
             Some(ValidationError::Malformed) => Some("malformed"),
@@ -144,9 +147,9 @@ impl Tls {
         match self {
             Tls::C(c) => {
                 let e = c.engine();
-                Some(observe(&e.write_side(), &e.read_side(), &e.status(), e.validation_error()))
+                Some(observe(&e.write_side(), &e.read_side(), &e.status(), e.validation_error(), e.failure()))
             }
-            Tls::S(s) => Some(observe(&s.write_side(), &s.read_side(), &s.status(), None)),
+            Tls::S(s) => Some(observe(&s.write_side(), &s.read_side(), &s.status(), None, s.failure())),
             Tls::Retired => None,
         }
     }
@@ -449,6 +452,15 @@ impl Conn {
     /// The client's validation refusal of the server's chain, by name (D2's `validation_error`).
     pub fn validation_error(&self) -> Option<&'static str> {
         self.observed().and_then(|o| o.validation_error)
+    }
+    /// **The failure origin** (HANDOFF item 9): D2's proved failure of this connection (M6), read
+    /// by the core's proved `failure_view` as the deciding side and category, with its alert.
+    /// None if TLS recorded no failure.
+    pub fn failure_view(&self) -> Option<(Decider, Category, u8)> {
+        let o = self.observed()?;
+        let f = o.failure?;
+        let (d, k) = failure_view(&f, o.validation_error.is_some());
+        Some((d, k, f.alert))
     }
     /// The bytes TLS accepted from E, in order (the core's witness: `ServerWrite`'s while E
     /// answers, a copy of it after).

@@ -501,6 +501,12 @@ F_BUGS_HTTPS = {
             "serialization)",
             [(F_HTTPS, "        let st = http.submit(r);\n        let req = copy(http.output());\n",
                        "        let st = http.submit(r);\n        let req = joined(http.output(), b\"\\r\\n\");\n")]),
+    "f49": ("`failure_view` names this endpoint the decider of the peer's alert (the side inferred, not the origin's)",
+            [(F_HTTPS, "        FailOrigin::PeerAlert => (Decider::Peer, Category::Unknown),\n",
+                       "        FailOrigin::PeerAlert => (Decider::This, Category::Unknown),\n")]),
+    "f50": ("`failure_view` calls every message refusal a certificate refusal, validation error or not",
+            [(F_HTTPS, "            if validated {\n                (Decider::This, Category::Certificate)\n",
+                       "            if true {\n                (Decider::This, Category::Certificate)\n")]),
 }
 
 BUGS.update(F_BUGS_HTTPS)

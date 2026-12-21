@@ -107,6 +107,11 @@ OBSERVATION_POINTS = {
 COUNTERS = ("sign_effects_emitted", "sign_actions", "sign_successes", "signatures", "commits")
 
 # rattle-tls docs/PLAN-D2.md §4.5: B's ValidationError kind decides the alert.
+# The failure categories D2's proved origin determines (CR-13 (b); cat_https `specs.Category`):
+# stage 1 and stage 2 refusals, the client's certificate validation refusal, and `unknown`
+# (a message refusal's stage, a local failure, the peer's alert, the transport's EOF). Schema v3's
+# other categories (`framing` … `post_handshake`) would need the stage D2 does not export.
+FAILURE_CATEGORIES = {"record", "handshake_message", "certificate", "unknown"}
 VALIDATION_ALERT = {"malformed": "bad_certificate", "chain_shape": "bad_certificate",
                     "algorithm": "bad_certificate", "extensions": "unsupported_certificate",
                     "ca_constraints": "unsupported_certificate", "wrong_anchor": "unknown_ca",
@@ -297,15 +302,26 @@ def _connections(ev, f):
     for (cid, obs), t in terminal.items():
         other = terminal.get((cid, "server" if obs == "client" else "client"))
         if t["kind"] == "failures":
-            # CR-10: a driver names the deciding side only when the engine reports a certificate
-            # validation error at its endpoint; otherwise side and category are both `unknown`.
+            # CR-13 (b), HANDOFF item 9: the side and the category are D2's proved failure origin
+            # (rattle-tls M6), as cat_https's proved `failure_view` reads it (FAILURE_CATEGORIES):
+            # this observer decided a refusal of a record (`record`), of handshake content
+            # (`handshake_message`) or of a message (`unknown`: its stage is not exported; the
+            # client's certificate validation refusal is `certificate`), or a local failure
+            # (`unknown`); the peer decided by its fatal alert (category `unknown`, the alert
+            # received); the transport ended before completion (`unknown` side, no alert).
             known = t["decided_by"] != "unknown"
             decided_here = t["decided_by"] == obs
             ve = t.get("validation_error")
-            # A known side is this observer's own, for its engine's validation error, only.
-            f.require(known == (t["category"] != "unknown")
-                      and (not known or (decided_here and t["category"] == "certificate" and ve is not None))
+            f.require(t["category"] in FAILURE_CATEGORIES, "failure_category_not_from_the_origin", cid)
+            # A category is stated only for this observer's own refusal, `certificate` exactly for
+            # its validation error; this observer's own alert is always one it knows.
+            f.require((t["category"] == "unknown" or decided_here)
+                      and ((t["category"] == "certificate") == (ve is not None))
                       and (not decided_here or t["alert"] != "unlisted_alert"), "failure_category_inconsistent", cid)
+            # The origins' alerts: no side decided only for the transport's EOF (no alert); the
+            # peer decided only by an alert it sent (never 0).
+            f.require(known or t["alert"] == "no_alert_sent", "failure_undecided_with_an_alert", cid)
+            f.require(not known or decided_here or t["alert"] != "no_alert_sent", "failure_peer_decided_without_an_alert", cid)
             f.require(ve is None or (t["category"] == "certificate"
                                      and (not decided_here or t["alert"] == VALIDATION_ALERT[ve])),
                       "failure_alert_not_the_validation_mapping", cid)

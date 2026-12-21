@@ -19,13 +19,23 @@ They correlate events rather than test for their existence.
   SNI. Each client record has the server's record of the same connection, agreeing, and a
   validated peer; a server record never claims one. Each (connection, observer) has exactly one
   terminal record, a `closures` or a `failures` record, and a handshake record exactly when
-  that terminal record is `after_handshake`. A failure names the deciding endpoint and the
-  `certificate` category only when the engine reported a certificate validation error at that
-  endpoint; otherwise both are `unknown` (CR-10: the drivers no longer infer the side), with the
-  alert from PLAN-D2 §4 or `no_alert_sent`. `decided_by` is `unknown` exactly when `category` is;
-  a certificate refusal's alert is PLAN-D2 §4.5's mapping of its `validation_error`; where both
-  observers' records know the side, they agree on the decider, and the receiver saw the
-  decider's alert or none. A `close_notify` received was sent, where both ends are Rattle
+  that terminal record is `after_handshake`. A failure's deciding endpoint and category are D2's
+  proved failure origin (rattle-tls M6 `Client::failure` / `Server::failure`, read by
+  `cat_https::failure_view`; CR-13 (b), HANDOFF item 9): this observer's refusal of a record
+  (`record`, PLAN-D2 §4.0 stage 1) or of handshake content (`handshake_message`, stage 2); of a
+  message (category `unknown`: D2 does not export the stage, 3 to 6 or a provider row), except
+  the client's certificate validation refusal (`certificate`, with its `validation_error`); a
+  local failure (`unknown`; v3 has no `local`); the peer's fatal alert (the other side decided,
+  category `unknown`, the alert received); the transport's EOF before completion (`decided_by`
+  `unknown`, `no_alert_sent`; v3 has no `transport_eof`). So the cases require a category among
+  `record`, `handshake_message`, `certificate` and `unknown` (`failure_category_not_from_the_origin`),
+  stated only for this observer's own refusal and `certificate` exactly with a validation error
+  (`failure_category_inconsistent`), no side only without an alert
+  (`failure_undecided_with_an_alert`), and a peer's decision only with its alert
+  (`failure_peer_decided_without_an_alert`); a certificate refusal's alert is PLAN-D2 §4.5's
+  mapping of its `validation_error`; where both observers' records know the side, they agree on
+  the decider, and the receiver saw the decider's alert or none. (Until CR-13 the drivers wrote
+  `unknown` for both unless the engine reported a validation error: D2 exported no origin.) A `close_notify` received was sent, where both ends are Rattle
   drivers. Every record carries the connection's `tuple` (loopback addresses and ports, never
   port 0), the same on both sides, and `conn_id` is `c` + its client port. A closure's `ending`
   agrees with its flags, in PROFILE's D-T9 terms (revision 6, as corrected for the injected loss in revision 7) (`orderly`: this side's close_notify sent;

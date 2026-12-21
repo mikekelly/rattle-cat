@@ -63,7 +63,10 @@ use http1_engine::{CPhase, Client as HClient, SPhase, Server as HServer, Step as
 use http1_types::{Method, Request, RespOutcome, Response};
 use http1_wire::{parse_response, same};
 use rattle_http_shared::sig::CryptoLog;
-use tls_engine::{Client as TClient, ClientConfig, ClientEntropy, HandshakeFacts, Server as TServer, Step as TStep, TlsAction, TlsEvent};
+use tls_engine::{
+    Client as TClient, ClientConfig, ClientEntropy, FailOrigin, Failure, HandshakeFacts, Server as TServer, Step as TStep, TlsAction,
+    TlsEvent,
+};
 
 ghost { use Rattle.rfc9112.specs.Engine as eng };
 ghost { use Rattle.rfc9112theorems.specs.Lemmas.Respond as resp };
@@ -167,6 +170,66 @@ pub fn sha256(data: &[u8]) -> Option<[u8; 32]>
     let mut out = [0u8; 32];
     sha2::sha256(data, &mut out);
     Some(out)
+}
+
+// ---- How the evidence names a TLS failure
+
+/// Who decided a connection's failure, as this endpoint sees it (`specs.Decider`; schema v3
+/// `failures[].decided_by`: this observer, the other one, or `unknown`).
+#[derive(Clone, Copy)]
+pub enum Decider {
+    This,
+    Peer,
+    Unknown,
+}
+
+impl Model for Decider {
+    ghost Value = { specs.Decider };
+    ghost This = { specs.DThis };
+    ghost Peer = { specs.DPeer };
+    ghost Unknown = { specs.DUnknown };
+}
+
+/// The refusal category a failure's origin determines (`specs.Category`; schema v3
+/// `failures[].category`).
+#[derive(Clone, Copy)]
+pub enum Category {
+    Record,
+    HandshakeMessage,
+    Certificate,
+    Unknown,
+}
+
+impl Model for Category {
+    ghost Value = { specs.Category };
+    ghost Record = { specs.KRecord };
+    ghost HandshakeMessage = { specs.KHandshakeMessage };
+    ghost Certificate = { specs.KCertificate };
+    ghost Unknown = { specs.KUnknown };
+}
+
+/// **The failure origin as evidence** (HANDOFF item 9; CR-13 (b)): the deciding side and the
+/// category of D2's proved failure `f` (rattle-tls M6, `Client::failure` / `Server::failure`), with
+/// whether the client recorded a certificate validation refusal (`validation_error`), exactly as
+/// `specs.decider` and `specs.category` read D2's origin.
+#[total]
+pub fn failure_view(f: &Failure, validated: bool) -> (Decider, Category)
+    ensures { result ≡ (specs.decider f.now.origin, specs.category f.now.origin validated) }
+{
+    match f.origin {
+        FailOrigin::RefusedRecord => (Decider::This, Category::Record),
+        FailOrigin::RefusedHandshake => (Decider::This, Category::HandshakeMessage),
+        FailOrigin::RefusedMessage(_) => {
+            if validated {
+                (Decider::This, Category::Certificate)
+            } else {
+                (Decider::This, Category::Unknown)
+            }
+        }
+        FailOrigin::PeerAlert => (Decider::Peer, Category::Unknown),
+        FailOrigin::TransportEof => (Decider::Unknown, Category::Unknown),
+        FailOrigin::Local => (Decider::This, Category::Unknown),
+    }
 }
 
 // ---- The health check's body

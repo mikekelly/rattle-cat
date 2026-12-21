@@ -11,6 +11,8 @@ from Rattle.rfc9112.specs.Message use Method, ReqComplete, Request, Response, pa
 from Rattle.rfc9112.specs.Engine use Client, Server, Step
 from Rattle.rfc9112theorems.specs.Lemmas.Loop use client_reads, server_reads, server_writes
 from Rattle.rfc9112theorems.specs.Lemmas.Respond use respond_queue
+from Rattle.tls_engine.specs use Local, Origin, PeerAlert, RefusedHandshake, RefusedMessage, RefusedRecord, TransportEof
+from RattleGenerated.Prelude use Bool, cond
 
 -- At most this many bytes of application data are admitted to one HTTP engine: E's head limit
 -- (8,192) and largest body (65,536), with room for one more TLS record (16,384) and slack. E
@@ -113,3 +115,48 @@ pub data Sent : Type 0 where
   Blocked : Sent
   Accepted : ℕ → Step → Sent
   Broken : Sent
+
+-- ---- How the evidence names a TLS failure (HANDOFF item 9; CR-13 (b))
+
+-- Who decided a connection's failure, as this endpoint sees it (schema v3 `failures[].decided_by`:
+-- this observer, the other, or `unknown`).
+pub data Decider : Type 0 where
+  DThis : Decider
+  DPeer : Decider
+  DUnknown : Decider
+
+-- The refusal category that the failure's origin determines (schema v3 `failures[].category`,
+-- one per dispatch stage of rattle-tls PLAN-D2 §4.0): `record` (stage 1), `handshake_message`
+-- (stage 2), `certificate` (the client's certificate validation refusal), or `unknown`.
+pub data Category : Type 0 where
+  KRecord : Category
+  KHandshakeMessage : Category
+  KCertificate : Category
+  KUnknown : Category
+
+-- D2's failure origin (rattle-tls M6, `Client::failure` / `Server::failure`, the `Failure` that
+-- `step`'s `failed` ensures ties to the connection's one `Fail`), read as the deciding side: this
+-- endpoint refused a record, handshake content or a message, or failed locally; the peer sent its
+-- fatal alert; the transport ended before completion (no endpoint decided: v3 has no
+-- `transport_eof` side).
+abbrev pub decider : Origin → Decider
+decider RefusedRecord = DThis
+decider RefusedHandshake = DThis
+decider (RefusedMessage _) = DThis
+decider PeerAlert = DPeer
+decider TransportEof = DUnknown
+decider Local = DThis
+
+-- The category: stage 1 and stage 2 refusals are exact; a message refusal's stage (3–6, or a
+-- provider row) is not exported by D2, so it is `unknown` unless the client recorded a
+-- certificate validation refusal (`validated`), whose failure D2 proves is that message's
+-- (`VLink`: `validation_failure e`, refused while handling the Certificate); the peer's decision
+-- is the peer's to categorise; a local failure and the transport's EOF have no v3 category (v3
+-- dropped `local`, `peer_alert` and `transport_eof`).
+abbrev pub category : Origin → Bool → Category
+category RefusedRecord v = KRecord
+category RefusedHandshake v = KHandshakeMessage
+category (RefusedMessage _) v = cond v KCertificate KUnknown
+category PeerAlert v = KUnknown
+category TransportEof v = KUnknown
+category Local v = KUnknown

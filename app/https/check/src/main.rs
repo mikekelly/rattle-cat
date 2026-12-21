@@ -411,6 +411,17 @@ fn main() -> u8 {
             if !server.finished() {
                 return Err(String::from("not finished after the alert was written"));
             }
+            // HANDOFF item 9: D2's proved failure origin, read by `failure_view`: this server refused
+            // a record (stage 1), deciding alert unexpected_message (10); as the evidence names it.
+            match server.failure_view() {
+                Some((cat_https::Decider::This, cat_https::Category::Record, 10)) => {}
+                _ => return Err(String::from("failure origin: not this server's record refusal")),
+            }
+            if cat_https_net::decider_name(cat_https::Decider::This, "server") != "server"
+                || cat_https_net::decider_name(cat_https::Decider::Peer, "server") != "client"
+                || cat_https_net::category_name(cat_https::Category::Record) != "record" {
+                return Err(String::from("failure origin: evidence names"));
+            }
             Ok(())
         })();
         report(n, r, &mut failures);

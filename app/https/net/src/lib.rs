@@ -6,6 +6,7 @@
 // small JSON writer for the observation files.
 
 use cat_https::conn::{Conn, ServerCredential};
+use cat_https::{Category, Decider};
 use rattle_http_shared::keys::{Entropy, OsEntropy};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
@@ -343,6 +344,25 @@ pub fn alert_name(a: u8) -> &'static str {
     }
 }
 
+/// Schema v3's `decided_by` for a failure decided by `d`, seen by `observer` (`client` | `server`).
+pub fn decider_name(d: Decider, observer: &str) -> &'static str {
+    match d {
+        Decider::This => if observer == "client" { "client" } else { "server" },
+        Decider::Peer => if observer == "client" { "server" } else { "client" },
+        Decider::Unknown => "unknown",
+    }
+}
+
+/// Schema v3's `category` for `k`.
+pub fn category_name(k: Category) -> &'static str {
+    match k {
+        Category::Record => "record",
+        Category::HandshakeMessage => "handshake_message",
+        Category::Certificate => "certificate",
+        Category::Unknown => "unknown",
+    }
+}
+
 /// The schema-v3 TLS records of one finished connection, as seen by `observer`: a `handshakes`
 /// record if the handshake completed (its SNI and ALPN are D's facts), a `failures` record if TLS
 /// failed (or the adapter broke it off), a `closures` record otherwise (its `ending` from D's
@@ -417,18 +437,20 @@ impl TlsRecords {
             j.raw("}");
             self.handshakes.push(j.out);
         }
-        // CR-10: D2 reports `Fail(a)` but not which endpoint decided it, and its alert number does
-        // not tell (D2 can suppress a local fatal alert; a peer can send 80). The side is recorded
-        // only where the engine reports it, a certificate validation error at this endpoint;
-        // otherwise `unknown` (the failure origin is Open: D2 exports none). `a` is D2's value
-        // (0: no alert).
+        // HANDOFF item 9, CR-13 (b): the deciding side and the category come from D2's proved
+        // failure origin (rattle-tls M6 `failure()`), read by cat_https's proved `failure_view`:
+        // this endpoint's refusal of a record (`record`) or of handshake content
+        // (`handshake_message`), of a message (its stage is not exported: `unknown`, except the
+        // client's certificate validation refusal, `certificate`), or a local failure; the peer's
+        // fatal alert (the other side decided); the transport's EOF before completion (`unknown`).
+        // The alert is the one of the `Fail` that reported the failure (0: no alert).
         let failure: Option<(&str, &str, &str)> = if let Some(a) = c.alert() {
+            let (decided_by, category, a) = match c.failure_view() {
+                Some((d, k, fa)) => (decider_name(d, observer), category_name(k), fa),
+                None => ("unknown", "unknown", a),
+            };
             let alert = if a == 0 { "no_alert_sent" } else { alert_name(a) };
-            Some(if c.validation_error().is_some() {
-                (observer, "certificate", alert)
-            } else {
-                ("unknown", "unknown", alert)
-            })
+            Some((decided_by, category, alert))
         } else {
             None
         };
