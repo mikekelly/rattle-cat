@@ -150,6 +150,13 @@ it.
 for `rattle_http_shared`, with `docs/PROFILE.md` unmodified (`profile_not_at_the_pinned_commit`
 otherwise). Its external checks need OpenSSL 3.5.5.
 
+**On a fresh clone,** `bazel-bin/` does not exist until the first build, so the trusted-build
+command below cannot yet redirect its log there. Build the two drivers once first (`tools/b build
+//app/ca:ca //app/enroll:enroll`, or `bazel` directly elsewhere), then run the trusted build
+as written; its second run reuses the cache and records a completed log. This was checked by
+reproducing the gate from fresh GitHub clones on 21 December 2026 (three passes, the same
+driver hashes as `docs/HANDOFF.md`).
+
 ## Commands
 
 | Stage | Command (from this directory) | Expected result now | Remaining trust assumptions |
