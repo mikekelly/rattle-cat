@@ -10,6 +10,4 @@ rattle_library(
         "//acme/twin:cat_acme_twin",
         "@rattle//library/std",
     ],
-    # The dispatcher applies the laws to the CA's own history (app/dispatch specs/Issue.antt).
-    visibility = ["//app/dispatch:__pkg__"],
 )

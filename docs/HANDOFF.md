@@ -137,6 +137,62 @@ For each driver, the published copy's hash equals its verdict's hash, and neithe
 The compiler's SHA-256 is `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0`, built
 from Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56` with a clean tree.
 
+## Roadmap item 8: the dispatcher's run invariant (branch `roadmap`, 21 December)
+
+The roadmap's item 8 (`/home/ubuntu/code/rattle-roadmap.md`), clauses 1 to 4, each a commit on
+`roadmap`. The statements, their proofs and the planted bugs are in `docs/PROOFS.md` (§F.1, sixth
+round) and the claims rows in `docs/CLAIMS.md`. In brief:
+
+- **Refusal isolation.** `Ca::calls`, each dispatch's trace of `transition` calls; a dispatch that
+  `authenticate` did not accept (an answered or `Dropped` refusal, the directory, newNonce, an early
+  refusal, an injected drop) leaves an empty trace, the core and the call counter (`isolated`).
+- **The launch-selected policy.** `launch` selects it from the case; `Ca` keeps it (`launched`, its
+  invariant `launch`); `dispatch` keeps it with the core's configuration; every `PolicyResult` in
+  A's history is its decision.
+- **The history.** `Core`'s invariant `reach`: A's state is the twin's `run` from the bootstrap
+  state of this run's keys, so A's laws hold of the CA's state (`Ca::state`'s `history`).
+- **I-5.** `dispatch`'s `authed`, `certificate` and `certificate_only`; `Ca::served`.
+- **I-6.** `specs.I6`, from the history, the DER store and A's H1, H5, H7, H7-history;
+  `Ca::committed`, which the `ca` driver now uses for `ca_commit` and `enrolled_leaf`.
+
+**Not changed:** `MODULE.bazel` and every pin, `app/https`, the evidence schema, `acceptance/`'s
+cases and `claims-matrix.json`, and the claims `ca` emits. The `ca` driver changed (the policy from
+`launch`, the committed DER from `Ca::committed`); its hash is below.
+
+**Proposed change to THEOREM.md** (for the orchestrator; THEOREM.md is frozen and was not edited):
+R-POLICY, I-5 and I-6 change status, resting on the theorems above. The entry is in this stream's
+report. Until it is ruled, the emitted claims and `claims-matrix.json` keep THEOREM.md's statuses.
+
+**Verification at the last commit of this pass** (the launcher gate was **not** rerun: it reads
+`PROFILE.md` from a rattle-http checkout at exactly the `rattle_http_shared` pin, and the sibling
+checkout has moved past it; it is rerun at integration):
+
+| Check | Result |
+|---|---|
+| `bazel build //acme/twin:cat_acme_twin //acme/model:cat_acme //acme/laws:cat_acme_laws //cli:acmecli //app/dispatch:cat_dispatch //app/ca:ca //app/enroll:enroll //app/memrun:memrun //app/https/check:https_check` | exit 0, no axiom |
+| `tests/memrun.py` (C's instance) | 23 scenarios, 545 checks (the trace, policy, served and committed checks added) |
+| `tests/memrun.py --fixture` | 22 scenarios, 529 checks |
+| `tests/acme_traces.py` | 34 traces, 497 checks |
+| `tests/test_harness.py` | 172 tests, OK |
+| `tests/mutations.py --check` | 55 plant patches, each matching exactly once (f20–f29 new; f10, f14c re-anchored) |
+| `tests/confinement.py` | PASS |
+| `app/https/check/run.py` | 13 checks, all as expected |
+| `acceptance/run.py` (fixtures) | trace PASS in all three cases; integration NOT SATISFIED (`provider_is_fixture`), as it must be |
+| The launcher gate | **not rerun** (see above) |
+
+| Executable | SHA-256 |
+|---|---|
+| `ca` (`//app/ca:ca`) | `8005221827e0b7e02d46212e6a8d9689936991203bb55ce476d69a7cf6ecfc4d` (changed) |
+| `enroll` (`//app/enroll:enroll`) | `487ecd111c1e11f0779f130d9f537259b20bc695d9a63579f0f418ea96e20dbc` (unchanged) |
+| `memrun` (`//app/memrun:memrun`) | `0319f203d8775adb53c78c9414400f58bd34c6dd304c009f8bbf6de1edd64c0a` (changed) |
+| `acmecli` (`//cli:acmecli`) | `82d6c895738ae5da1f016d74f862f4371403f028248b877c210fecf41345c3b9` (unchanged) |
+| `https_check` (`//app/https/check:https_check`) | `381d13199d5deb8c124ae4a9e6c6c27068d879e431093a71a87362d9b1264938` |
+
+Compiler SHA-256 `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0`; `MODULE.bazel`
+and its lock unchanged. Two commits of this pass, `1a23ebe` and `168d3e8`, restricted
+`//acme/laws:cat_acme_laws`'s visibility to `//app/dispatch`, which broke `//cli:acmecli`'s
+analysis; the next commit restores the default visibility (the dispatcher needs none).
+
 ## The transition record's bound: how "the run fails (aborted)" is realised
 
 PROFILE.md's "Size limits" (line 291) requires the run to fail, aborted, when the transition record
@@ -224,6 +280,10 @@ result above.
 
 ## First open proof obligations
 
+Updated for the roadmap's item 8 (the dispatcher's run invariant, branch `roadmap`; section
+"Roadmap item 8" below). Items 2 and 10 are now proved in the parts listed there; what is left of
+them is listed under item 2.
+
 1. **R-TLS-HIST and R-APP** (THEOREM.md, "Open implementation refinements").
    - **What they cover:** the concrete TLS connection's history (one transcript decomposition, the
      application keys, a named validation time, the link to consumed bytes), and the association of
@@ -232,19 +292,19 @@ result above.
      I-L and T5 are conditional on them.
    - **Owners:** D with F for the `ClientTls` fold (`app/https/specs/Run.antt`); F with D's
      accepted-send and admitted-AppData exports (F-CR9 items 1–3).
-2. **The dispatcher's run invariant** (`app/dispatch`). It covers:
-   - the authentication outcome, including `Dropped`;
-   - the trace of transition calls;
-   - the clock samples;
-   - the launch-selected policy across `bootstrap`, `step_plain`, `resolve` and `dispatch`;
+2. **The dispatcher's run invariant** (`app/dispatch`). **Proved** (item 8): refusal isolation over
+   a per-dispatch trace of transition calls, a `Dropped` refusal included; the launch-selected policy
+   (R-POLICY at the dispatcher); A's state as a run of the twin (the history), with every
+   `PolicyResult` the launched policy's; the authentication outcome (`authed`); (a) I-5's
+   certificate response; (b) I-6's history refinement to the commit. Still **Open**:
+   - the clock samples beyond the trace (`Clock::now` has no call-history contract);
    - the issued-nonce relation;
-   - response construction.
-
-   From it, two results are still to prove:
-   - (a) a successful certificate response is tied to the authenticated owner, the requested id and
-     the exact chain (I-5);
-   - (b) the history refinement runs from the authenticated finalize, through the stored CSR and the
-     signer execution, to the commit (I-6).
+   - response construction beyond the certificate response (rendering is tested);
+   - the run-level association of each `Request` input in A's history with the dispatch that
+     authenticated it (per dispatch it is proved: clauses (c), (h), `isolated`; across the run it
+     rests on `dispatch` being the only caller of `transition`, by encapsulation);
+   - the `ca` driver's loop dispatching through the one `Ca` that `Ca::bootstrap` returned (Rust
+     dialect, by inspection).
 3. **I-7's refusal side:**
    - propagate C's exact refusal equations through F's `Jose` trait;
    - give the refusal mapping a functional contract;
@@ -262,7 +322,10 @@ result above.
    stay adapter observations.
 9. **The TLS failure origin.** D2 reports `Fail(a)` but not which endpoint decided it, so the drivers
    record `unknown` (owner D, for an export).
-10. **Policy preservation across the run**: an unproved premise of I-D and T5-deny, part of item 2.
+10. **Policy preservation across the run**: proved at the dispatcher (item 2; `launch`, `Ca`'s
+    invariant `launch`, `dispatch`'s `launched` and `configured`, `Core`'s `reach`). The proposed
+    THEOREM.md change is recorded below ("Roadmap item 8"); until it is ruled, R-POLICY stays a
+    hypothesis of the emitted T5-deny and I-D claims.
 
 The certificate URL in T5-lost's recovery is no longer open: `t5-recovered`, `2d5b1c8`.
 
@@ -277,10 +340,12 @@ All of A's and F's change requests are ruled, and none is pending:
 
 ## Next smallest useful claim
 
-The first clause of the dispatcher's run invariant: a refusal (every `Refusal`, and `Dropped`)
-leaves an empty trace of transition calls. This needs a ghost or runtime trace in `Ca`, stated in
-`dispatch`'s contract. The (g) "quiet" clause already proves that no item is crossed on those paths.
-Extending it to the trace turns finding 6's narrowed (a) into the full refusal-isolation theorem.
+Dispatcher (g), `acks = sign_actions` at every dispatch boundary (item 5). With the history
+invariant (`Core`'s `reach`) the per-operation counters of A's laws apply to the CA's state; what is
+missing is a boundary invariant (an operation's `acks` equals its `Invoked` count once `resolve`
+has stepped `SignExecuted` after each execution) stated in `resolve`'s and `dispatch`'s contracts.
+After it: I-7's refusal side (item 3), whose route and `KeyLookup` construction would also make
+I-5's "requested id" and the authenticated principal's key run-level facts.
 
 ## Output bases
 

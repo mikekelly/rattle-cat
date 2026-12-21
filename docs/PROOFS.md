@@ -279,3 +279,48 @@ Plants, each built alone and reverted, both refused by proof:
 
 `//app/dispatch:cat_dispatch` and `//app/memrun:memrun` build; `tests/memrun.py`: `PASS (c): 23
 scenarios, 523 checks`.
+
+#### F.1, sixth round: the dispatcher's run invariant, clauses 1 to 4 (roadmap item 8)
+
+The roadmap's item 8 (`/home/ubuntu/code/rattle-roadmap.md`), on branch `roadmap`, 21 December 2026.
+Every statement below is a contract or a lemma of `//app/dispatch:cat_dispatch`, which the `ca` and
+`memrun` drivers link; the build ends with no axiom, no `prove!` and no raised limit.
+
+| Clause | Statement | Where |
+|---|---|---|
+| 1. Refusal isolation | `Ca::calls` is the dispatch's trace of `transition` calls: `step` appends exactly `(specs.call_code input, t)` for a call at clock time `t`, and nothing when it makes no call (`calls`, `balance`); `resolve` keeps the balance (`traced`). `dispatch` ensures `traced` (one entry per call: `length calls ≡ crossed.transitions`), `isolated` (`crossed.authenticated ≡ false` → empty trace, core and call counter unchanged: every result of a dispatch that `authenticate` did not accept, an answered or `Dropped` refusal included), `refusal` (`Ca::refusal ≡ Some r` → nothing crossed), `refusal_answered` (a `Response(_, Refused r)` has `refusal ≡ Some r`), `accepted` | `src/lib.rt` `step`, `step_plain`, `resolve`, `dispatch`; `specs/Trail.antt` `call_code` |
+| 2. The launch-selected policy | `launch` maps the `ca` driver's case to its policy (`success`, `deny`, `lost_reply`, and nothing else); `Ca::bootstrap` ensures `launched` (the CA's `launched` and its core's configured policy are the argument); `Ca`'s invariant `launch` (the core's configuration has the launched policy); `dispatch` ensures `launched` and `configured` (the core is kept, with its whole configuration); `step_plain`, `sorted`, `settle`, `execute` and `resolve` ensure `config`; `step`'s `requires policy` ties every stepped `PolicyResult` to it | `src/lib.rt`; `specs/Dispatch.antt` `CASE_*` |
+| The history | `Core`'s invariant `reach` (`specs/Run.antt` `Reach`): A's state is `run cfg s0 es` for the bootstrap state `s0` of some keys and a finite event list `es`, with `Decides cfg.policy es` (every `PolicyResult` event decides by the configured policy). Lemmas `reach-boot`, `reach-step` (a `transition` call, from `step_at`'s `requires policy`), `reach-signer` (a signer input), `run-snoc`, `decides-snoc`; `sort` ensures `reach`; `Ca::state` ensures `history` | `specs/Run.antt`; `proofs/Lib.antt` (the `Core` invariant answers at the bootstrap, `step_at`, `settle`, `execute`'s four arms, and `sort-returns-clause-reach`) |
+| 3. I-5 | `dispatch` ensures `authed` (what `authenticate` accepted: C's decoded header for the body, `r.url ≡ base ++ req.target`, the header's URL, the principal that the key table gave), `certificate` (a served certificate k: authenticated for `TCert k` by account a, the order of certificate k is a's, C's committed DER d for it with `specs.I6`, and the response is a `200` with body `encode_cert d ++ encode_cert intermediate_der`) and `certificate_only` (any other answer to an authenticated certificate request is not a `200`); `certificate`, `pem_chain`, `non_200` and `finish`'s `sent` carry them | `src/lib.rt`; `proofs/Lib.antt` `dispatch-returns-clause-certificate` |
+| 4. I-6 | `specs.I6 cfg s i k d` (the certificate k of a valid order whose certificate is k: the order's one operation, its five counters at 1, its one ok production record with the committed TBS and signature, its stored request approved with the payload's DER, the order's names and a key outside `known_keys`, the reservation built from it, d B's `encode_cert` of the preparation the signer checked, and the history holding the accepted finalize and then its approving `PolicyResult`), proved by `i6-run` and `i6` from `Reach` and A's laws `H1`, `H5`, `H7` and `H7-history` (acme/laws, now a dependency of `cat_dispatch`); `committed_der` ensures it, after its runtime checks (order valid, its certificate k, its operation's order); `Ca::committed` exposes it | `specs/Issue.antt`; `proofs/Lib.antt` `committed_der-returns` |
+
+**Not proved here** (recorded as Open in `docs/CLAIMS.md` and `docs/HANDOFF.md`): the clock samples
+beyond the trace; the issued-nonce relation; the rendering of every reply but the certificate's;
+the route from the request target (`cat_wire::route`) and the key table's construction
+(`Keys::of`); the run-level association of each `Request` input in A's history with the dispatch
+that authenticated it (per dispatch: (c), (h), `isolated`; across the run: `Core` is private and
+`dispatch` is the only caller of `transition`); the `ca` driver's loop (Rust dialect).
+
+**Planted bugs** (`tests/mutations.py`; each planted alone with the script in the stream's own
+worktree, `bazel run //app/dispatch:cat_dispatch.dev`, then `git checkout -- app acme`; no other
+build reads that worktree). f10 and f14c are the earlier plants, re-anchored for the trace argument.
+
+| Id | Bug | First refused (goal or answer) | Property |
+|---|---|---|---|
+| f10 | A refused request steps A before its refusal is answered | `dispatch`: `returns-in-Err-clause-refused`, `-counted`, `-runs`, `-traced`, `-isolated` | (a) and clause 1 |
+| f14c | An approving `PolicyResult` stepped inside `dispatch` | `step_plain-core-2-requires-clause-policy`; the tactic also leaves `returns-clause-authed` open on that path | (d), clause 2 |
+| f20 | A `Dropped` refusal (no response nonce) steps A; the answered refusal is unchanged, so (a) `refused` does not see it | `returns-in-Err-clause-counted`, `-runs`, `-traced`, `-isolated` | clause 1 (`isolated`, `traced`), with the counters |
+| f21 | The trace not reset at the start of a dispatch | `returns-in-Directory-clause-traced`, `-isolated`, and the same pair on every other early path (17 goals) | clause 1 |
+| f22 | `Ca::bootstrap` configures `ApproveAll` whatever the launch selected | `impl-Ca-bootstrap`: `invariant_of-ca` (`launch`), `returns-clause-launched` | clause 2 |
+| f23 | `launch` maps `deny` to the approving policy | `launch`: `returns-clause-deny` | clause 2 |
+| f24 | `step_at` without its policy precondition | the `Core` invariant's answer `step_at-invariant_of-result-3`: `known.requires` no longer exists, so the history's `Decides` has no premise (`reach-step`) | the history (R-POLICY over A's history) |
+| f25 | `committed_der` without the order-status check | `committed_der-returns`: `known.in-Valid` no longer exists (I-6 takes `is_valid` as a premise of H5) | clause 4 |
+| f26 | `committed_der` without the operation's-order check | `committed_der-returns`: `known.fields_of-p` no longer exists | clause 4 |
+| f27 | `certificate` without the owner check | `certificate`: `returns` | clause 3 |
+| f28 | The chain with the intermediate first | `pem_chain`: `returns` | clause 3 |
+| f29 | Another answer to a certificate request sent without `non_200` | `dispatch`: `returns-clause-certificate_only` | clause 3 |
+
+f25 and f26 are refused because the runtime checks are the proof's premises: no law here says that
+every stored certificate's order is `valid`, or that an order's operation names that order, so
+without the checks the goal is not provable (it is true of every reachable state, but unproved).
+f24 is refused at the hand answer, as f16 was: the precondition is the only source of `Decides`.
