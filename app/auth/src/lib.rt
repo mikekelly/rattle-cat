@@ -34,6 +34,7 @@ ghost { use Rattle.cat_jose_api.specs.Model as jm };
 ghost { from native.List use get_elem? as entry_at };
 ghost { from Rattle.rattle_http_shared.specs.Sig use Entry as SigEntry };
 ghost { from Rattle.cat_nonce.specs.Model use same as bytes_same };
+ghost { use Rattle.cat_jose_api.types as ja };
 
 /// The largest body that `authenticate` reads (PROFILE.md "Size limits": the JWS flattened JSON).
 pub const MAX_BODY: usize = 32768;
@@ -279,6 +280,16 @@ fn is_new_account(t: Target) -> bool
 #[total]
 fn from_jws(e: JwsError) -> Refusal
     ensures { (result ≡ types.BadNonce) → ⊥ }
+    // I-7's refusal mapping, exactly (rattle-jose PLAN §5.1; ACME.md rows 6–11).
+    ensures exact {
+        (e ≡ ja.JwsError.Malformed → result ≡ types.Refusal.Malformed)
+        × (e ≡ ja.JwsError.BadSignatureAlgorithm → result ≡ types.Refusal.BadSignatureAlgorithm)
+        × (e ≡ ja.JwsError.BadPublicKey → result ≡ types.Refusal.BadPublicKey)
+        × (e ≡ ja.JwsError.WrongUrl → result ≡ types.Refusal.WrongUrl)
+        × (e ≡ ja.JwsError.AccountDoesNotExist → result ≡ types.Refusal.AccountDoesNotExist)
+        × (e ≡ ja.JwsError.BadSignature → result ≡ types.Refusal.Unauthorized)
+        × (e ≡ ja.JwsError.LogFull → result ≡ types.Refusal.ServerInternal)
+    }
 {
     match e {
         JwsError::Malformed => Refusal::Malformed,

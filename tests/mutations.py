@@ -370,6 +370,18 @@ F_BUGS_RUN = {
     "f29": ("I-5: another answer to a certificate request sent as rendered (the `non_200` guard dropped)",
             [(F_DISP, "                None => non_200(render::reply(&core.pair.acme, ca.base.as_slice(), r, false, cursor, denied, None)),\n",
                       "                None => render::reply(&core.pair.acme, ca.base.as_slice(), r, false, cursor, denied, None),\n")]),
+    "f30": ("The key table's construction: a row names account i but carries the first account's key",
+            [(F_DISP, "                    rows.push(KeyRow { kid: render::account_url(base, i), ix: i, key: pk });\n",
+                      "                    let _ = pk;\n"
+                      "                    let first = match cat_acme::view::account(s, AccountId { ix: 0 }) {\n"
+                      "                        Some(f) => public65(f.key.as_slice()),\n"
+                      "                        None => None,\n"
+                      "                    };\n"
+                      "                    if let Some(k0) = first {\n"
+                      "                        rows.push(KeyRow { kid: render::account_url(base, i), ix: i, key: k0 });\n"
+                      "                    }\n")]),
+    "f31": ("I-7's refusal mapping: a bad signature answered as malformed (build //app/auth:cat_auth)",
+            [(F_AUTH, "        JwsError::BadSignature => Refusal::Unauthorized,\n", "        JwsError::BadSignature => Refusal::Malformed,\n")]),
 }
 
 BUGS.update(F_BUGS_RUN)

@@ -286,7 +286,9 @@ impl Model for Keys {
 
 /// The 1,952 octets of an ML-DSA-65 public key, if that is the length.
 #[total]
-fn public65(b: &[u8]) -> Option<Public65> {
+fn public65(b: &[u8]) -> Option<Public65>
+    ensures { (k : List ℕ) → result ≡ Some k → k ≡ b.now }
+{
     if b.len() != 1952 {
         return None;
     }
@@ -299,7 +301,15 @@ fn public65(b: &[u8]) -> Option<Public65> {
 impl Keys {
     /// The rows of A's accounts (an account whose key is not 1,952 octets has none: no JWS can
     /// name it).
-    fn of(s: &State, base: &[u8], jwk: bool) -> Keys {
+    fn of(s: &State, base: &[u8], jwk: bool) -> Keys
+        // The key table's construction (I-7, T5 (3)): each row's key is exactly the key that A's
+        // state holds for the row's account. (A row's `kid` is `render::account_url`, tested.)
+        ensures rows {
+            (k : ℕ) (r : List ℕ × ℕ × List ℕ) → get_elem? result.0 k ≡ Some r
+            → (a : specs.st.Account) × (get_elem? s.now.accounts r.1 ≡ Some a) × (a.key ≡ r.2)
+        }
+        ensures route { result.1 ≡ jwk }
+    {
         let mut rows = Vec::new();
         let n = cat_acme::view::account_count(s);
         let mut i: usize = 0;
@@ -1485,6 +1495,19 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
              → (resp.status ≡ 200) × (resp.body ≡ cpem.encode_cert d ++ cpem.encode_cert c.pair.acme.intermediate_der))
     }
     // Every other answer to an authenticated certificate request is not a `200`.
+    // The authenticated account's key (T5 (3), composition finding 10, the CA's half): an
+    // account principal's request verified (C's ok Jws entry, in this dispatch's log) under
+    // exactly the key that A's state held for that account at the dispatch's start.
+    ensures account_key {
+        (t : _) (a : ℕ) → ca.new.authed ≡ Some (t, Some a)
+        → elim ca.old.core [
+            None ↦ ⊤
+          | Some c ↦
+              (acct : specs.st.Account) × (get_elem? c.pair.acme.accounts a ≡ Some acct)
+              × (l : _) × (ca.new.log ≡ Some l)
+              × ((i : ℕ) × (get_elem? l.entries i
+                             ≡ Some (jm.verify_ok acct.key (J-Jose.signing_input req.now.body) (J-Jose.sig req.now.body)))) ]
+    }
     ensures certificate_only {
         (resp : msg.Response) (p : _) (k : ℕ) (a : Option ℕ) → result ≡ types.Dispatched.Response resp p
         → ca.new.authed ≡ Some (au.TCert k, a) → resp.status ≡ 200 → ca.new.served ≡ Some k

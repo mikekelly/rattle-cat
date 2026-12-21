@@ -2,6 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.cat_dispatch.crate.given use
+    impl-Keys-of-given,
     impl-KeyLookup-for-Keys-account-given, impl-KeyLookup-for-Keys-known_key-given,
     trail-acct_ph-given, trail-ord_ph-given, trail-authz_ph-given, trail-chal_ph-given, trail-res_ph-given,
     trail-diff-given, trail-concat-given, trail-record-given,
@@ -11,6 +12,17 @@ from Rattle.cat_dispatch.specs.Trail use acct_ph, ord_ph, authz_ph, chal_ph, res
 from RattleGenerated.Prelude use take, ◌++◌, ◌+◌
 from Rattle.cat_dispatch.specs.Dispatch use find_kid, known_in
 from RattleGenerated.Prelude use drop, length, ℕ, ◌-◌, ◌≡◌, ◌≤◌
+
+from Rattle.cat_acme_twin.specs.State use Account
+from native.List use get_elem?
+from RattleGenerated.Prelude use List, Some
+
+-- The key table's rows so far: each row's key is A's key for its account.
+abbrev pub impl-Keys-of {𝓁} : impl-Keys-of-given {𝓁, _}
+impl-Keys-of = record {
+  loop-i = λ now. (k : ℕ) (r : List ℕ × ℕ × List ℕ) → get_elem? now.rows k ≡ Some r
+    → (a : Account) × (get_elem? now.s.now.accounts r.1 ≡ Some a) × (a.key ≡ r.2);
+}
 
 -- What is left decides: no row before i matched.
 abbrev pub impl-KeyLookup-for-Keys-account {𝓁} : impl-KeyLookup-for-Keys-account-given {𝓁, _}

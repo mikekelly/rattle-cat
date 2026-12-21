@@ -1,0 +1,48 @@
+-- The key table (`Keys`, F's `KeyLookup` instance): a principal's account and key come from a row
+-- of the table, and each row's key is A's key for the row's account (`Keys::of`'s `rows`).
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], ℕ, true, false, cond, ◌≡◌, ◌∷◌
+from native.List use get_elem?
+from std.Path use refl, sym
+from Rattle.cat_acme_twin.specs.State use bytes_eqb
+from Rattle.cat_jose_api.specs.Model use Header, KeyRef, Jwk, Kid, key_of
+from Rattle.cat_auth.specs.Auth use Target, Principal, PAccount, PNewAccountKey, resolve, is_new_account
+from Rattle.cat_dispatch.specs.Dispatch use find_kid
+
+-- `find_kid` finds a row.
+pub find_kid-in : (rows : List (List ℕ × ℕ × List ℕ)) (kid : List ℕ) (a : ℕ) (pk : List ℕ)
+  → find_kid rows kid ≡ Some (a, pk)
+  → (k : ℕ) × (r : List ℕ × ℕ × List ℕ) × (get_elem? rows k ≡ Some r) × (r.1 ≡ a) × (r.2 ≡ pk)
+find_kid-in [] kid a pk h = absurd (grind only h)
+find_kid-in (e ∷ es) kid a pk h = go (bytes_eqb e.0 kid) refl (λ g. find_kid-in es kid a pk g)
+  where
+    go : (b : Bool) → bytes_eqb e.0 kid ≡ b
+      → (find_kid es kid ≡ Some (a, pk)
+         → (k : ℕ) × (r : List ℕ × ℕ × List ℕ) × (get_elem? es k ≡ Some r) × (r.1 ≡ a) × (r.2 ≡ pk))
+      → (k : ℕ) × (r : List ℕ × ℕ × List ℕ) × (get_elem? (e ∷ es) k ≡ Some r) × (r.1 ≡ a) × (r.2 ≡ pk)
+    go true q ih = (zero, e, refl, grind (h, q), grind (h, q))
+    go false q ih =
+      let w = ih (grind (h, q)) in
+      (suc w.0, w.1, grind (w.2), w.3, w.4)
+
+-- An account principal, resolved through the table, was given by the row of the header's `kid`,
+-- and the header's key is that row's key.
+pub kid-key : (h : Header) (rows : List (List ℕ × ℕ × List ℕ)) (pk : List ℕ)
+  → key_of h (λ kid. find_kid rows kid) ≡ Some pk
+  → (t : Target) (p : Principal) → resolve h.key (λ kid. find_kid rows kid) t ≡ Some p
+  → (a : ℕ) → p ≡ PAccount a
+  → (k : ℕ) × (r : List ℕ × ℕ × List ℕ) × (get_elem? rows k ≡ Some r) × (r.1 ≡ a) × (r.2 ≡ pk)
+kid-key h rows pk hk t p hr a hp = go h.key refl
+  where
+    go : (y : KeyRef) → h.key ≡ y
+      → (k : ℕ) × (r : List ℕ × ℕ × List ℕ) × (get_elem? rows k ≡ Some r) × (r.1 ≡ a) × (r.2 ≡ pk)
+    go (Jwk q) e = absurd (grind (hr, hp, e))
+    go (Kid kid) e = go2 (find_kid rows kid) refl
+      where
+        go2 : (z : Option (ℕ × List ℕ)) → find_kid rows kid ≡ z
+          → (k : ℕ) × (r : List ℕ × ℕ × List ℕ) × (get_elem? rows k ≡ Some r) × (r.1 ≡ a) × (r.2 ≡ pk)
+        go2 None q = absurd (grind (hr, e, q))
+        go2 (Some x) q =
+          let w = find_kid-in rows kid x.0 x.1 q in
+          (w.0, w.1, w.2, grind (w.3, hr, hp, e, q), grind (w.4, hk, e, q))
