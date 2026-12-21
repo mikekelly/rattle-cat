@@ -154,6 +154,9 @@ round) and the claims rows in `docs/CLAIMS.md`. In brief:
 - **I-5.** `dispatch`'s `authed`, `certificate` and `certificate_only`; `Ca::served`.
 - **I-6.** `specs.I6`, from the history, the DER store and A's H1, H5, H7, H7-history;
   `Ca::committed`, which the `ca` driver now uses for `ca_commit` and `enrolled_leaf`.
+- **Toward I-7 and T5 (3).** The key table's keys (`Keys::of`'s `rows`), the authenticated
+  account's key (`account_key`, the CA's half of composition finding 10), and `from_jws`'s exact
+  refusal mapping.
 
 **Not changed:** `MODULE.bazel` and every pin, `app/https`, the evidence schema, `acceptance/`'s
 cases and `claims-matrix.json`, and the claims `ca` emits. The `ca` driver changed (the policy from
@@ -169,12 +172,12 @@ checkout has moved past it; it is rerun at integration):
 
 | Check | Result |
 |---|---|
-| `bazel build //acme/twin:cat_acme_twin //acme/model:cat_acme //acme/laws:cat_acme_laws //cli:acmecli //app/dispatch:cat_dispatch //app/ca:ca //app/enroll:enroll //app/memrun:memrun //app/https/check:https_check` | exit 0, no axiom |
+| `bazel build //acme/twin:cat_acme_twin //acme/model:cat_acme //acme/laws:cat_acme_laws //cli:acmecli //app/auth:cat_auth //app/dispatch:cat_dispatch //app/ca:ca //app/enroll:enroll //app/memrun:memrun //app/https/check:https_check` | exit 0, no axiom |
 | `tests/memrun.py` (C's instance) | 23 scenarios, 545 checks (the trace, policy, served and committed checks added) |
 | `tests/memrun.py --fixture` | 22 scenarios, 529 checks |
 | `tests/acme_traces.py` | 34 traces, 497 checks |
 | `tests/test_harness.py` | 172 tests, OK |
-| `tests/mutations.py --check` | 55 plant patches, each matching exactly once (f20–f29 new; f10, f14c re-anchored) |
+| `tests/mutations.py --check` | 57 plant patches, each matching exactly once (f20–f31 new; f10, f14c re-anchored) |
 | `tests/confinement.py` | PASS |
 | `app/https/check/run.py` | 13 checks, all as expected |
 | `acceptance/run.py` (fixtures) | trace PASS in all three cases; integration NOT SATISFIED (`provider_is_fixture`), as it must be |
@@ -307,11 +310,14 @@ them is listed under item 2.
      dialect, by inspection).
 3. **I-7's refusal side:**
    - propagate C's exact refusal equations through F's `Jose` trait;
-   - give the refusal mapping a functional contract;
-   - prove the route and account-table (`KeyLookup`) construction, carrying the full
+   - the refusal mapping's functional contract: **done** (`from_jws`'s `exact`);
+   - the route's construction (`cat_wire::route`, Rust dialect) and the key table's `kid`s
+     (`render::account_url`); the table's keys are **done** (`Keys::of`'s `rows`); carry the full
      authenticated-request relation into A's input.
 4. **The account-key association for T5 (3).** The account key of O_P, under which the finalize
-   verified, must be shown to be the key P generated (composition finding 10).
+   verified, must be shown to be the key P generated (composition finding 10). The CA's half is
+   proved (`dispatch`'s `account_key`); P's half (its newAccount key is A's key for O_P's account)
+   is open.
 5. **Dispatcher (g)**, `acks = sign_actions` at every dispatch boundary. It is tested in every memrun
    trace.
 6. **The connection ordering** in `app/https/src/conn.rs`. It is written in the Rust dialect and
