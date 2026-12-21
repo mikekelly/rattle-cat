@@ -282,7 +282,7 @@ scenarios, 523 checks`.
 
 #### F.1, sixth round: the dispatcher's run invariant, clauses 1 to 4 (roadmap item 8)
 
-The roadmap's item 8 (`/home/ubuntu/code/rattle-roadmap.md`), on branch `roadmap`, 21 December 2026.
+The roadmap's item 8 (the programme's roadmap of 21 December 2026, not published), on branch `roadmap`, 21 December 2026.
 Every statement below is a contract or a lemma of `//app/dispatch:cat_dispatch`, which the `ca` and
 `memrun` drivers link; the build ends with no axiom, no `prove!` and no raised limit.
 
@@ -389,7 +389,7 @@ Branch `roadmap`, 21 December 2026, commits `b8fa945` to the docs commit after `
 against rattle-http1's roadmap worktree (035478d: `Loop.antt`, `Respond.antt`, `Drained.antt`,
 `Sendable.antt`, the proved `phase()` accessors) and rattle-tls `roadmap-m6` (d565eac: the failure
 origin, the application byte counts, the `consumed` contract) by `local_path_override` (a
-development state; `MODULE.bazel`). Every statement is a contract or lemma of `cat_https`, checked
+development state, since re-pinned by `git_override` at the same commits; `MODULE.bazel`). Every statement is a contract or lemma of `cat_https`, checked
 by the build of `//app/https:cat_https` and of the drivers that link it; no axiom, `admit`,
 `prove!` or raised limit was added. `ServerWrite::send` is `#[partial]` as `server_send` and
 `ClientRead::send` are, because D2's `Server::step` is.

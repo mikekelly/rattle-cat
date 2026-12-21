@@ -16,7 +16,7 @@ Where a record below names "the README's" claims table or rows, that content is 
 ## Reproduce the last result
 
 The libraries come from GitHub by `git_override` at the commits pinned in `MODULE.bazel` (table
-below). Building needs only the toolchain sibling, `../rattle/rattle`, at the pinned Rattle commit
+below): rattle-tls and rattle-http1 at commits of their branch `roadmap`, the others at their `main`. Building needs only the toolchain sibling, `../rattle/rattle`, at the pinned Rattle commit
 with its compiler built.
 
 Run these from the repository root with a clean tree. The two launcher steps refuse to run without
@@ -107,8 +107,11 @@ digest of the tree Bazel fetched.
 | `rattle_http_shared` (`strip_prefix = "shared"`) | `https://github.com/mikekelly/rattle-http.git` | `bfbd2d467a771b83264cb9a32ebc3b33198af12c` |
 | `rattle_pki` | `https://github.com/mikekelly/rattle-pki.git` | `3806e5d75a0bf83be76dfc8cdbd643ef2cf1466a` |
 | `rattle_jose` | `https://github.com/mikekelly/rattle-jose.git` | `eef5c6aa96fb338187d8d165ae47174d061e9a53` |
-| `rattle_tls` | `https://github.com/mikekelly/rattle-tls.git` | `0bb89a10bfcd761c199ca42352f664691efef69b` |
-| `rattle_http1` | `https://github.com/mikekelly/rattle-http1.git` | `f7a7c0de5326abb3af10d1c5dab4636ea1f5db6a` |
+| `rattle_tls` | `https://github.com/mikekelly/rattle-tls.git` | `d565eacc089d2a1548793c5a4135100a06d78596` (tag `roadmap-m6`, branch `roadmap`) |
+| `rattle_http1` | `https://github.com/mikekelly/rattle-http1.git` | `035478dda4948a3703af4dfe3f744a85e7e7af43` (branch `roadmap`) |
+
+At `c8eff20`'s gate these two were `0bb89a10bfcd761c199ca42352f664691efef69b` and
+`f7a7c0de5326abb3af10d1c5dab4636ea1f5db6a` (their `main`); branch `roadmap` re-pins them as above.
 | `rattle_sha2` | `https://github.com/mikekelly/rattle-sha2.git` | `917a2f28aa20026a19ffb1c5fb2e102ed3e6b0c3` |
 
 The crypto modules (`rattle_mldsa`, `rattle_mlkem`, `rattle_sha3`, `rattle_x25519`,
@@ -139,7 +142,7 @@ from Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56` with a clean tree.
 
 ## Roadmap item 8: the dispatcher's run invariant (branch `roadmap`, 21 December)
 
-The roadmap's item 8 (`/home/ubuntu/code/rattle-roadmap.md`), clauses 1 to 4, each a commit on
+The roadmap's item 8 (the programme's roadmap of 21 December 2026, not published), clauses 1 to 4, each a commit on
 `roadmap`. The statements, their proofs and the planted bugs are in `docs/PROOFS.md` (§F.1, sixth
 round) and the claims rows in `docs/CLAIMS.md`. In brief:
 
@@ -250,9 +253,10 @@ HANDOFF items 8 and 9 below, and R-APP's per-call parts, on rattle-http1's roadm
 (035478d) and rattle-tls `roadmap-m6` (d565eac). The statements, proofs and plants are in
 `docs/PROOFS.md` (§F.1, eighth round), the claims rows in `docs/CLAIMS.md`.
 
-- **Development state.** `MODULE.bazel` takes `rattle_http1` from `../rattle-http1-roadmap` and
+- **Development state.** `MODULE.bazel` took `rattle_http1` from `../rattle-http1-roadmap` and
   `rattle_tls` from `../rattle-tls-m6` by `local_path_override` (`b8fa945`), every other pin
-  unchanged. `acceptance/manifest.py` refuses a local override by design, so **the launcher gate
+  unchanged; both are now `git_override`s of their published `roadmap` commits, 035478d and
+  d565eac (the re-pin after `080058e`). `acceptance/manifest.py` refuses a local override by design, so **the launcher gate
   cannot run in this state and was not rerun**; it also needs rattle-http at the
   `rattle_http_shared` pin. At publication both become `git_override`s at the published commits.
 - **The loops** (`007b72c`). `SAgree` / `CAgree` are E's `server_reads` / `client_reads`; the
@@ -303,8 +307,8 @@ unchanged (`19909a57…`).
 **Where this stream stopped** (wrapped up at the coordinator's request). Finished: the local
 overrides (step 0), the loops on E's lemmas (step 1), HANDOFF items 8 and 9 (steps 2 and 3), and
 `951af5a`, which keeps a dispatched reader and the write loop on the peer's EOF (E ignores it: a
-half-close). `MODULE.bazel` still has local overrides for rattle-tls and rattle-http1, so the gate
-cannot run until publication. At `951af5a` (code identical to this commit) the 14 targets build
+half-close). `MODULE.bazel` then still had local overrides for rattle-tls and rattle-http1 (re-pinned by
+`git_override` since), so the gate could not run. At `951af5a` (code identical to this commit) the 14 targets build
 and the suites pass as in the table above; `ca` is now `5bda10abe56387724cf55bdd315a0f5ee3f4c629c4bdeaaf9ce6b6434e1159ef`,
 `enroll` `30e498cc9b10807424c15fa520a438d5ff1ee47a2a01846dd11cbff3833832c8`. Not done: R-APP's
 fold (step 4: started, unbuilt, on branch `roadmap-wip`, `4d9a46e`) and moving `conn.rs`'s

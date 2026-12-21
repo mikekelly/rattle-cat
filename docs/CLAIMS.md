@@ -14,7 +14,8 @@ CR-10** and the consistency round CR-11 ([HANDOFF.md](HANDOFF.md)); then the dis
 invariant, clauses 1 to 4 (the roadmap's item 8, on branch `roadmap`; [PROOFS.md](PROOFS.md) §F.1,
 sixth round); then the HTTPS adapter's loops, observations and failure origin on rattle-http1's
 item-7 theorems and rattle-tls `roadmap-m6` (HANDOFF items 6, 8 and 9; [PROOFS.md](PROOFS.md)
-§F.1, eighth round), by local overrides on branch `roadmap`.
+§F.1, eighth round), on branch `roadmap`, with rattle-http1 and rattle-tls pinned by `git_override` at
+their `roadmap` commits 035478d and d565eac.
 
 ## Workstream A: the ACME model (Wave 1)
 

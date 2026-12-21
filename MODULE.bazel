@@ -16,8 +16,8 @@ local_path_override(
 )
 
 # The programme's libraries, pinned at their published commits (GitHub `main`; publication, after
-# CR-11). Only the toolchain, `rattle`, stays a local override, except for the development state of
-# rattle_http1 and rattle_tls below (branch `roadmap`). The root restates every transitive
+# CR-11), but for rattle_http1 and rattle_tls below, pinned at commits of their branch `roadmap`.
+# Only the toolchain, `rattle`, stays a local override. The root restates every transitive
 # override with the programme's pin set (CONVENTIONS.md, "Bazel modules" and "Pin set"); the build
 # manifest binds each pin and the fetched source (acceptance/manifest.py).
 bazel_dep(name = "rattle_http_shared")
@@ -35,18 +35,16 @@ git_override(
     remote = "https://github.com/mikekelly/rattle-pki.git",
 )
 
-# DEVELOPMENT STATE (roadmap items 7 and 6 for the HTTPS adapter, branch `roadmap`): rattle-http1
-# and rattle-tls come from local checkouts by `local_path_override`, to be replaced by
-# `git_override` at their published commits before publication. acceptance/manifest.py refuses a
-# local override by design, so the launcher gate cannot run in this state. rattle-http1 is the
-# roadmap worktree at 035478d (item 7: Respond, Loop, Drained, Sendable, the phase accessors);
-# rattle-tls is the fixed snapshot of tag `roadmap-m6` (d565eac: the failure origin, the
-# application byte counts, the `consumed`, `output()`, `log()` and `Server::new` contracts). Both
-# use the root's other pins as they stand (rattle-tls-m6 pins rattle_sha2 917a2f2, as here).
+# Roadmap items 7 and 6 for the HTTPS adapter (branch `roadmap` of each): rattle-http1 at 035478d
+# (item 7: Respond, Loop, Drained, Sendable, the phase accessors); rattle-tls at its tag
+# `roadmap-m6`, d565eac, not its branch head (the failure origin, the application byte counts, the
+# `consumed`, `output()`, `log()` and `Server::new` contracts). Both use the root's other pins as
+# they stand (rattle-tls at d565eac pins rattle_sha2 917a2f2, as here).
 bazel_dep(name = "rattle_http1")
-local_path_override(
+git_override(
     module_name = "rattle_http1",
-    path = "../rattle-http1-roadmap",
+    commit = "035478dda4948a3703af4dfe3f744a85e7e7af43",
+    remote = "https://github.com/mikekelly/rattle-http1.git",
 )
 
 # F-M5: C, the JOSE profile. F-M6: D2's TLS engines (the HTTPS adapter `cat_https`), its own
@@ -58,11 +56,12 @@ git_override(
     remote = "https://github.com/mikekelly/rattle-jose.git",
 )
 
-# DEVELOPMENT STATE: see rattle_http1 above (rattle-tls `roadmap-m6`, d565eac).
+# See rattle_http1 above (rattle-tls `roadmap-m6`, d565eac).
 bazel_dep(name = "rattle_tls")
-local_path_override(
+git_override(
     module_name = "rattle_tls",
-    path = "../rattle-tls-m6",
+    commit = "d565eacc089d2a1548793c5a4135100a06d78596",
+    remote = "https://github.com/mikekelly/rattle-tls.git",
 )
 
 bazel_dep(name = "rattle_x25519mlkem768")
