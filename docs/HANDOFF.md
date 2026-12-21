@@ -40,15 +40,19 @@ python3 -I app/https/check/run.py       # the HTTPS adapter's checks
   - a rattle-http checkout at exactly the `rattle_http_shared` pin, for `docs/PROFILE.md`;
   - OpenSSL 3.5.5.
 
-### Last result: the phase-1 gate passed (21 Dec, 00:00 UTC, after CR-10)
+### Last result: the final gate passed at the published pins (21 Dec, 00:29 UTC)
 
-The gate ran at rattle-cat `546f6d6`, the last code and claims commit of CR-10. The launcher exited 0,
-the trusted build completed, and the evidence is schema v3 with profile revision 6, read from
-PROFILE.md.
+This is the authoritative run. The gate ran at rattle-cat `c8eff20`, with every library taken from
+its GitHub commit by `git_override`, and passed:
 
-The HTTPS and socket items (`ca:socket`, `enroll:socket`, `ca:http_server`, `enroll:http_client`,
-`enroll:http_server_origin`, `enroll:health`) are **observed by tested adapter code**, not crossed by
-checked code (CR-10 ruling 1(c)). The launcher counts them apart from the other items.
+- the launcher exited 0, and the trusted build completed (`bazel-bin/cat-build.log`, archived);
+- the evidence is schema v3, profile revision 7, read from PROFILE.md at the `rattle_http_shared`
+  pin;
+- the claims carry R-POLICY on T5-deny and I-D.
+
+The HTTPS and socket items are **observed by tested adapter code**, not crossed by checked code
+(CR-10 ruling 1(c)): `ca:socket`, `enroll:socket`, `ca:http_server`, `enroll:http_client`,
+`enroll:http_server_origin` and `enroll:health`.
 
 | Case | Trace | Integration | Crossed by checked code | Observed by tested adapter code | External checks |
 |---|---|---|---|---|---|
@@ -62,50 +66,66 @@ The other checks at the same revision:
 |---|---|
 | `tests/memrun.py` (C's instance) | 23 scenarios, 523 checks |
 | `tests/acme_traces.py` | 34 traces, 497 checks |
-| `tests/test_harness.py` | 167 tests, OK |
+| `tests/test_harness.py` | 172 tests, OK |
 | `tests/mutations.py --check` | 45 plant patches, each matching exactly once |
 | `tests/confinement.py` | PASS |
 | `app/https/check/run.py` | 13 checks, all as expected |
+| Proof scan (manifest) | 59 packages, no violations |
 | `prove!` in rattle-cat's sources | none |
 | Working tree | clean |
 
-**Archive.** `acceptance/archive/2026-12-21T000036Z/` holds:
+**Archive.** `acceptance/archive/2026-12-21T002929Z/` holds:
 
-- the three validated merged v3 evidence files (`success`, `deny`, `lost_reply`);
+- the three validated merged v3 evidence files;
 - the checked `cat-build-manifest.json`;
 - the completed `build.log`;
 - the launcher's `report.json`.
 
-The archive is git-ignored, so it exists on this host only. The kept run directories
-(`/tmp/cat-success-mpiylil5`, `/tmp/cat-deny-b0mbpptr`, `/tmp/cat-lost_reply-h7h5gh2y`) are temporary.
+The archive is git-ignored, so it exists on the build host only. The kept run directories under
+`/tmp` are temporary.
 
-This file is a docs-only commit after `546f6d6`; the gate is re-run at it with the same driver
-hashes. The CR-9 gate (`080745a`, archive `2026-12-20T232312Z`, schema v2 as it then stood) is
-superseded. The harness fixture defect found after it is fixed (`40b09ee`).
+This file is a docs-only commit after `c8eff20`. The gate is re-run at it, with the same driver
+hashes. Earlier gates are superseded:
 
-### Pins (the manifest's revisions, all clean, untracked files included)
-
-| Repository | Commit |
+| Gate | Archive |
 |---|---|
-| rattle-cat | `546f6d611f1e1c16e3ef1c7677deac5695562d24` |
-| rattle-http | `36312420c0b39b1fb6825acdbf4d719745a1f9c4` |
-| rattle-pki | `f257f54a70a77e1e38ae5cc534c6410155094001` |
-| rattle-jose | `aa11b0dfa0051e323d1682d461090cb43f8c4b84` |
-| rattle-tls | `c7d6e09ca90701f4e39a76cbe1f0db2b1ba0572c` |
-| rattle-http1 | `8a6b907d26ec8d8b88820df09ebb8dffbc266028` |
-| rattle-sha2-sha256 | `917a2f28aa20026a19ffb1c5fb2e102ed3e6b0c3` |
+| CR-9, at `080745a` | `2026-12-20T232312Z` |
+| CR-10, at `546f6d6` | `2026-12-21T000036Z` |
+| CR-10, at `db9e3e3` | `2026-12-21T000217Z` |
 
-- `MODULE.bazel`: SHA-256 `56a8120ab36edf592c2eb0ece6df9206979bc65a270b99b0fffe28a7fd2f6169`.
+### Pins (the manifest's `module` and `revisions`)
+
+rattle-cat is bound by its commit and clean tree: `c8eff2046efee067195ae0aa06a0357c93ad6249`. Every
+library is a `git_override`. The manifest binds its commit, its remote, and `source_sha256`, the
+digest of the tree Bazel fetched.
+
+| Module | Remote | Commit |
+|---|---|---|
+| `rattle_http_shared` (`strip_prefix = "shared"`) | `https://github.com/mikekelly/rattle-http.git` | `bfbd2d467a771b83264cb9a32ebc3b33198af12c` |
+| `rattle_pki` | `https://github.com/mikekelly/rattle-pki.git` | `3806e5d75a0bf83be76dfc8cdbd643ef2cf1466a` |
+| `rattle_jose` | `https://github.com/mikekelly/rattle-jose.git` | `eef5c6aa96fb338187d8d165ae47174d061e9a53` |
+| `rattle_tls` | `https://github.com/mikekelly/rattle-tls.git` | `0bb89a10bfcd761c199ca42352f664691efef69b` |
+| `rattle_http1` | `https://github.com/mikekelly/rattle-http1.git` | `f7a7c0de5326abb3af10d1c5dab4636ea1f5db6a` |
+| `rattle_sha2` | `https://github.com/mikekelly/rattle-sha2.git` | `917a2f28aa20026a19ffb1c5fb2e102ed3e6b0c3` |
+
+The crypto modules (`rattle_mldsa`, `rattle_mlkem`, `rattle_sha3`, `rattle_x25519`,
+`rattle_x25519mlkem768`) keep their earlier pins. They are listed in `MODULE.bazel` and bound the
+same way.
+
+- `MODULE.bazel`: SHA-256 `d98c16e9c16875043df3729745890aa9ec2411ce57ead984e209130cf76aebd4`.
 - `MODULE.bazel.lock`: SHA-256 `19909a5786d984c335ad6d85d2fe8187a48a448b393d48d9d2b7579761d03770`.
 
 ### Executables (SHA-256)
 
 | Executable | SHA-256 |
 |---|---|
-| `ca` (`//app/ca:ca`) | `9cf74007f430539eeb4a88f15d99a7f3141cfe88a87d7bd6205dc4a196049ed8` |
+| `ca` (`//app/ca:ca`) | `ec63f1082d38d052cbbb14a5bb6a4555092ab1dd67074dc93e1a7baf22fefd57` |
 | `enroll` (`//app/enroll:enroll`) | `487ecd111c1e11f0779f130d9f537259b20bc695d9a63579f0f418ea96e20dbc` |
 | `memrun` (`//app/memrun:memrun`) | `7ad6d0374ab3ea5863b5cfcdfc36670b4803a6bc6d03743c71b158156a1b5a6c` |
 | `acmecli` (`//cli:acmecli`) | `82d6c895738ae5da1f016d74f862f4371403f028248b877c210fecf41345c3b9` |
+
+The hashes match the builds from the local sibling checkouts, because the sources are identical. Only
+`ca` differs from CR-10's, since its claims gained R-POLICY in CR-11.
 
 For each driver, the published copy's hash equals its verdict's hash, and neither driver lists axioms.
 
@@ -196,9 +216,8 @@ After the CR-10 gate, CR-11 made these changes:
   (`SCHEMA-V3.md`). `run.profile.revision` is a bounded integer, and `cases.py` checks its exact
   value against the PROFILE.md revision the launcher read. PROFILE is now revision 7.
 
-No gate was run in CR-11. The `ca` driver changed because its claims changed, so the executables
-and pins above are CR-10's. The authoritative gate runs at the published library revisions and will
-replace the result above.
+No gate was run in CR-11 itself. The authoritative gate, at the published library revisions, is the
+result above.
 
 ## First open proof obligations
 
@@ -250,7 +269,8 @@ All of A's and F's change requests are ruled, and none is pending:
 
 - A-CR1 to A-CR3;
 - F-CR1 to F-CR9 (CR-1, CR-2, CR-3, CR-8);
-- the CR-9 rulings on the final review, and the CR-10 rulings on the re-review.
+- the CR-9 rulings on the final review, the CR-10 rulings on the re-review, and the CR-11
+  rulings on the final check.
 
 ## Next smallest useful claim
 
@@ -263,17 +283,30 @@ Extending it to the trace turns finding 6's narrowed (a) into the full refusal-i
 
 There is one live base, for this checkout:
 `~/.cache/bazel/_bazel_ubuntu/1a1b4828a58a6944ff8dda1763992120`, about 12 GB, which is over the
-programme's ~7 GB guideline. It is the gate's
-output root.
+programme's ~7 GB guideline. It is the gate's output root, and holds the fetched library sources
+under `external/` (links into the build host's repository contents cache).
 
 - The disposable worktrees' bases are expunged, and the worktrees are removed.
 - Two 8 KB stub directories (`0f0f292e…` and `96d3a64b…`) hold only a `lock` file.
 - The shared repository cache (`~/.cache/bazel/_bazel_ubuntu/cache`, about 2.6 GB) is
   concurrency-safe.
 
-## Publication note (for the next round)
+## Publication
 
-Siblings come in by `local_path_override` to the live trees, and the build manifest binds each
-sibling's commit and clean state. Publication replaces those overrides with GitHub `git_override`
-pins. The manifest must then bind the pinned commits from `MODULE.bazel` (and the fetched sources'
-digests) instead of the sibling checkouts. Nothing has been changed for that yet.
+Done at `c8eff20`, after CR-11.
+
+- **Overrides.** The six libraries are `git_override`s at their published commits. Each commit
+  equals GitHub `main` and the build host's checkout. Only the toolchain, `rattle`, stays a local
+  override (`../rattle/rattle`).
+- **What the manifest binds:** every `bazel_dep`, each pin's commit and remote, and each fetched
+  source's tree digest.
+- **What attestation refuses** (`manifest_dependency_not_pinned`, `manifest_fetched_source_missing`):
+  - any other local override;
+  - a branch, a tag, a short commit or a non-https remote;
+  - a dependency with neither an override nor a registry version;
+  - a missing fetched source.
+- **What the proof scan reads:** the libraries' fetched sources: 59 packages, the same coverage as
+  before.
+- **The profile check:** the launcher reads PROFILE.md only from a rattle-http checkout at the
+  `rattle_http_shared` pin.
+- **Not pushed.** The coordinator verifies, pushes, and runs the GitHub fresh-clone check.
