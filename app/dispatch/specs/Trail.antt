@@ -154,6 +154,25 @@ Ph = List ℕ × List ℕ × List ℕ × List ℕ × List ℕ
 abbrev pub phases_of : State → Ph
 phases_of s = (acct_ph s.accounts, chal_ph s.challenges, authz_ph s.authzs, res_ph s.ops, ord_ph s.orders)
 
+-- The class of a `transition` call's input, as the dispatch trace records it (`Ca::calls`):
+-- 1 a request; 2 a valid, 3 an invalid challenge result; 4 an approving, 5 a denying
+-- `PolicyResult`; 6 `PolicyLost`; 7 `SignExecuted`; 8 `SignNotExecuted`; 9 `SignCompleted`
+-- signed, 10 failed, 11 uncertain; 12 a `Reconcile`; 0 a signer input (never a call).
+abbrev pub call_code : Input → ℕ
+call_code (Request q c) = 1
+call_code (ChallengeResult c n Valid) = 2
+call_code (ChallengeResult c n Invalid) = 3
+call_code (OpIn (PolicyResult o (Approve p))) = 4
+call_code (OpIn (PolicyResult o Deny)) = 5
+call_code (OpIn (PolicyLost o)) = 6
+call_code (OpIn (SignExecuted o)) = 7
+call_code (OpIn (SignNotExecuted o)) = 8
+call_code (OpIn (SignCompleted o (Signed s e))) = 9
+call_code (OpIn (SignCompleted o (SignFailed e))) = 10
+call_code (OpIn (SignCompleted o SignUncertain)) = 11
+call_code (OpIn (Reconcile o f)) = 12
+call_code (SignerIn i) = 0
+
 -- The phase deltas between two states' phases, in kind order: accounts, challenges,
 -- authorizations, reservations, then orders (so a challenge's validation reads challenge, authz,
 -- order, and a commit reservation, then order); k decides the causes.

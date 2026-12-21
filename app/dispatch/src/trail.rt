@@ -175,6 +175,27 @@ pub fn kind_of(i: &Input) -> u8
     }
 }
 
+/// The class of a `transition` call's input, as the dispatch trace records it (specs.call_code).
+#[total]
+pub fn call_code(i: &Input) -> u8
+    ensures { result ≡ specs.call_code i.now }
+{
+    match i {
+        Input::Request(_, _) => 1,
+        Input::ChallengeResult(_, _, Validity::Valid) => 2,
+        Input::ChallengeResult(_, _, Validity::Invalid) => 3,
+        Input::OpIn(OpInput::PolicyResult(_, Decision::Approve(_))) => 4,
+        Input::OpIn(OpInput::PolicyResult(_, Decision::Deny)) => 5,
+        Input::OpIn(OpInput::PolicyLost(_)) => 6,
+        Input::OpIn(OpInput::SignExecuted(_)) => 7,
+        Input::OpIn(OpInput::SignNotExecuted(_)) => 8,
+        Input::OpIn(OpInput::SignCompleted(_, Completion::Signed(_, _))) => 9,
+        Input::OpIn(OpInput::SignCompleted(_, Completion::SignFailed(_))) => 10,
+        Input::OpIn(OpInput::SignCompleted(_, Completion::SignUncertain)) => 11,
+        Input::OpIn(OpInput::Reconcile(_, _)) => 12,
+    }
+}
+
 #[total]
 fn acct_ph(xs: &[Account]) -> Vec<u8>
     ensures { result ≡ specs.acct_ph xs.now }

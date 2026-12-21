@@ -20,7 +20,7 @@ mod trail;
 mod obs;
 pub use obs::{IssuerObservation, OrderObservation};
 pub use trail::{cause_name, id_prefix, phase_name, resource_name, Transition, TRAIL_MAX};
-use trail::{kind_of, post, pre, Pre};
+use trail::{call_code, kind_of, post, pre, Pre};
 use cat_acme::acme::{transition, AcmeRequest, Input, Operation, Principal as APrincipal, Validity};
 use cat_acme::{
     AccountId, AuthzId, CertId, ChallengeId, Completion, Config, Csr, CsrError, Decision, Effect,
@@ -151,6 +151,21 @@ fn nothing() -> Crossed
     Crossed { authenticated: false, csr_verified: false, transitions: 0, signer_runs: 0, leaves: 0 }
 }
 
+/// One `transition` call of a dispatch, in the dispatch's trace (`Ca::calls`): the class of its
+/// input (`specs.call_code`: 1 a request, 2 and 3 a challenge result, 4 an approving and 5 a
+/// denying `PolicyResult`, 6 to 12 the operation's other inputs) and the time that the clock gave
+/// for it, at which A's step ran (`step`'s `stepped`).
+#[derive(Drop, Clone, Copy)]
+pub struct Call {
+    pub code: u8,
+    pub now: u64,
+}
+
+impl Model for Call {
+    ghost Value = { ℕ × ℕ };
+    ghost Call = { λ code now. (code, now) };
+}
+
 /// What one dispatch produced.
 #[derive(Drop)]
 pub enum Dispatched {
@@ -205,9 +220,11 @@ pub struct Ca {
     nonces: NonceStore,
     core: Option<Core>,
     transitions: u64,
+    calls: Vec<Call>,
     csrs: Vec<Option<VerifiedCsr>>,
     crossed: Crossed,
     log: Option<CryptoLog>,
+    refusal: Option<Refusal>,
     validation: Validation,
     inject: Inject,
     base: Vec<u8>,
@@ -409,9 +426,11 @@ impl Ca {
             nonces: NonceStore::new(),
             core: Some(core),
             transitions: 0,
+            calls: Vec::new(),
             csrs: Vec::new(),
             crossed: nothing(),
             log: None,
+            refusal: None,
             validation,
             inject,
             base: copy(base),
@@ -495,6 +514,23 @@ impl Ca {
         self.transitions
     }
 
+    /// The last dispatch's trace of `transition` calls, in order: each call's input class and
+    /// the time A stepped at (`dispatch`'s `traced`, `isolated`; `step`'s `calls`).
+    pub fn calls(&self) -> &[Call]
+        ensures { result.now ≡ self.now.calls }
+    {
+        self.calls.as_slice()
+    }
+
+    /// The last dispatch's authentication refusal, if `authenticate` refused it: whether the
+    /// refusal was answered or `Dropped` (no nonce could be drawn for its response), its trace is
+    /// empty (`dispatch`'s `refusal`, `isolated`).
+    pub fn refusal(&self) -> Option<Refusal>
+        ensures { result ≡ self.now.refusal }
+    {
+        self.refusal
+    }
+
     /// The committed DER of certificate k (the DER store's, `cert_der`).
     pub fn der(&self, k: usize) -> Option<&[u8]> {
         match &self.core {
@@ -523,7 +559,7 @@ impl Ca {
 /// One timed transition of A on the core: the clock sampled once (B7), the call counted (fail
 /// closed at the counter's end: no transition, `500`), and B's intermediate serial taken exactly
 /// when A allocated one (P1, P1b), so the core's serial invariant holds again.
-fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C)
+fn step<C: Clock>(core: Core, transitions: &mut u64, calls: &mut Vec<Call>, input: Input, clock: &mut C)
     -> (Core, Vec<Effect>, Outcome, u64, Option<SerialAlloc>)
     // (d) at every step: a `PolicyResult` stepped into A is the configured policy's decision.
     requires policy {
@@ -541,6 +577,13 @@ fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C
     }
     ensures saturated { (transitions.new ≡ transitions.old + 1 → ⊥) → (transitions.new ≡ transitions.old) × (result.0 ≡ core) }
     ensures config { result.0.pair.cfg ≡ core.pair.cfg }
+    // The dispatch trace: a call appends exactly its input's class and the time A stepped at; no
+    // call, no entry.
+    ensures calls {
+        (transitions.new ≡ transitions.old + 1 → calls.new ≡ calls.old ++ [ (specs.call_code input, result.3) ])
+        × ((transitions.new ≡ transitions.old + 1 → ⊥) → calls.new ≡ calls.old)
+    }
+    ensures balance { length calls.new + transitions.old ≡ length calls.old + transitions.new }
     // The evidence record (I5's emitter contract): this call's entries, `transitions_of` its own
     // state before, its input and its state after, appended as far as the record has room.
     ensures trail {
@@ -556,11 +599,15 @@ fn step<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C
 {
     let now = clock.now();
     let kind = kind_of(&input);
+    let code = call_code(&input);
     let ph = pre(&core.pair.acme, now);
     let fin = obs::fin_order(&input);
     let t0 = *transitions;
     let (core, effects, out, at, alloc) = step_at(core, transitions, input, now);
     let core = if *transitions == t0 { core } else { noted(recorded(core, kind, ph), obs::note_of(fin, &out)) };
+    if *transitions != t0 {
+        calls.push(Call { code, now: at });
+    }
     (core, effects, out, at, alloc)
 }
 
@@ -708,14 +755,15 @@ fn settle(core: Core, auth: Option<SignAuthorization>, alloc: Option<SerialAlloc
 }
 
 /// A step whose only expected result is its outcome (no `Sign`, no allocation).
-fn step_plain<C: Clock>(core: Core, transitions: &mut u64, input: Input, clock: &mut C) -> (Core, Pending, Outcome)
+fn step_plain<C: Clock>(core: Core, transitions: &mut u64, calls: &mut Vec<Call>, input: Input, clock: &mut C) -> (Core, Pending, Outcome)
     // (d) at every step: a `PolicyResult` stepped into A is the configured policy's decision.
     requires policy {
         (o : specs.st.OpId) (d : specs.st.Decision) → input ≡ specs.acme.OpIn (specs.op.PolicyResult o d)
         → d ≡ specs.st.decide core.pair.cfg.policy
     }
+    ensures balance { length calls.new + transitions.old ≡ length calls.old + transitions.new }
 {
-    let (core, fx, out, _, alloc) = step(core, transitions, input, clock);
+    let (core, fx, out, _, alloc) = step(core, transitions, calls, input, clock);
     let (core, pending, auth) = sorted(core, fx);
     let core = settle(core, auth, alloc);
     (core, pending, out)
@@ -733,10 +781,13 @@ fn burn(issuer: &pki_x509::issue::IssuerInfo, a: SerialAlloc) {
 /// whether the policy denied.
 fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: OpId, clock: &mut C, e: &mut E)
     -> (Core, Outcome, bool)
+    // The dispatch trace: one entry per `transition` call made here.
+    ensures traced { length ca.new.calls + ca.old.transitions ≡ length ca.old.calls + ca.new.transitions }
+    ensures kept { ca.new.refusal ≡ ca.old.refusal }
 {
     if let Inject::BeforeReservation = ca.inject {
         ca.inject = Inject::None;
-        let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::PolicyLost(op)), clock);
+        let (core, _, out) = step_plain(core, &mut ca.transitions, &mut ca.calls, Input::OpIn(OpInput::PolicyLost(op)), clock);
         return (core, out, false);
     }
     let d = decide(core.pair.cfg.policy);
@@ -745,7 +796,7 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
         Decision::Approve(_) => false,
     };
     let pin = policy_input(&core.pair.cfg, op);
-    let (core, fx, out, now, alloc) = step(core, &mut ca.transitions, pin, clock);
+    let (core, fx, out, now, alloc) = step(core, &mut ca.transitions, &mut ca.calls, pin, clock);
     let (core, _, auth) = sorted(core, fx);
     let auth = match auth {
         None => {
@@ -772,7 +823,7 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
         Some(a) => a,
         None => {
             let core = settle(core, Some(auth), None);
-            let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
+            let (core, _, out) = step_plain(core, &mut ca.transitions, &mut ca.calls, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
             return (core, out, false);
         }
     };
@@ -788,35 +839,35 @@ fn resolve<C: Clock, E: Entropy>(ca: &mut Ca, core: Core, ids: &mut LogIds, op: 
         Ok(p) => p,
         Err(_) => {
             let core = settle(core, Some(auth), None);
-            let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
+            let (core, _, out) = step_plain(core, &mut ca.transitions, &mut ca.calls, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
             return (core, out, false);
         }
     };
     if let Inject::AfterReservation = ca.inject {
         ca.inject = Inject::None;
         let core = settle(core, Some(auth), None);
-        let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
+        let (core, _, out) = step_plain(core, &mut ca.transitions, &mut ca.calls, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
         return (core, out, false);
     }
     let (core, executed) = execute(core, ids, auth, prepared, e);
     match executed {
         Ran::Produced(sig, entry) => {
-            let (core, _, _) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignExecuted(op)), clock);
+            let (core, _, _) = step_plain(core, &mut ca.transitions, &mut ca.calls, Input::OpIn(OpInput::SignExecuted(op)), clock);
             if let Inject::AfterSigning = ca.inject {
                 ca.inject = Inject::None;
-                let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignCompleted(op, Completion::SignUncertain)), clock);
+                let (core, _, out) = step_plain(core, &mut ca.transitions, &mut ca.calls, Input::OpIn(OpInput::SignCompleted(op, Completion::SignUncertain)), clock);
                 return (core, out, false);
             }
-            let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignCompleted(op, Completion::Signed(sig, entry))), clock);
+            let (core, _, out) = step_plain(core, &mut ca.transitions, &mut ca.calls, Input::OpIn(OpInput::SignCompleted(op, Completion::Signed(sig, entry))), clock);
             (core, out, false)
         }
         Ran::Failed => {
-            let (core, _, _) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignExecuted(op)), clock);
-            let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignCompleted(op, Completion::SignFailed(SignError { code: 1 }))), clock);
+            let (core, _, _) = step_plain(core, &mut ca.transitions, &mut ca.calls, Input::OpIn(OpInput::SignExecuted(op)), clock);
+            let (core, _, out) = step_plain(core, &mut ca.transitions, &mut ca.calls, Input::OpIn(OpInput::SignCompleted(op, Completion::SignFailed(SignError { code: 1 }))), clock);
             (core, out, false)
         }
         Ran::Dropped => {
-            let (core, _, out) = step_plain(core, &mut ca.transitions, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
+            let (core, _, out) = step_plain(core, &mut ca.transitions, &mut ca.calls, Input::OpIn(OpInput::SignNotExecuted(op)), clock);
             (core, out, false)
         }
     }
@@ -1147,9 +1198,28 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         → (l : _) × (ca.new.log ≡ Some l)
           × ((i : ℕ) × (k m s : List ℕ) × (get_elem? l.entries i ≡ Some (sg.entry ht.Verify ht.CsrSelf k m s true)))
     }
+    // The run invariant, clause 1: refusal isolation. `ca.calls` is this dispatch's trace of
+    // `transition` calls, one entry per call (`step`'s `calls`). A dispatch that `authenticate`
+    // did not accept leaves an empty trace, the core and the call counter as they were, whatever
+    // its result: an authentication refusal answered with its fresh nonce, the same refusal
+    // `Dropped` because no nonce could be drawn for its response, the directory, newNonce, an
+    // early refusal, an injected drop. `refusal` records `authenticate`'s refusal on its one
+    // refusal path, answered or not.
+    ensures traced { length ca.new.calls ≡ ca.new.crossed.2 }
+    ensures isolated {
+        ca.new.crossed.0 ≡ false
+        → (ca.new.calls ≡ []) × (ca.new.core ≡ ca.old.core) × (ca.new.transitions ≡ ca.old.transitions)
+    }
+    ensures refusal { (r : _) → ca.new.refusal ≡ Some r → ca.new.crossed ≡ (false, false, 0, 0, 0) }
+    ensures refusal_answered {
+        (resp : msg.Response) (r : _) → result ≡ types.Dispatched.Response resp (types.Path.Refused r) → ca.new.refusal ≡ Some r
+    }
+    ensures accepted { ca.new.crossed.0 ≡ true → ca.new.refusal ≡ None }
 {
     ca.crossed = nothing();
     ca.log = None;
+    ca.refusal = None;
+    ca.calls = Vec::new();
     let t0 = ca.transitions;
     let (r0, l0) = match &ca.core {
         Some(c) => (obs::invoked_in(&c.pair.acme), obs::ok_in(&c.pair.acme)),
@@ -1194,7 +1264,10 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         None => Keys { rows: Vec::new(), jwk: false },
     };
     let a = match authenticate(req, &rt, &mut ca.nonces, &mut log, &keys, jose, dec) {
-        Err(r) => return respond(&mut ca.nonces, ca.base.as_slice(), src, render::refusal(r), date, Path::Refused(r)),
+        Err(r) => {
+            ca.refusal = Some(r);
+            return respond(&mut ca.nonces, ca.base.as_slice(), src, render::refusal(r), date, Path::Refused(r));
+        }
         Ok(a) => a,
     };
     ca.crossed.authenticated = true;
@@ -1269,7 +1342,7 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
         return respond(&mut ca.nonces, ca.base.as_slice(), src, render::internal(), date, Path::Early);
     }
     let ops = cat_acme::view::op_count(&core.pair.acme);
-    let (core, pending, out) = step_plain(core, &mut ca.transitions, input, clock);
+    let (core, pending, out) = step_plain(core, &mut ca.transitions, &mut ca.calls, input, clock);
     // Keep the verified CSR by move beside A's operation (B7).
     if cat_acme::view::op_count(&core.pair.acme) > ops {
         while ca.csrs.len() < ops {
@@ -1298,7 +1371,7 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
                 ca.validation.validate(&ka)
             };
             ca.key_authorization = ka;
-            let (core, _, _) = step_plain(core, &mut ca.transitions, Input::ChallengeResult(c, n, v), clock);
+            let (core, _, _) = step_plain(core, &mut ca.transitions, &mut ca.calls, Input::ChallengeResult(c, n, v), clock);
             (core, out)
         }
     };

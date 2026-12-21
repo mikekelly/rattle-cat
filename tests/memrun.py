@@ -56,6 +56,8 @@ SCENARIOS = {
     # policy denied", the order invalid with that error, 0/0/0/0/0, no serial.
     "deny": ("deny valid none", READY + [
         ("finalize 0 example.test", "403 unauthorized nonce=yes detail=issuance policy denied"),
+        # the request, then the launched policy's denying PolicyResult (R-POLICY), nothing else
+        ("trace", "trace refusal=none calls=1,5"),
         ("counters 0", "counters 0 0/0/0/0/0/0 transitions=8 next_serial=2 issued=3 stored=0"),
         ("order 0", "200 nonce=yes status=invalid detail=issuance policy denied"),
         ("finalize 0 example.test", "403 orderNotReady nonce=yes detail=the order is not ready"),
@@ -233,21 +235,30 @@ C_ONLY = {"c_cr4"}
 # verify_csr.
 SCENARIOS["crossed"] = ("approve valid none", READY + [
     ("crossed", "crossed auth=1 csr=0 transitions=1 signer=0 leaves=0"),
+    ("trace", "trace refusal=none calls=1"),
     ("prev-nonce", "prev-nonce"),
     ("order 0", "400 badNonce nonce=yes detail=bad or missing nonce"),
     ("crossed", "crossed auth=0 csr=0 transitions=0 signer=0 leaves=0"),
+    ("trace", "trace refusal=bad_nonce calls="),
     ("variant get /acme/order/0", "405 *"),
     ("crossed", "crossed auth=0 csr=0 transitions=0 signer=0 leaves=0"),
+    ("trace", "trace refusal=method calls="),
     ("variant ctype /acme/order/0", "415 *"),
     ("crossed", "crossed auth=0 csr=0 transitions=0 signer=0 leaves=0"),
+    ("trace", "trace refusal=media_type calls="),
     ("post /acme/order/0/finalize {\"csr\":\"AB\"}", "400 malformed nonce=yes detail=malformed request"),
     ("crossed", "crossed auth=0 csr=0 transitions=0 signer=0 leaves=0"),
+    ("trace", "trace refusal=malformed calls="),
     ("post /acme/order/0/finalize {\"csr\":\"AAAA\"}", "400 badCSR *"),
     ("crossed", "crossed auth=1 csr=0 transitions=1 signer=0 leaves=0"),
+    ("trace", "trace refusal=none calls=1"),
     ("finalize 0 example.test", VALID),
     ("crossed", "crossed auth=1 csr=1 transitions=4 signer=1 leaves=1"),
+    # request, approving PolicyResult, SignExecuted, SignCompleted(Signed)
+    ("trace", "trace refusal=none calls=1,4,7,9"),
     ("directory", f"200 nonce=no newNonce={BASE}/acme/new-nonce"),
     ("crossed", "crossed auth=0 csr=0 transitions=0 signer=0 leaves=0"),
+    ("trace", "trace refusal=none calls="),
 ])
 
 # Stage 3 with F's ACME client (cat_client, S6) driving the exchange (memrun `client`): the

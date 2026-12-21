@@ -8,7 +8,8 @@ reachable and effect-level counterparts, after Astra's A-R3 B2).
     python3 -I tests/mutations.py ID          # plant bug ID (1–12: twin; m1–m9, m2b, m4b: implementation;
                                               # f1–f9: F-M2's nonce store, authenticate and JOSE instance;
                                               # f10–f16: F-M3's dispatcher, at the commit they name;
-                                              # f18–f19: F's signer history, CR-9 finding 5)
+                                              # f18–f19: F's signer history, CR-9 finding 5;
+                                              # f20–: the dispatcher's run invariant)
     python3 -I tests/mutations.py --check     # every patch matches exactly once, nothing written
 
 Plant only in a disposable checkout (CONVENTIONS.md, "Twins, mutation and planted bugs"; Astra
@@ -232,15 +233,15 @@ F_DISP = "app/dispatch/src/lib.rt"
 F_BUGS_DISPATCH = {
     "f10": ("A refused request reaching `transition`: on an `authenticate` refusal the dispatcher "
             "still steps A (an `OtherOperation` request) before it answers the refusal",
-            [(F_DISP, "        Err(r) => return respond(&mut ca.nonces, ca.base.as_slice(), src, render::refusal(r), date, Path::Refused(r)),\n",
-                      "        Err(r) => {\n"
+            [(F_DISP, "            ca.refusal = Some(r);\n"
+                      "            return respond(&mut ca.nonces, ca.base.as_slice(), src, render::refusal(r), date, Path::Refused(r));\n",
+                      "            ca.refusal = Some(r);\n"
                       "            if let Some(core) = ca.core.take() {\n"
-                      "                let (core, _, _) = step_plain(core, &mut ca.transitions, "
+                      "                let (core, _, _) = step_plain(core, &mut ca.transitions, &mut ca.calls, "
                       "plain(APrincipal::ByAccount(AccountId { ix: 0 }), Operation::OtherOperation), clock);\n"
                       "                ca.core = Some(core);\n"
                       "            }\n"
-                      "            return respond(&mut ca.nonces, ca.base.as_slice(), src, render::refusal(r), date, Path::Refused(r));\n"
-                      "        }\n")]),
+                      "            return respond(&mut ca.nonces, ca.base.as_slice(), src, render::refusal(r), date, Path::Refused(r));\n")]),
     "f11": ("`Replay-Nonce` missing on an error response: the finalization path adds it only below 400",
             [(F_DISP, "    fs.push(field(b\"Replay-Nonce\", cat_wire::text::b64url(&n).as_slice()));\n",
                       "    if head.status < 400 {\n"
@@ -270,9 +271,9 @@ F_BUGS_DISPATCH = {
                        "    Input::OpIn(OpInput::PolicyResult(op, Decision::Approve(Profile::ApprovedLeafProfile)))\n")]),
     "f14c": ("A `PolicyResult` not from the configured policy, stepped inside `dispatch` itself after "
              "the request (bypassing `resolve` and `policy_input`)",
-             [(F_DISP, "    let (core, pending, out) = step_plain(core, &mut ca.transitions, input, clock);\n",
-                       "    let (core, pending, out) = step_plain(core, &mut ca.transitions, input, clock);\n"
-                       "    let (core, _, _) = step_plain(core, &mut ca.transitions, "
+             [(F_DISP, "    let (core, pending, out) = step_plain(core, &mut ca.transitions, &mut ca.calls, input, clock);\n",
+                       "    let (core, pending, out) = step_plain(core, &mut ca.transitions, &mut ca.calls, input, clock);\n"
+                       "    let (core, _, _) = step_plain(core, &mut ca.transitions, &mut ca.calls, "
                        "Input::OpIn(OpInput::PolicyResult(OpId { ix: 0 }, Decision::Approve(Profile::ApprovedLeafProfile))), clock);\n")]),
     "f15": ("The serial invariant broken on P1b: A allocates a serial with no `Sign`, and B's counter "
             "is not advanced (no serial taken, none burned)",
@@ -314,6 +315,31 @@ F_BUGS_SIGNER = {
 }
 
 BUGS.update(F_BUGS_SIGNER)
+
+# The dispatcher's run invariant (docs/HANDOFF.md "First open proof obligations" 2; the roadmap's
+# item 8), one clause at a time, in `cat_dispatch` (build //app/dispatch:cat_dispatch).
+F_BUGS_RUN = {
+    "f20": ("Refusal isolation, the `Dropped` case: an authentication refusal whose response nonce "
+            "cannot be drawn still steps A (an `OtherOperation` request) before it is dropped; the "
+            "answered refusal is unchanged, so clause (a) (`refused`) does not see it",
+            [(F_DISP, "            ca.refusal = Some(r);\n"
+                      "            return respond(&mut ca.nonces, ca.base.as_slice(), src, render::refusal(r), date, Path::Refused(r));\n",
+                      "            ca.refusal = Some(r);\n"
+                      "            let d = respond(&mut ca.nonces, ca.base.as_slice(), src, render::refusal(r), date, Path::Refused(r));\n"
+                      "            if let Dispatched::Dropped = d {\n"
+                      "                if let Some(core) = ca.core.take() {\n"
+                      "                    let (core, _, _) = step_plain(core, &mut ca.transitions, &mut ca.calls, "
+                      "plain(APrincipal::ByAccount(AccountId { ix: 0 }), Operation::OtherOperation), clock);\n"
+                      "                    ca.core = Some(core);\n"
+                      "                }\n"
+                      "            }\n"
+                      "            return d;\n")]),
+    "f21": ("The dispatch trace not reset at the start of a dispatch: a refusal's trace then holds the "
+            "earlier dispatch's calls",
+            [(F_DISP, "    ca.refusal = None;\n    ca.calls = Vec::new();\n", "    ca.refusal = None;\n")]),
+}
+
+BUGS.update(F_BUGS_RUN)
 
 
 def patched(n):

@@ -30,6 +30,9 @@
 //! - `validate run|other`: the last downloaded chain through B's `validate_server` for
 //!   `example.test`, under this run's root or another bootstrap's: `valid` or `refused KIND`.
 //! - `der K`: `der K FINGERPRINT` of the CA's committed DER (SHA-256, hex).
+//! - `trace`: the last dispatch's authentication refusal (`Ca::refusal`, `none` if there was
+//!   none) and its trace of `transition` calls (`Ca::calls`), as `trace refusal=NAME calls=C,C,…`
+//!   with each call's input class (cat_dispatch `Call::code`; `calls=` empty for none).
 //! - `keyauth`: whether the CA's validation received this client's key authorization.
 //! - `show`: the last delivered response on one line (`STATUS REASON | NAME: VALUE | … | BODY`,
 //!   the body's newlines as `\\n`, the `Date` value as `DATE`), for docs/WIRE.md's examples.
@@ -717,6 +720,33 @@ impl<J: Jose> World<J> {
             cat_wire::text::push_decimal(out, c.signer_runs);
             out.extend_from_slice(b" leaves=");
             cat_wire::text::push_decimal(out, c.leaves);
+            return true;
+        }
+        if cmd == b"trace" {
+            // The run invariant's first clause (cat_dispatch `dispatch`'s `isolated`, `refusal`,
+            // `traced`): a refusal leaves an empty trace.
+            out.extend_from_slice(b"trace refusal=");
+            out.extend_from_slice(match self.ca.refusal() {
+                None => b"none" as &[u8],
+                Some(cat_auth::Refusal::MethodNotAllowed) => b"method",
+                Some(cat_auth::Refusal::UnsupportedMediaType) => b"media_type",
+                Some(cat_auth::Refusal::TooLarge) => b"too_large",
+                Some(cat_auth::Refusal::Malformed) => b"malformed",
+                Some(cat_auth::Refusal::BadNonce) => b"bad_nonce",
+                Some(cat_auth::Refusal::BadSignatureAlgorithm) => b"bad_alg",
+                Some(cat_auth::Refusal::BadPublicKey) => b"bad_key",
+                Some(cat_auth::Refusal::Unauthorized) => b"unauthorized",
+                Some(cat_auth::Refusal::WrongUrl) => b"wrong_url",
+                Some(cat_auth::Refusal::AccountDoesNotExist) => b"no_account",
+                Some(cat_auth::Refusal::ServerInternal) => b"internal",
+            });
+            out.extend_from_slice(b" calls=");
+            for (i, c) in self.ca.calls().iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                cat_wire::text::push_decimal(out, c.code as u64);
+            }
             return true;
         }
         if cmd == b"variant" {
