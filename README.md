@@ -10,7 +10,7 @@ CA Testing: the tracer bullet of the [rattle-http](../rattle-http) programme, wr
 4. The run leaves evidence of which boundaries it actually crossed with checked code, and which
    it only observed through the tested HTTPS and socket adapter.
 
-**Status, 20 December 2026: phase 1 integration (A and F), final fix round CR-9.**
+**Status, 21 December 2026: phase 1 integration (A and F), after the final fix rounds CR-9 and CR-10.**
 
 - **A, the ACME model:** an AnTT twin of the lifecycle (`acme/twin`), its history laws H1–H12 and
   RETRY over every finite input sequence (`acme/laws`), and a Rattle `transition` proved equal to
@@ -20,8 +20,10 @@ CA Testing: the tracer bullet of the [rattle-http](../rattle-http) programme, wr
   signer, the client and the HTTPS adapter (`app/`), evidence schema v3 and the launcher. The
   phase-1 gate (`acceptance/run.py --provider command --require-integration`) passed `success`,
   `deny` and `lost_reply` at the pins recorded in `docs/HANDOFF.md`; the final programme review
-  (Astra, `astra-final-2026-12-20`) found the composition claims overstated, and this round narrows
-  them (CR-9). The gate is re-run after the round; `docs/HANDOFF.md` records the result.
+  (Astra, `astra-final-2026-12-20`) found the composition claims overstated; CR-9 narrowed them, and
+  CR-10 (after Astra's re-review) proved the dispatcher's success observations, narrowed the HTTPS
+  and socket items to observed by tested adapter code, and versioned the evidence as schema v3. The
+  gate passed again after CR-10; `docs/HANDOFF.md` records the result.
 - Plans: `docs/PLAN.md` (A) and `docs/PLAN-F.md` (F); reviews and dispositions in `docs/REVIEWS.md`.
 - Not pushed.
 

@@ -199,3 +199,26 @@ from the frozen profile. The orchestrator ruled on them in rattle-http's WORKSTR
 
 The gate was re-run after the round, at `080745a`: all three cases passed, and the outputs are
 archived. Not re-reviewed.
+
+## astra-final-rereview: Astra 6.3 (high), re-review of the CR-9 round
+
+**What was reviewed:** the CR-9 round, at rattle-cat `8a3450f`. **The run:**
+`/home/ubuntu/code/rattle/logs/astra-final-rereview/`, which is read-only.
+
+**Verdict: "Does not conform."** 8 of the 10 blockers are resolved, and the archived gate and all 28
+claims are confirmed. Three items remain:
+
+- C3, success-only observations;
+- C6, narrowing;
+- evidence versioning.
+
+**Disposition (CR-10):** `docs/HANDOFF.md`, "Re-review dispositions".
+
+- **C3:** (a) is proved against this dispatch's log entries, and (b) credits the signer from
+  `Produced` only. (c), the HTTPS and socket items, is narrowed to observed by tested adapter code.
+- **C6:** narrowed.
+- **Evidence:** the schema is v3, and the profile revision is read from the profile.
+- **Should-fix:** enroll's timeout sets `timed_out`. The failure side is `unknown` unless the engine
+  reports it. The injected-loss `close_notify` behaviour is described for PROFILE.
+
+The gate passed again at `546f6d6`; its archive is `2026-12-21T000036Z`.
