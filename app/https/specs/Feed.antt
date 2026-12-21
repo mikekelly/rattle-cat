@@ -1,50 +1,95 @@
--- The adapter's read invariants are E's `feed` relations (rattle-http1 HANDOFF "Next smallest
--- useful claim"): whatever the chunks the adapter admitted, E's state and its unconsumed bytes
--- are those of the twin's `feed_server` over them (server) and of `feed_mixed` over them with
--- the acknowledgements interleaved (client). Proved from E's `server-agree` and `client-mixed`.
--- Also: what E's client has queued while it reads its response.
+-- The adapter's loops as E's loop lemmas (rattle-http1 `rfc9112/theorems` Loop.antt, roadmap item
+-- 7). The read invariants are E's `server_reads` / `client_reads` (Model.antt), kept by
+-- `server-reads-input`, `client-reads-input` and `client-reads-ack` one call at a time; their
+-- meaning, the twin's `feed_server` / `feed_mixed` over the admitted chunks, is E's own
+-- `server-reads-feed` and `client-reads-feed_mixed` (the copies this file held, `server-read-feed`
+-- and `client-read-feed_mixed`, are gone). This file holds the write side: from E's `Dispatched`,
+-- `Respond r` starts `server_writes` (`writes-respond`), each acknowledgement of k bytes that E
+-- queued keeps it with the sent bytes `take t q` grown by exactly those k (`writes-ack`, by
+-- `server-writes-ack` and `sent-grow`), and a `Closed` server has had all of q sent
+-- (`writes-closed`, by `server-writes-closed` and `sent-all`). Also: what E's client has queued
+-- while it reads its response.
 
-from RattleGenerated.Prelude use List, None, Option, Some, ℕ, [], drop, length, take, ◌++◌, ◌≡◌, ◌≤◌, ◌+◌, ◌⊎◌, inl, inr
-from std.Path use ap, refl, sym, ◌∙◌
-from Rattle.rfc9112.specs.Message use HeadFailed, Method, RespComplete, RespFailed, RespHead, RespHeadOk, RespIncomplete, RespOutcome, parse_response, response_head
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, cond, false, leb, true, ℕ, [], drop, length, take, ◌++◌, ◌≡◌, ◌≤◌, ◌<◌, ◌+◌,
+    ◌-◌, ◌⊎◌, inl, inr, min
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from native.Bool use leb-eq-true_iff
+from native.List use drop_of_length-le, length-drop, length-take_of_le
+from Rattle.rfc9112.specs.Message use
+    HeadFailed, Method, RespComplete, RespFailed, RespHead, RespHeadOk, RespIncomplete, RespOutcome, Response, parse_response,
+    response_head
 from Rattle.rfc9112.specs.Bytes use head_end
-from Rattle.rfc9112.specs.Engine use CRead, Client, Server, client, feed_server, server_new
-from Rattle.rfc9112theorems.specs.Lemmas.Defs use concat
-from Rattle.rfc9112theorems.specs.Lemmas.Agree use cons_of, server-agree, server_after
-from Rattle.rfc9112theorems.specs.Lemmas.AgreeClient use cbody_state, ccons_of, client_after, client_state, cpending_state
-from Rattle.rfc9112theorems.specs.Lemmas.Mixed use Ev, acked, chunks, client-mixed, feed_mixed
-from Rattle.cat_https.specs.Model use CAgree, SAgree
+from Rattle.rfc9112.specs.Engine use
+    CRead, Client, SClosed, SDispatched, SRespond, SResponding, SWritten, Server, Step, client, server, server_step
+from Rattle.rfc9112theorems.specs.Lemmas.AgreeClient use cbody_state, client_after, client_state, cpending_state
+from Rattle.rfc9112theorems.specs.Lemmas.Stability use bool-cases
+from Rattle.rfc9112theorems.specs.Lemmas.Association use cond-true
+from Rattle.rfc9112theorems.specs.Lemmas.Idle use cond-false
+from Rattle.rfc9112theorems.specs.Lemmas.Respond use responding, respond_queue, sent-all, sent-grow
+from Rattle.rfc9112theorems.specs.Lemmas.Loop use
+    server-reads-dispatched, server-writes-ack, server-writes-closed, server-writes-respond, server_writes
+from Rattle.cat_https.specs.Model use Completes, SAgree, SWrites
 
--- **Server.** If `ServerRead`'s invariant holds of (h, x, pending), then for every cutting cs of
--- x into chunks (in particular the chunks `feed` was given), h is the state of the twin's
--- `feed_server` from a new server over cs, and pending is what that feed leaves unconsumed.
-pub server-read-feed : (auth date : List ℕ) (h : Server) (x pending : List ℕ) → SAgree auth date h x pending
-    → (cs : List (List ℕ)) → concat cs ≡ x
-    → (h ≡ (feed_server (server_new auth date) [] cs).state) × (pending ≡ (feed_server (server_new auth date) [] cs).left)
-server-read-feed auth date h x pending inv cs e =
-    let g = server-agree auth date cs in
-    (inv.0 ∙ ap (server_after auth date) (sym e) ∙ sym g.0,
-     inv.1 ∙ ap (λ w. drop (cons_of auth w) w) (sym e) ∙ sym (g.3 ∙ ap (λ k. drop k (concat cs)) g.2))
+-- ---- The server's write side.
 
-subst_le : {a b c : ℕ} → b ≡ a → a ≤ c → b ≤ c
-subst_le e h = omega (e, h)
+-- What E's server has queued while it answers with q, t bytes of it acknowledged: the rest of q.
+pub responding-out : (a d q : List ℕ) (t : ℕ) → (responding a d q t).out ≡ drop t q
+responding-out a d q t =
+    elim (bool-cases (leb (length q) t)) [
+      inl l ↦
+        ap (λ s. s.out) (cond-true (leb (length q) t) (server a d SClosed []) (server a d SResponding (drop t q)) l)
+          ∙ sym (drop_of_length-le q ((leb-eq-true_iff (length q) t).0 l))
+    | inr l ↦
+        ap (λ s. s.out) (cond-false (leb (length q) t) (server a d SClosed []) (server a d SResponding (drop t q)) l)
+    ]
 
--- **Client.** If `ClientRead`'s invariant holds of (req, acked, h, x, pending), then for every
--- interleaving es of chunks and acknowledgements whose chunks are x and whose acknowledgements
--- sum to `acked` (in particular the `feed`s and `send`s the adapter made), h is the state of the
--- twin's `feed_mixed` from the client that queued req, and pending what it leaves unconsumed.
-pub client-read-feed_mixed : (auth : List ℕ) (m : Method) (req : List ℕ) (a : ℕ) (h : Client) (x pending : List ℕ)
-    → CAgree auth m req a h x pending
-    → (es : List Ev) → chunks es ≡ x → acked es ≡ a
-    → (h ≡ (feed_mixed (client auth (CRead m []) req) [] es).state) × (pending ≡ (feed_mixed (client auth (CRead m []) req) [] es).left)
-client-read-feed_mixed auth m req a h x pending inv es ex ea =
-    let le : acked es ≤ length req = subst_le ea inv.2 in
-    let g = client-mixed auth m req es le in
-    (inv.0 ∙ ap (λ k. client_after auth m (drop k req) x) (sym ea) ∙ ap (client_after auth m (drop (acked es) req)) (sym ex) ∙ sym g.0,
-     inv.1 ∙ ap (λ w. drop (ccons_of m w) w) (sym ex) ∙ sym (g.3 ∙ ap (λ k. drop k (chunks es)) g.2))
+-- Under the write invariant, E's queue is the rest of q after the bytes sent.
+pub writes-out : (auth date : List ℕ) (m : Method) (r : Response) (h : Server) (x s : List ℕ)
+    → SWrites auth date m r h x s → h.out ≡ drop (length s) (respond_queue m r date)
+writes-out auth date m r h x s inv =
+    ap (λ w. w.out) inv.0.0 ∙ responding-out auth date (respond_queue m r date) (length s)
 
--- **What E's client has queued.** While the response stream x decides nothing, the client
--- still holds its queue b; once x decides, nothing.
+-- **Respond.** From the read invariant with E `Dispatched m`, `Respond r` starts the write
+-- invariant with nothing sent, for the stream the reader admitted.
+pub writes-respond : (auth date x p : List ℕ) (m : Method) (r : Response) (h h' : Server) (st : Step)
+    → SAgree auth date h x p → h.phase ≡ SDispatched m → (h', st) ≡ server_step h (SRespond r)
+    → SWrites auth date m r h' x []
+writes-respond auth date x p m r h h' st inv hp e =
+    let d = server-reads-dispatched auth date h x p m inv.0 hp in
+    let w = server-writes-respond auth date [] m r h h' st d.4 e in
+    (w.0, refl, (d.0, d.1, d.2, d.3))
+
+-- **One acknowledgement.** k bytes (0 < k ≤ |E's queue|) acknowledged after they were sent: the
+-- write invariant with the sent bytes grown by exactly the first k that E queued.
+pub writes-ack : (auth date : List ℕ) (m : Method) (r : Response) (h h' : Server) (st : Step) (x s : List ℕ) (k : ℕ)
+    → SWrites auth date m r h x s → k ≤ length h.out → (h', st) ≡ server_step h (SWritten k)
+    → SWrites auth date m r h' x (s ++ take k h.out)
+writes-ack auth date m r h h' st x s k inv hk e =
+    let q = respond_queue m r date in
+    let t = length s in
+    let out : h.out ≡ drop t q = writes-out auth date m r h x s inv in
+    let lq : length (drop t q) ≡ length q - t = length-drop t q in
+    let le : t + k ≤ length q = let a = inv.0.1 in let b : k ≤ length (drop t q) = subst (λ w. k ≤ length w) out hk in omega in
+    let a = server-writes-ack auth date m r h h' st t k inv.0 le e in
+    let grow : s ++ take k h.out ≡ take (t + k) q =
+        ap (λ w. w ++ take k h.out) inv.1 ∙ ap (λ w. take t q ++ take k w) out ∙ sent-grow q t k in
+    let len : length (s ++ take k h.out) ≡ t + k = ap length grow ∙ length-take_of_le (t + k) q le in
+    (subst (λ j. server_writes auth date m r h' j) (sym len) a.0,
+     grow ∙ ap (λ j. take j q) (sym len),
+     inv.2)
+
+-- **A closed server.** Under the write invariant, a `Closed` server's queue was sent whole.
+pub writes-closed : (auth date : List ℕ) (m : Method) (r : Response) (h : Server) (x s : List ℕ)
+    → SWrites auth date m r h x s → h.phase ≡ SClosed → s ≡ respond_queue m r date
+writes-closed auth date m r h x s inv hp =
+    let t : length s ≡ length (respond_queue m r date) = server-writes-closed auth date m r h (length s) inv.0 hp in
+    inv.1 ∙ sent-all (respond_queue m r date) (length s) t
+
+-- ---- What E's client has queued while it reads its response.
+
+-- While the response stream x decides nothing, the client still holds its queue b; once x
+-- decides, nothing.
 out-body : (auth : List ℕ) (m : Method) (b x : List ℕ) (e : ℕ) (hd : RespHead) → (cbody_state auth m b x e hd).out ≡ b
 out-body auth m b x e (RespHeadOk st reason fs cl) = refl
 out-body auth m b x e (HeadFailed f) = refl

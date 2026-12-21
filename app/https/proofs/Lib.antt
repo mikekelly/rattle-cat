@@ -2,17 +2,18 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from RattleGenerated.Prelude use List, drop, length, ℕ, ◌++◌, ◌≡◌, ◌≤◌, ◌+◌, ◌-◌, ◌∷◌, [], inl, inr
+from RattleGenerated.Prelude use List, None, Some, drop, length, take, min, ℕ, ◌++◌, ◌≡◌, ◌≤◌, ◌+◌, ◌-◌, ◌∷◌, [], inl, inr
 from std.List use append-nil, append_assoc
 from native.List use length-append, drop-drop, length-drop
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.cat_https.crate.needs use
     impl-ServerRead-feed-invariant_of-self-goal, impl-ClientRead-feed-invariant_of-self-goal,
-    impl-ClientRead-send-invariant_of-self-goal
-from Rattle.rfc9112.specs.Engine use SInput, CInput, CWritten, server_step, client_step
-from Rattle.rfc9112theorems.specs.Lemmas.Agree use server-step-agree, cons_of, server_after
-from Rattle.rfc9112theorems.specs.Lemmas.AgreeClient use client-step-agree, ccons_of, client_after
-from Rattle.rfc9112theorems.specs.Lemmas.Mixed use client-ack-after
+    impl-ClientRead-send-invariant_of-self-goal, impl-ServerRead-respond-invariant_of-result-goal,
+    impl-ServerWrite-send-invariant_of-self-goal, impl-ServerWrite-writes-returns-clause-writes-goal
+from Rattle.rfc9112.specs.Engine use SInput, CInput, CWritten, SDispatched, SWritten, server_step, client_step
+from Rattle.rfc9112theorems.specs.Lemmas.Loop use client-reads-ack, client-reads-input, server-reads-input
+from Rattle.cat_https.specs.Model use SAgree, CAgree, SWrites
+from Rattle.cat_https.specs.Feed use writes-ack, writes-respond
 from Rattle.cat_https.crate.needs use impl-ClientTls-step-acts-preserved-goal, impl-ClientTls-step-invariant_of-self-goal, impl-ClientTls-send-invariant_of-self-goal
 from Rattle.cat_https.specs.Run use ClientRun, first_hc, next_hc, first_hc-snoc, head-split, next_hc-keep, first-none, first-some, opt-split, run-step, count_hc, keep_hc, owner-ext
 from Rattle.tls_engine.specs.Lemmas.Run use pm-grow, apps-app
@@ -20,53 +21,58 @@ from Rattle.tls_engine.specs use apps
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
 
+-- The server's read loop: one `input(pending ++ d)` keeps E's `server_reads` (`server-reads-input`).
 pub impl-ServerRead-feed-invariant_of-self {𝓁} : impl-ServerRead-feed-invariant_of-self-goal {𝓁}
 impl-ServerRead-feed-invariant_of-self known =
   let inv = known.invariant_of-self.agree in
   let au = known.fields_of-self.auth in
   let dt = known.fields_of-self.date in
   let y = known.fields_of-self.admitted in
+  let p = known.fields_of-self.pending in
   let c = known.args.d.now in
-  let sa = server-step-agree au dt y c in
-  let inp : known.deref-2.result.now ≡ drop (cons_of au y) y ++ c =
-    grind (known.deref-2.ensures.value, known.joined-inp.ensures.value, known.deref.ensures.value, inv.1) in
-  let E : (known.borrow-input.new, known.input-st.result) ≡ server_step (server_after au dt y) (SInput (drop (cons_of au y) y ++ c)) =
-    grind (known.input-st.ensures.value, inv.0, inp) in
+  let inp : known.deref-2.result.now ≡ p ++ c =
+    grind (known.deref-2.ensures.value, known.joined-inp.ensures.value, known.deref.ensures.value) in
+  let E : (known.borrow-input.new, known.input-st.result) ≡ server_step known.fields_of-self.http (SInput (p ++ c)) =
+    grind (known.input-st.ensures.value, inp) in
+  let g = server-reads-input au dt known.fields_of-self.http y p c known.borrow-input.new known.input-st.result inv.0 E in
   let pu : known.borrow-put.new ≡ y ++ c = grind (known.put.ensures.value) in
-  let s0 : known.borrow-input.new ≡ server_after au dt (y ++ c) = ap (λ R. R.0) E ∙ sa.0 in
-  let s3 : known.dropped-pending.result ≡ drop (cons_of au (y ++ c)) (y ++ c) =
-    grind (known.dropped-pending.ensures.value, known.deref-3.ensures.value, known.deref-2.ensures.value, known.fields_of-st.is, E, inp, sa.3) in
+  let s3 : known.dropped-pending.result ≡ drop known.input-st.result.consumed (p ++ c) =
+    grind (known.dropped-pending.ensures.value, known.deref-3.ensures.value, known.deref-2.ensures.value, known.fields_of-st.is, inp) in
   let ly : known.len.result ≡ length y = grind only (known.len.ensures.value) in
   let lc : known.len-2.result ≡ length c = grind only (known.len-2.ensures.value) in
   let la : length (y ++ c) ≡ length y + length c = length-append y c in
-  let iy : length y ≤ 98304 = inv.2 in
+  let iy : length y ≤ 98304 = inv.1 in
   let bound : length (y ++ c) ≤ 98304 = omega (iy, known.if-room-len.is, known.room.is, ly, lc, la) in
-  record { agree = (s0 ∙ ap (server_after au dt) (sym pu), s3 ∙ ap (λ w. drop (cons_of au w) w) (sym pu), grind (bound, pu)) }
+  record { agree = (rw (pu, s3) g.0, grind (bound, pu)) }
 
+-- The client's read loop: one `input(pending ++ d)` keeps E's `client_reads` (`client-reads-input`).
 pub impl-ClientRead-feed-invariant_of-self {𝓁} : impl-ClientRead-feed-invariant_of-self-goal {𝓁}
 impl-ClientRead-feed-invariant_of-self known =
   let inv = known.invariant_of-self.agree in
   let au = known.fields_of-self.auth in
   let m = known.fields_of-self.method in
-  let b = drop known.fields_of-self.acked known.fields_of-self.req in
+  let r = known.fields_of-self.req in
+  let a = known.fields_of-self.acked in
   let y = known.fields_of-self.admitted in
+  let p = known.fields_of-self.pending in
   let c = known.args.d.now in
-  let sa = client-step-agree au m b y c in
-  let inp : known.deref-2.result.now ≡ drop (ccons_of m y) y ++ c =
-    grind (known.deref-2.ensures.value, known.joined-inp.ensures.value, known.deref.ensures.value, inv.1) in
-  let E : (known.borrow-input.new, known.input-st.result) ≡ client_step (client_after au m b y) (CInput (drop (ccons_of m y) y ++ c)) =
-    grind (known.input-st.ensures.value, inv.0, inp) in
+  let inp : known.deref-2.result.now ≡ p ++ c =
+    grind (known.deref-2.ensures.value, known.joined-inp.ensures.value, known.deref.ensures.value) in
+  let E : (known.borrow-input.new, known.input-st.result) ≡ client_step known.fields_of-self.http (CInput (p ++ c)) =
+    grind (known.input-st.ensures.value, inp) in
+  let g = client-reads-input au m r a known.fields_of-self.http y p c known.borrow-input.new known.input-st.result inv.0 E in
   let pu : known.borrow-put.new ≡ y ++ c = grind (known.put.ensures.value) in
-  let s0 : known.borrow-input.new ≡ client_after au m b (y ++ c) = ap (λ R. R.0) E ∙ sa.0 in
-  let s3 : known.dropped-pending.result ≡ drop (ccons_of m (y ++ c)) (y ++ c) =
-    grind (known.dropped-pending.ensures.value, known.deref-3.ensures.value, known.deref-2.ensures.value, known.fields_of-st.is, E, inp, sa.3) in
+  let s3 : known.dropped-pending.result ≡ drop known.input-st.result.consumed (p ++ c) =
+    grind (known.dropped-pending.ensures.value, known.deref-3.ensures.value, known.deref-2.ensures.value, known.fields_of-st.is, inp) in
   let ly : known.len.result ≡ length y = grind only (known.len.ensures.value) in
   let lc : known.len-2.result ≡ length c = grind only (known.len-2.ensures.value) in
   let la : length (y ++ c) ≡ length y + length c = length-append y c in
-  let iy : length y ≤ 98304 = inv.3 in
+  let iy : length y ≤ 98304 = inv.1 in
   let bound : length (y ++ c) ≤ 98304 = omega (iy, known.if-room-len.is, known.room.is, ly, lc, la) in
-  record { agree = (s0 ∙ ap (client_after au m b) (sym pu), s3 ∙ ap (λ w. drop (ccons_of m w) w) (sym pu), inv.2, grind (bound, pu)) }
+  record { agree = (rw (pu, s3) g.0, grind (bound, pu)) }
 
+-- The client's write loop: an accepted offer of k ≤ |req| − acked bytes keeps E's `client_reads`
+-- at acked + k (`client-reads-ack`).
 pub impl-ClientRead-send-invariant_of-self {𝓁} : impl-ClientRead-send-invariant_of-self-goal {𝓁}
 impl-ClientRead-send-invariant_of-self known =
   let inv = known.invariant_of-self.agree in
@@ -75,17 +81,46 @@ impl-ClientRead-send-invariant_of-self known =
   let r = known.fields_of-self.req in
   let a = known.fields_of-self.acked in
   let y = known.fields_of-self.admitted in
+  let p = known.fields_of-self.pending in
   let k = known.chunk_len-k.result in
   let lr : known.len.result ≡ length r = grind only (known.len.ensures.value) in
-  let ld : length (drop a r) ≡ length r - a = length-drop a r in
-  let ia : a ≤ length r = inv.2 in
-  let hk : k ≤ length (drop a r) = omega (known.if-len-k.is, lr, ld, ia) in
-  let ack = client-ack-after au m (drop a r) y k hk in
-  let E : known.borrow-written.new ≡ (client_step (client_after au m (drop a r) y) (CWritten k)).0 =
-    grind (known.written-st.ensures.value, inv.0) in
-  let s0 : known.borrow-written.new ≡ client_after au m (drop (a + k) r) y =
-    E ∙ ack.0 ∙ ap (λ w. client_after au m w y) (drop-drop k a r) in
-  record { agree = (s0, inv.1, omega (known.if-len-k.is, lr, ia), inv.3) }
+  let ia : a ≤ length r = inv.0.2 in
+  let le : a + k ≤ length r = omega (known.if-len-k.is, lr, ia) in
+  let ack = client-reads-ack au m r a k known.fields_of-self.http y p known.borrow-written.new known.written-st.result inv.0 le
+              (grind (known.written-st.ensures.value)) in
+  record { agree = (ack.0, inv.1) }
+
+-- Respond: from E's `Dispatched m` (the matched phase), the write invariant with nothing sent
+-- (`writes-respond`: `server-reads-dispatched`, `server-writes-respond`).
+pub impl-ServerRead-respond-invariant_of-result {𝓁} : impl-ServerRead-respond-invariant_of-result-goal {𝓁}
+impl-ServerRead-respond-invariant_of-result known =
+  let hp : known.fields_of-self.http.phase ≡ SDispatched known.in-Some.field-0 =
+    elim known.match-phase.branch [
+      inl way ↦ grind (known.phase.ensures.value, way.in-Dispatched.is, way.dispatched-is, known.in-Some.is)
+    | inr way ↦ absurd (cc (sym way.dispatched-is ∙ known.in-Some.is))
+    ] in
+  let w = writes-respond known.fields_of-self.auth known.fields_of-self.date known.fields_of-self.admitted known.fields_of-self.pending
+            known.in-Some.field-0 known.args.r known.fields_of-self.http known.borrow-respond.new known.respond-st.result
+            known.invariant_of-self.agree hp known.respond-st.ensures.value in
+  record { writes = rw known.new.ensures.value w }
+
+-- The server's write loop: an accepted offer of k bytes of E's queue keeps the write invariant,
+-- the sent bytes grown by exactly those k (`writes-ack`: `server-writes-ack`, `sent-grow`).
+pub impl-ServerWrite-send-invariant_of-self {𝓁} : impl-ServerWrite-send-invariant_of-self-goal {𝓁}
+impl-ServerWrite-send-invariant_of-self known =
+  let h = known.fields_of-self.http in
+  let k = known.chunk_len-k.result in
+  let sentEq : known.borrow-put.new ≡ known.fields_of-self.sent ++ take k h.out =
+    grind (known.put.ensures.value, known.deref-2.ensures.value, known.copy-chunk.ensures.value, known.index.ensures.value,
+           known.output-2.ensures.value) in
+  let hk : k ≤ length h.out = grind (known.chunk_len-k.ensures.value, known.len-n.ensures.value, known.output.ensures.value) in
+  let w = writes-ack known.fields_of-self.auth known.fields_of-self.date known.fields_of-self.method known.fields_of-self.resp
+            h known.borrow-written.new known.written-st.result known.fields_of-self.admitted known.fields_of-self.sent k
+            known.invariant_of-self.writes hk known.written-st.ensures.value in
+  record { writes = rw sentEq w }
+
+pub impl-ServerWrite-writes-returns-clause-writes {𝓁} : impl-ServerWrite-writes-returns-clause-writes-goal {𝓁}
+impl-ServerWrite-writes-returns-clause-writes known = rw known.fields_of-self.is known.invariant_of-self.writes
 
 pub impl-ClientTls-step-acts-preserved {𝓁} : impl-ClientTls-step-acts-preserved-goal {𝓁}
 impl-ClientTls-step-acts-preserved known =

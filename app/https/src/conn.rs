@@ -15,6 +15,10 @@
 //   The client's E is opened by the driver's `submit`, after the driver has checked the peer
 //   (B2: pinning before any request byte), or the driver `abandon`s the connection.
 //   `AppData` before it breaks the connection (`Broken::AppDataBeforeHandshake`).
+// - The server's E answers its dispatched request through the core's `ServerWrite` (from
+//   `ServerRead::respond`, E's `Dispatched` phase only): the proved write loop, whose invariant is
+//   E's `server_writes` with the bytes sent `take t q`. E's own error responses (after a read
+//   failure or EOF) go through the core's `server_send`.
 // - E's output goes to TLS one chunk at a time; if TLS takes nothing (back pressure) the offer
 //   is repeated after the next `net_written`. When E closes (its response sent, or its request
 //   delivered), the adapter sends `AppClose` (close_notify).
@@ -26,7 +30,7 @@
 // configuration to a new server connection, and `give_back(conn.retire_config())` returns it
 // when that connection is over (one connection at a time).
 
-use crate::{server_send, ClientRead, ClientTls, NetIn, Sent, ServerRead};
+use crate::{server_send, ClientRead, ClientTls, NetIn, Sent, ServerRead, ServerWrite};
 pub use crate::NET_IN_MAX;
 use http1_engine::{Action as HAction, Client as HClient, Reason, Server as HServer, Step as HStep};
 use http1_types::{Request, Response};
@@ -154,8 +158,14 @@ impl Tls {
 enum Side {
     /// The server's E, reading its request.
     SReading(ServerRead),
-    /// The server's E after its read phase: responding, failed or closed.
-    SWriting(HServer),
+    /// The server's E has dispatched its request (its read phase is over: later application
+    /// data is not given to it); the driver's response comes next.
+    SDispatched(ServerRead),
+    /// The server's E answering its dispatched request: the core's proved write loop.
+    SWriting(ServerWrite),
+    /// The server's E outside the write loop (after a read failure or the peer's EOF): its own
+    /// output, an error response, is still sent.
+    SOther(HServer),
     /// The client, waiting for `HandshakeComplete` and then for the driver's `submit` (which
     /// first checks the peer: B2's pinning happens before any request byte is sent).
     CWaiting,
@@ -414,15 +424,21 @@ impl Conn {
     pub fn validation_error(&self) -> Option<&'static str> {
         self.observed().and_then(|o| o.validation_error)
     }
-    /// The bytes TLS accepted from E, in order (the core's witness).
+    /// The bytes TLS accepted from E, in order (the core's witness: `ServerWrite`'s while E
+    /// answers, a copy of it after).
     pub fn sent(&self) -> &[u8] {
-        self.sent.as_slice()
+        match &self.side {
+            Side::SWriting(w) => w.sent(),
+            _ => self.sent.as_slice(),
+        }
     }
     /// The application data admitted to E, in order: while E reads, the core's stream; after,
     /// a copy of it taken when E's read phase ended.
     pub fn admitted(&self) -> &[u8] {
         match &self.side {
             Side::SReading(r) => r.admitted(),
+            Side::SDispatched(r) => r.admitted(),
+            Side::SWriting(w) => w.admitted(),
             Side::CReading(c) => c.admitted(),
             _ => self.read_stream.as_slice(),
         }
@@ -526,16 +542,19 @@ impl Conn {
         self.pump(now);
     }
 
-    /// The server's one response to its dispatched request.
-    pub fn respond(&mut self, r: &Response, now: u64) {
+    /// The server's one response to its dispatched request: the core's `ServerRead::respond`
+    /// (E's `Dispatched` phase only), then its proved write loop.
+    pub fn respond(&mut self, r: Response, now: u64) {
         let side = core::mem::replace(&mut self.side, Side::Gone);
         match side {
-            Side::SWriting(mut http) => {
-                let st = http.respond(r);
-                self.side = Side::SWriting(http);
-                self.on_http(st, now);
-                self.pump(now);
-            }
+            Side::SDispatched(read) => match read.respond(r) {
+                Ok((w, st)) => {
+                    self.side = Side::SWriting(w);
+                    self.on_http(st, now);
+                    self.pump(now);
+                }
+                Err(read) => self.side = Side::SDispatched(read),
+            },
             other => self.side = other,
         }
     }
@@ -622,7 +641,22 @@ impl Conn {
                 self.read_stream = r.admitted().to_vec();
                 let mut http = r.into_server();
                 let st = http.eof();
-                self.side = Side::SWriting(http);
+                self.side = Side::SOther(http);
+                self.on_http(st, now);
+            }
+            Side::SDispatched(r) => {
+                self.read_stream = r.admitted().to_vec();
+                let mut http = r.into_server();
+                let st = http.eof();
+                self.side = Side::SOther(http);
+                self.on_http(st, now);
+            }
+            Side::SWriting(w) => {
+                self.read_stream = w.admitted().to_vec();
+                self.sent = w.sent().to_vec();
+                let mut http = w.into_server();
+                let st = http.eof();
+                self.side = Side::SOther(http);
                 self.on_http(st, now);
             }
             Side::CReading(c) => {
@@ -631,9 +665,9 @@ impl Conn {
                 let st = http.eof();
                 self.on_http(st, now);
             }
-            Side::SWriting(mut http) => {
+            Side::SOther(mut http) => {
                 let st = http.eof();
-                self.side = Side::SWriting(http);
+                self.side = Side::SOther(http);
                 self.on_http(st, now);
             }
             Side::CWaiting => self.side = Side::Gone,
@@ -650,41 +684,50 @@ impl Conn {
                 HAction::Dispatch(req) => {
                     self.http_dispatched = true;
                     self.request = Some(req);
-                    self.end_reading();
+                    self.end_reading(true);
                 }
                 HAction::Deliver(resp) => {
                     self.http_delivered = true;
                     self.response = Some(resp);
-                    self.end_reading();
+                    self.end_reading(false);
                 }
                 HAction::Fail(reason) => {
                     self.http_failure = Some(reason);
-                    self.end_reading();
+                    self.end_reading(false);
                 }
                 HAction::Close => {
-                    // The server's E closes after the whole response to its dispatched request
-                    // was acknowledged (E's `Responding` → `Closed`), with no E failure.
-                    if self.http_dispatched && self.http_failure.is_none() {
-                        if let Side::SWriting(_) = &self.side {
-                            self.http_responded = true;
+                    let side = core::mem::replace(&mut self.side, Side::Gone);
+                    match side {
+                        Side::SWriting(w) => {
+                            // The server's E closes after the whole response to its dispatched
+                            // request was acknowledged (E's `Responding` → `Closed`), with no E
+                            // failure.
+                            if self.http_dispatched && self.http_failure.is_none() {
+                                self.http_responded = true;
+                            }
+                            self.sent = w.sent().to_vec();
+                        }
+                        other => {
+                            self.side = other;
+                            self.end_reading(false);
+                            self.side = Side::Gone;
                         }
                     }
-                    self.end_reading();
-                    self.side = Side::Gone;
                     self.app_close(now);
                 }
             }
         }
     }
 
-    /// E leaves its read phase: the server's goes on to respond; the client's is done.
-    fn end_reading(&mut self) {
+    /// E leaves its read phase: the server's waits for its response if it dispatched, and
+    /// otherwise sends its own error response; the client's is done.
+    fn end_reading(&mut self, dispatched: bool) {
         let side = core::mem::replace(&mut self.side, Side::Gone);
         match side {
             Side::SReading(r) => {
                 self.ignored += r.pending().len();
                 self.read_stream = r.admitted().to_vec();
-                self.side = Side::SWriting(r.into_server());
+                self.side = if dispatched { Side::SDispatched(r) } else { Side::SOther(r.into_server()) };
             }
             Side::CReading(c) => {
                 self.read_stream = c.admitted().to_vec();
@@ -699,7 +742,11 @@ impl Conn {
     /// loss, PROFILE D-T9 (a)): E's output is never offered; our close_notify is sent, so the
     /// connection still closes in order.
     pub fn close_without_response(&mut self, now: u64) {
-        if let Side::SWriting(_) = &self.side {
+        let unanswered = match &self.side {
+            Side::SDispatched(_) => true,
+            _ => false,
+        };
+        if unanswered {
             self.side = Side::Gone;
         }
         self.app_close(now);
@@ -724,12 +771,19 @@ impl Conn {
             let side = core::mem::replace(&mut self.side, Side::Gone);
             let mut acts: Vec<TlsAction> = Vec::new();
             let (side, sent) = match side {
-                Side::SWriting(mut http) => {
+                Side::SWriting(mut w) => {
+                    let r = match (&mut self.tls, &self.facts) {
+                        (Tls::S(t), Some(f)) => w.send(t, f, &mut acts, now),
+                        _ => Sent::Idle,
+                    };
+                    (Side::SWriting(w), r)
+                }
+                Side::SOther(mut http) => {
                     let r = match (&mut self.tls, &self.facts) {
                         (Tls::S(t), Some(f)) => server_send(&mut http, t, f, &mut self.sent, &mut acts, now),
                         _ => Sent::Idle,
                     };
-                    (Side::SWriting(http), r)
+                    (Side::SOther(http), r)
                 }
                 Side::CReading(mut c) => {
                     let r = match &mut self.tls {

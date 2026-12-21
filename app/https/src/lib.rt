@@ -1,29 +1,33 @@
 //! F's HTTPS adapter (rattle-cat docs/PLAN-F.md §2.7 and revision 2's B8; rattle-http
-//! INTERFACES.md I3 "The HTTPS adapter"): D2's TLS engines (rattle-tls at acb9b6e) joined to E's
-//! HTTP/1.1 engines (rattle-http1 at 1216dc8), sans IO, in both roles.
+//! INTERFACES.md I3 "The HTTPS adapter"): D2's TLS engines (rattle-tls at `roadmap-m6`, d565eac)
+//! joined to E's HTTP/1.1 engines (rattle-http1 at roadmap 035478d), sans IO, in both roles.
 //!
 //! The proved core (this file):
 //!
 //! - **Read direction.** `ServerRead` / `ClientRead` hold E's engine together with the stream x
-//!   of application data admitted to it and the bytes E has not consumed. Their invariant
-//!   (`specs.SAgree` / `specs.CAgree`) is E's own twin: E's state is the one x determines
-//!   (`server_after`, `client_after`), and the pending bytes are x after what x determines E
-//!   consumes. `feed(d)` is the only way bytes reach E: it presents exactly `pending ++ d` to E's
-//!   `input` and appends d to x, so E's `input` sequence is the twin's `feed_server` (server) or,
-//!   with `ClientRead::send`'s acknowledgements interleaved, `feed_mixed` (client) over the
-//!   admitted chunks, and E's `*-step-agree` lemmas are the loop invariant (rattle-http1
-//!   HANDOFF "Next smallest useful claim"). `specs/Feed.antt` states and proves that
-//!   relation from E's theorems: `server-read-feed` (for every cutting cs of the admitted stream,
-//!   E's state and pending bytes are `feed_server (server_new auth date) [] cs`'s) and
-//!   `client-read-feed_mixed` (for every interleaving es of its chunks and acknowledgements,
-//!   `feed_mixed (client auth (CRead m []) req) [] es`'s); `agree()` exposes the invariant.
-//! - **Write direction.** `server_send` / `ClientRead::send` offer TLS one `AppSend` of exactly
-//!   the first k = min(|out|, SEND_CHUNK) bytes of E's output queue, and tell E `written(k)` only
-//!   if TLS consumed all k: then the witness `sent` grows by exactly those k bytes, and E's new
-//!   state is its twin's step on `SWritten k` / `CWritten k`; on the client those k bytes are
-//!   also the next k of the request E queued at submit (`take k (drop acked req)`), so the
-//!   accepted offers concatenate to `take acked req`. If TLS consumed 0 (back pressure)
-//!   nothing changes; any other count is `Broken` and E is told nothing.
+//!   of application data admitted to it and the bytes E has not consumed. Their invariants
+//!   (`specs.SAgree` / `specs.CAgree`) are E's own loop invariants `server_reads` /
+//!   `client_reads` (rattle-http1 `Loop.antt`, roadmap item 7) with the adapter's bound: E's
+//!   state is the one x determines (`server_after`, `client_after`), and the pending bytes are x
+//!   after what x determines E consumes. `feed(d)` is the only way bytes reach E: it presents
+//!   exactly `pending ++ d` to E's `input` and appends d to x, so each call keeps the invariant by
+//!   one application of E's `server-reads-input` / `client-reads-input`, and E's
+//!   `server-reads-feed` / `client-reads-feed_mixed` say what it means: the twin's
+//!   `feed_server` (server) or, with `ClientRead::send`'s acknowledgements interleaved
+//!   (`client-reads-ack`), `feed_mixed` (client) over the admitted chunks. `agree()` exposes the
+//!   invariant.
+//! - **Write direction.** From E's `Dispatched m`, `ServerRead::respond(r)` gives a
+//!   `ServerWrite`, whose invariant `specs.SWrites` is E's `server_writes` with the bytes TLS
+//!   accepted, `sent`, exactly the first |sent| bytes of E's queue q = `respond_queue m r date`
+//!   (`server-writes-respond`, then `server-writes-ack` and `sent-grow` at each accepted offer;
+//!   `specs/Feed.antt`). `ServerWrite::send` / `server_send` (E's own error responses) /
+//!   `ClientRead::send` offer TLS one `AppSend` of exactly the first k = min(|out|, SEND_CHUNK)
+//!   bytes of E's output queue, and tell E `written(k)` only if TLS consumed all k: then the
+//!   witness `sent` grows by exactly those k bytes, and E's new state is its twin's step on
+//!   `SWritten k` / `CWritten k`; on the client those k bytes are also the next k of the request
+//!   E queued at submit (`take k (drop acked req)`), so the accepted offers concatenate to
+//!   `take acked req`. If TLS consumed 0 (back pressure) nothing changes; any other count is
+//!   `Broken` and E is told nothing.
 //! - **D2's client run, folded** (`ClientTls`, `specs/Run.antt`): the adapter's client engine is
 //!   owned by `ClientTls`, so every `Client::step` the adapter makes (its `step`, and the
 //!   `AppSend` in its `send`) is one of its steps from `Client::new` on. Its invariant
@@ -54,12 +58,13 @@
 #![targets("x86_64-linux")]
 
 use core::marker::Model;
-use http1_engine::{Client as HClient, Server as HServer, Step as HStep};
-use http1_types::{Method, Request};
+use http1_engine::{Client as HClient, SPhase, Server as HServer, Step as HStep};
+use http1_types::{Method, Request, Response};
 use rattle_http_shared::sig::CryptoLog;
 use tls_engine::{Client as TClient, ClientConfig, ClientEntropy, HandshakeFacts, Server as TServer, Step as TStep, TlsAction, TlsEvent};
 
 ghost { use Rattle.rfc9112.specs.Engine as eng };
+ghost { use Rattle.rfc9112theorems.specs.Lemmas.Respond as resp };
 ghost { use Rattle.tls_engine.specs as tlss };
 ghost { use Rattle.fips180.specs.Sha256 as fips256 };
 ghost { use Rattle.tls_engine.types as tlstypes };
@@ -324,7 +329,8 @@ impl ServerRead {
         self.pending.as_slice()
     }
 
-    /// Ends the read phase: E's server, for its response (or its error response) and its EOF.
+    /// Ends the read phase outside the proved write loop: E's server, for its own error response
+    /// (after a read failure) and its EOF.
     #[total]
     pub fn into_server(self) -> HServer
         ensures { result ≡ self.http }
@@ -332,10 +338,137 @@ impl ServerRead {
         let ServerRead { auth, date, http, admitted, pending } = self;
         http
     }
+
+    /// E's server answers the request it dispatched: from E's `Dispatched m` (the request of
+    /// method m that the admitted stream completed), `respond(r)` queues q = `respond_queue m r
+    /// date` (r's encoding for m, or E's 500 if r cannot be sent as itself) and starts the write
+    /// invariant with nothing sent. `Err(self)`, nothing changed, unless E is `Dispatched`.
+    #[total]
+    pub fn respond(self, r: Response) -> Result<(ServerWrite, HStep), ServerRead>
+        ensures answered {
+            (w : specs.SWriting) (st : eng.Step) → result ≡ Ok (w, st)
+            → (self.http.phase ≡ eng.SDispatched w.method) × (w.resp ≡ r)
+              × ((w.http, st) ≡ eng.server_step self.http (eng.SRespond r))
+              × (w.auth ≡ self.auth) × (w.date ≡ self.date) × (w.admitted ≡ self.admitted) × (w.sent ≡ [])
+        }
+        ensures refused { (s : specs.SReading) → result ≡ Err s → s ≡ self }
+    {
+        let dispatched: Option<Method> = match self.http.phase() {
+            SPhase::Dispatched(m) => Some(*m),
+            _ => None,
+        };
+        let m = match dispatched {
+            Some(m) => m,
+            None => return Err(self),
+        };
+        let ServerRead { auth, date, mut http, admitted, pending } = self;
+        let st = http.respond(&r);
+        Ok((ServerWrite { auth, date, method: m, resp: r, http, admitted, sent: Vec::new() }, st))
+    }
+}
+
+// ---- The server's write side
+
+/// E's server answering the request it dispatched, with the response `resp` it was given, the
+/// admitted stream that completed that request, and the bytes TLS accepted (`sent`).
+/// Invariant `specs.SWrites`: E's `server_writes` at t = |sent| (E is `responding` with t bytes
+/// of q = `respond_queue method resp date` acknowledged), `sent` is `take t q`, and the admitted
+/// stream completes a request of `method`.
+#[derive(Drop)]
+pub struct ServerWrite {
+    auth: Vec<u8>,
+    date: Vec<u8>,
+    method: Method,
+    resp: Response,
+    http: HServer,
+    admitted: Vec<u8>,
+    sent: Vec<u8>,
+    ghost writes: { specs.SWrites auth date method resp http admitted sent },
+}
+
+impl Model for ServerWrite {
+    ghost Value = { specs.SWriting };
+    ghost ServerWrite = { λ auth date method resp http admitted sent. specs.swriting auth date method resp http admitted sent };
+}
+
+impl ServerWrite {
+    /// Offers TLS the first k = min(|out|, SEND_CHUNK) bytes of E's queue as one `AppSend` and,
+    /// only if TLS consumed all k, tells E `written(k)`: then `sent` grows by exactly those k bytes
+    /// (and stays `take |sent| q`, the invariant). TLS's actions are appended to `acts`.
+    #[partial]
+    pub fn send(&mut self, tls: &mut TServer, hs: &HandshakeFacts, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures accepted {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
+            → (0 < k) × (k ≡ min (length self.old.http.out) specs.SEND_CHUNK)
+              × (self.new.sent ≡ self.old.sent ++ take k self.old.http.out)
+              × ((self.new.http, st) ≡ eng.server_step self.old.http (eng.SWritten k))
+              × (self.new.auth ≡ self.old.auth) × (self.new.date ≡ self.old.date) × (self.new.method ≡ self.old.method)
+              × (self.new.resp ≡ self.old.resp) × (self.new.admitted ≡ self.old.admitted)
+        }
+        ensures idle { result ≡ specs.Idle → (self.old.http.out ≡ []) × (self.new ≡ self.old) }
+        ensures blocked { result ≡ specs.Blocked → self.new ≡ self.old }
+        ensures broken { result ≡ specs.Broken → self.new ≡ self.old }
+    {
+        let n = self.http.output().len();
+        if n == 0 {
+            return Sent::Idle;
+        }
+        let k = chunk_len(n);
+        let chunk = copy(&self.http.output()[..k]);
+        let TStep { consumed, actions } = tls.step(TlsEvent::AppSend(&chunk), now);
+        'acts: for a in actions {
+            acts.push(a);
+        }
+        if consumed == 0 {
+            return Sent::Blocked;
+        }
+        if consumed != k {
+            return Sent::Broken;
+        }
+        put(&mut self.sent, &chunk);
+        let st = self.http.written(k);
+        Sent::Accepted(k, st)
+    }
+
+    /// The write invariant, for callers' proofs.
+    #[total]
+    pub fn writes(&self)
+        ensures writes {
+            specs.SWrites self.now.auth self.now.date self.now.method self.now.resp self.now.http self.now.admitted self.now.sent
+        }
+    {
+        let ServerWrite { auth, date, method, resp, http, admitted, sent } = self;
+    }
+
+    /// The bytes TLS accepted from E: the first |sent| of its queue.
+    #[total]
+    pub fn sent(&self) -> &[u8]
+        ensures { result.now ≡ self.now.sent }
+    {
+        self.sent.as_slice()
+    }
+
+    /// The admitted stream that completed the request this answers.
+    #[total]
+    pub fn admitted(&self) -> &[u8]
+        ensures { result.now ≡ self.now.admitted }
+    {
+        self.admitted.as_slice()
+    }
+
+    /// Ends the write loop (the peer's EOF before E closed): E's server.
+    #[total]
+    pub fn into_server(self) -> HServer
+        ensures { result ≡ self.http }
+    {
+        let ServerWrite { auth, date, method, resp, http, admitted, sent } = self;
+        http
+    }
 }
 
 /// Offers TLS the first k = min(|out|, SEND_CHUNK) bytes of E's server output as one `AppSend`
 /// and, only if TLS consumed all k, tells E `written(k)`. TLS's actions are appended to `acts`.
+/// For E's own error responses (after a read failure or EOF), outside `ServerWrite`'s loop.
 #[partial]
 pub fn server_send(http: &mut HServer, tls: &mut TServer, hs: &HandshakeFacts, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
     ensures accepted {

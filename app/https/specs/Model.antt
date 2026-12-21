@@ -1,13 +1,14 @@
 -- The model of cat_https's contracts (rattle-cat docs/PLAN-F.md §2.7; rattle-http
--- INTERFACES.md I3 "The HTTPS adapter"): what E's engines have read while the adapter feeds
--- them TLS application data, as E's own twin states it (rattle-http1 `rfc9112/theorems`,
--- Agree.antt, AgreeClient.antt, Mixed.antt), and the adapter's send outcome.
+-- INTERFACES.md I3 "The HTTPS adapter"): what E's engines have read and written while the adapter
+-- feeds them TLS application data and offers their output to TLS, as E's own loop invariants
+-- state it (rattle-http1 `rfc9112/theorems`, Loop.antt: `server_reads`, `client_reads`,
+-- `server_writes`; roadmap item 7), and the adapter's send outcome.
 
-from RattleGenerated.Prelude use List, ℕ, drop, length, ◌≡◌, ◌≤◌
-from Rattle.rfc9112.specs.Message use Method
+from RattleGenerated.Prelude use List, ℕ, drop, length, take, ◌≡◌, ◌≤◌
+from Rattle.rfc9112.specs.Message use Method, ReqComplete, Request, Response, parse_request
 from Rattle.rfc9112.specs.Engine use Client, Server, Step
-from Rattle.rfc9112theorems.specs.Lemmas.Agree use cons_of, server_after
-from Rattle.rfc9112theorems.specs.Lemmas.AgreeClient use ccons_of, client_after
+from Rattle.rfc9112theorems.specs.Lemmas.Loop use client_reads, server_reads, server_writes
+from Rattle.rfc9112theorems.specs.Lemmas.Respond use respond_queue
 
 -- At most this many bytes of application data are admitted to one HTTP engine: E's head limit
 -- (8,192) and largest body (65,536), with room for one more TLS record (16,384) and slack. E
@@ -23,22 +24,35 @@ NET_IN_MAX = 34314
 abbrev pub SEND_CHUNK : ℕ
 SEND_CHUNK = 16384
 
--- **The server's read invariant.** E's server, opened with `auth` and `date`, is the state that
--- the admitted stream x determines (E's T-AGREE: `server_after`), and the bytes it has not
--- consumed are exactly the rest of x after what x determines it consumes. By E's
--- `server-agree`, this is `feed_server (server_new auth date) [] cs` for every cutting cs of x.
+-- **The server's read invariant**: E's `server_reads` (Loop.antt) with the adapter's bound. E's
+-- server, opened with `auth` and `date`, is the state that the admitted stream x determines
+-- (`server_after`), and the bytes it has not consumed are exactly the rest of x after what x
+-- determines it consumes; by E's `server-reads-feed` this is `feed_server (server_new auth date)
+-- [] cs` for every cutting cs of x.
 abbrev pub SAgree : List ℕ → List ℕ → Server → List ℕ → List ℕ → Type 0
-SAgree auth date h x pending =
-    (h ≡ server_after auth date x) × (pending ≡ drop (cons_of auth x) x) × (length x ≤ ADMIT_MAX)
+SAgree auth date h x pending = server_reads auth date h x pending × (length x ≤ ADMIT_MAX)
 
--- **The client's invariant** (E's Mixed.antt, `MixP`'s state): E's client, after submitting a
--- request of method m whose encoding is `req`, with `acked` bytes of it acknowledged, is the
--- state that the admitted response stream x determines with the rest of `req` still queued
--- (`client_after`), and the unconsumed bytes are the rest of x.
+-- **The client's invariant**: E's `client_reads` (Loop.antt) with the adapter's bound. E's
+-- client, after submitting a request of method m whose encoding is `req`, with `acked` bytes of
+-- it acknowledged, is the state that the admitted response stream x determines with the rest of
+-- `req` still queued (`client_after`), and the unconsumed bytes are the rest of x; by E's
+-- `client-reads-feed_mixed` this is the twin's `feed_mixed` over the adapter's own calls.
 abbrev pub CAgree : List ℕ → Method → List ℕ → ℕ → Client → List ℕ → List ℕ → Type 0
-CAgree auth m req acked h x pending =
-    (h ≡ client_after auth m (drop acked req) x) × (pending ≡ drop (ccons_of m x) x)
-      × (acked ≤ length req) × (length x ≤ ADMIT_MAX)
+CAgree auth m req acked h x pending = client_reads auth m req acked h x pending × (length x ≤ ADMIT_MAX)
+
+-- A request of method m that the stream x completes (the one E dispatched:
+-- `server-reads-dispatch`, `server-reads-dispatched`).
+abbrev pub Completes : List ℕ → List ℕ → Method → Type 0
+Completes auth x m = (q : Request) × (n : ℕ) × (parse_request auth x ≡ ReqComplete q n) × (q.method ≡ m)
+
+-- **The server's write invariant**: E's `server_writes` (Loop.antt) at t = |sent|, the bytes TLS
+-- accepted being exactly the first t of E's queue q = `respond_queue m r date` (r's encoding for
+-- the method m, or E's 500), and the admitted stream x completing a request of method m.
+abbrev pub SWrites : List ℕ → List ℕ → Method → Response → Server → List ℕ → List ℕ → Type 0
+SWrites auth date m r h x sent =
+    server_writes auth date m r h (length sent)
+      × (sent ≡ take (length sent) (respond_queue m r date))
+      × Completes auth x m
 
 -- `ServerRead` as contracts see it.
 pub record SReading : Type 0 where
@@ -50,6 +64,19 @@ pub record SReading : Type 0 where
 
 abbrev pub sreading : List ℕ → List ℕ → Server → List ℕ → List ℕ → SReading
 sreading a d h x p = record { auth = a; date = d; http = h; admitted = x; pending = p }
+
+-- `ServerWrite` as contracts see it.
+pub record SWriting : Type 0 where
+  pub auth : List ℕ
+  pub date : List ℕ
+  pub method : Method
+  pub resp : Response
+  pub http : Server
+  pub admitted : List ℕ
+  pub sent : List ℕ
+
+abbrev pub swriting : List ℕ → List ℕ → Method → Response → Server → List ℕ → List ℕ → SWriting
+swriting a d m r h x s = record { auth = a; date = d; method = m; resp = r; http = h; admitted = x; sent = s }
 
 -- `ClientRead` as contracts see it.
 pub record CReading : Type 0 where

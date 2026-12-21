@@ -611,7 +611,7 @@ impl HttpsServer {
                             status: resp.status,
                             body_sha256: sha256_hex(resp.body.as_slice()),
                         });
-                        l.conn.respond(&resp, now);
+                        l.conn.respond(resp, now);
                     }
                     None => finished = true,
                 }

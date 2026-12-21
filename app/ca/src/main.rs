@@ -305,7 +305,7 @@ fn main() -> u8 {
                             l.injected_loss = true;
                             l.conn.close_without_response(now);
                         } else {
-                            l.conn.respond(&r, now);
+                            l.conn.respond(r, now);
                         }
                     }
                     None => finished = true,

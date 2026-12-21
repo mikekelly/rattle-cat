@@ -422,6 +422,56 @@ F_BUGS_RUN = {
 
 BUGS.update(F_BUGS_RUN)
 
+# The HTTPS adapter's loops and observations (roadmap items 7 and 6 for F; HANDOFF items 6, 8, 9;
+# R-APP), in `cat_https` (plant, then `bazel run //app/https:cat_https.dev`).
+F_HTTPS = "app/https/src/lib.rt"
+F_BUGS_HTTPS = {
+    "f40": ("The server's write loop records the offered bytes as sent before TLS accepted them (also on "
+            "back pressure, when E is told nothing)",
+            [(F_HTTPS, "        let TStep { consumed, actions } = tls.step(TlsEvent::AppSend(&chunk), now);\n"
+                       "        'acts: for a in actions {\n"
+                       "            acts.push(a);\n"
+                       "        }\n"
+                       "        if consumed == 0 {\n"
+                       "            return Sent::Blocked;\n"
+                       "        }\n"
+                       "        if consumed != k {\n"
+                       "            return Sent::Broken;\n"
+                       "        }\n"
+                       "        put(&mut self.sent, &chunk);\n",
+                       "        put(&mut self.sent, &chunk);\n"
+                       "        let TStep { consumed, actions } = tls.step(TlsEvent::AppSend(&chunk), now);\n"
+                       "        'acts: for a in actions {\n"
+                       "            acts.push(a);\n"
+                       "        }\n"
+                       "        if consumed == 0 {\n"
+                       "            return Sent::Blocked;\n"
+                       "        }\n"
+                       "        if consumed != k {\n"
+                       "            return Sent::Broken;\n"
+                       "        }\n")]),
+    "f41": ("`ServerRead::respond` answers whatever E's phase (as a GET), not only a dispatched request",
+            [(F_HTTPS, "            SPhase::Dispatched(m) => Some(*m),\n            _ => None,\n",
+                       "            _ => Some(Method::Get),\n")]),
+    "f42": ("The server's read loop gives E only the new chunk, dropping the bytes E had not consumed",
+            [(F_HTTPS, "        let inp = joined(&self.pending, d);\n"
+                       "        let st = self.http.input(&inp);\n"
+                       "        put(&mut self.admitted, d);\n"
+                       "        self.pending = dropped(&inp, st.consumed);\n"
+                       "        Some(st)\n"
+                       "    }\n\n"
+                       "    /// The admitted stream.\n",
+                       "        let inp = copy(d);\n"
+                       "        let st = self.http.input(&inp);\n"
+                       "        put(&mut self.admitted, d);\n"
+                       "        self.pending = dropped(&inp, st.consumed);\n"
+                       "        Some(st)\n"
+                       "    }\n\n"
+                       "    /// The admitted stream.\n")]),
+}
+
+BUGS.update(F_BUGS_HTTPS)
+
 
 def patched(n):
     _, patches = BUGS[n]

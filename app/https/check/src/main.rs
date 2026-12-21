@@ -242,7 +242,7 @@ fn run_with(w: &mut World, max: usize, cut: Option<usize>, req_cut: Option<usize
             moved = true;
         }
         if let Some(r) = server.take_request() {
-            server.respond(&response(w.body.as_slice()), NOW);
+            server.respond(response(w.body.as_slice()), NOW);
             got_request = Some(r);
             if let Some(c) = cut {
                 left = Some(c);
