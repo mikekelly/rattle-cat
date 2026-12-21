@@ -24,7 +24,7 @@ use trail::{call_code, kind_of, post, pre, Pre};
 use cat_acme::acme::{transition, AcmeRequest, Input, Operation, Principal as APrincipal, Validity};
 use cat_acme::{
     AccountId, AuthzId, CertId, ChallengeId, Completion, Config, Csr, CsrError, Decision, Effect,
-    HttpReply, OpId, OpInput, OrderId, Outcome, Policy, Problem, Profile, Resource, SignAuthorization, SignError, State,
+    HttpReply, OpId, OpInput, OrderId, OrderStatus, Outcome, Policy, Problem, Profile, Resource, SignAuthorization, SignError, State,
 };
 use cat_auth::{authenticate, Payload, Payloads, Principal, Refusal, Route, Target};
 use cat_jose_api::{Jose, KeyLookup, ProtectedNonce};
@@ -564,6 +564,22 @@ impl Ca {
         self.refusal
     }
 
+    /// I-6 (rattle-http THEOREM.md): C's committed DER for the order whose certificate is k, with
+    /// the history refinement from the accepted finalize, through the stored request and the
+    /// signer's execution, to the commit (`committed_der`, `specs.I6`).
+    pub fn committed(&self, k: usize) -> Option<&[u8]>
+        ensures {
+            elim self.now.core [
+              None ↦ ⊤
+            | Some c ↦ elim result [ None ↦ ⊤ | Some d ↦ specs.I6 c.pair.cfg c.pair.acme c.pair.signer.3 k d.now ] ]
+        }
+    {
+        match &self.core {
+            Some(c) => committed_der(c, k),
+            None => None,
+        }
+    }
+
     /// The committed DER of certificate k (the DER store's, `cert_der`).
     pub fn der(&self, k: usize) -> Option<&[u8]> {
         match &self.core {
@@ -1029,6 +1045,52 @@ fn cert_der(core: &Core, k: usize) -> Option<&[u8]>
         Some(c) => Some(c.der()),
         None => None,
     }
+}
+
+/// I-6: C's committed DER for the order whose certificate is k (the store entry of H5), given only
+/// for a certificate whose order is `valid`, names k as its certificate, and is its operation's
+/// order (each is so in every run; checked here, fail closed). From the core's history (`reach`),
+/// A's laws and the DER store (`der`), it is B's `encode_cert` of the preparation the signer
+/// checked against the order's reservation, which A built from the stored request of the accepted
+/// finalize, with the one ok production record's signature (`specs.i6`).
+fn committed_der(core: &Core, k: usize) -> Option<&[u8]>
+    ensures {
+        elim result [ None ↦ ⊤ | Some d ↦ specs.I6 core.now.pair.cfg core.now.pair.acme core.now.pair.signer.3 k d.now ]
+    }
+{
+    let s = &core.pair.acme;
+    let x = match cat_acme::view::stored(s, CertId { ix: k }) {
+        Some(x) => x,
+        None => return None,
+    };
+    let j = match cat_acme::view::order(s, x.order) {
+        Some(j) => j,
+        None => return None,
+    };
+    match j.status {
+        OrderStatus::Valid => {}
+        _ => return None,
+    }
+    match j.cert {
+        Some(c) => {
+            if c.ix != k {
+                return None;
+            }
+        }
+        None => return None,
+    }
+    let o = match j.op {
+        Some(o) => o,
+        None => return None,
+    };
+    let p = match cat_acme::view::op(s, o) {
+        Some(p) => p,
+        None => return None,
+    };
+    if p.order.ix != x.order.ix {
+        return None;
+    }
+    cert_der(core, k)
 }
 
 fn csr_of(csrs: &[Option<VerifiedCsr>], op: OpId) -> Option<&VerifiedCsr> {

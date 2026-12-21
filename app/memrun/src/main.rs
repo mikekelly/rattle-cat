@@ -30,6 +30,8 @@
 //! - `validate run|other`: the last downloaded chain through B's `validate_server` for
 //!   `example.test`, under this run's root or another bootstrap's: `valid` or `refused KIND`.
 //! - `der K`: `der K FINGERPRINT` of the CA's committed DER (SHA-256, hex).
+//! - `committed K`: `committed K FINGERPRINT` of C's committed DER for the order whose certificate
+//!   is K (`Ca::committed`, I-6), or `committed K none`.
 //! - `policy`: the CA's launched policy (`Ca::policy`), `policy approve` or `policy deny`.
 //! - `trace`: the last dispatch's authentication refusal (`Ca::refusal`, `none` if there was
 //!   none) and its trace of `transition` calls (`Ca::calls`), as `trace refusal=NAME calls=C,C,…`
@@ -721,6 +723,20 @@ impl<J: Jose> World<J> {
             cat_wire::text::push_decimal(out, c.signer_runs);
             out.extend_from_slice(b" leaves=");
             cat_wire::text::push_decimal(out, c.leaves);
+            return true;
+        }
+        if cmd == b"committed" {
+            let k = match arg(1).and_then(decimal) { Some(n) => n as usize, None => return false };
+            out.extend_from_slice(b"committed ");
+            cat_wire::text::push_decimal(out, k as u64);
+            out.push(b' ');
+            match self.ca.committed(k) {
+                Some(d) => {
+                    let d = copy(d);
+                    fingerprint(out, d.as_slice());
+                }
+                None => out.extend_from_slice(b"none"),
+            }
             return true;
         }
         if cmd == b"policy" {

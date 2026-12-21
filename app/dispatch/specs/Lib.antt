@@ -6,11 +6,13 @@ pub mod Lemmas
 pub mod Trail
 pub mod Obs
 pub mod Run
+pub mod Issue
 
 pub from Rattle.cat_dispatch.specs.Dispatch use *
 pub from Rattle.cat_dispatch.specs.Trail use *
 pub from Rattle.cat_dispatch.specs.Obs use *
 pub from Rattle.cat_dispatch.specs.Run use *
+pub from Rattle.cat_dispatch.specs.Issue use *
 pub use Rattle.cat_acme_twin.specs.State as st
 pub use Rattle.cat_acme_twin.specs.Op as op
 pub use Rattle.cat_acme_twin.specs.Acme as acme

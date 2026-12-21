@@ -47,6 +47,11 @@ from Rattle.cat_dispatch.specs.Run use Reach, reach-boot, reach-step, reach-sign
 from Rattle.cat_acme_twin.specs.Op use SignerRun, SignerDrop
 from std.Path use subst
 from Rattle.cat_dispatch.crate.needs use sort-returns-clause-reach-goal, settle-invariant_of-result-2-goal, execute-invariant_of-result-in-Dropped-2-goal
+from Rattle.cat_dispatch.crate.needs use committed_der-returns-goal
+from Rattle.cat_dispatch.specs.Issue use opt-i6
+from Rattle.cat_acme_laws.specs.Link use is_valid
+from Rattle.cat_acme_twin.specs.State use OpId, Op
+from RattleGenerated.Prelude use true
 
 pub ruleset default_tactic = (auto, with_lists, append-nil, append_assoc, nonce_count-append, count_issued-le, count_boot-le, count_invoked-le, count_ok-le)
 
@@ -382,3 +387,24 @@ sort-returns-clause-reach known = λ cfg r.
           | inr v ↦ v.sort-in-Some.ensures.reach cfg
               (reach-signer cfg known.args.s.old v.borrow-decline.new (SignerDrop w.in-Sign.field-0) [] v.decline.result
                  v.decline.ensures.value r) ] ] ]
+
+-- I-6 (`committed_der`): the runtime checks find the certificate k, its order j (valid, with
+-- certificate k) and j's operation (whose order is j); the DER store gives B's DER; the core's
+-- history gives the laws (`specs.i6`).
+pub committed_der-returns {𝓁} : committed_der-returns-goal {𝓁}
+committed_der-returns known =
+  let hx : get_elem? known.args.core.now.pair.acme.store known.args.k ≡ Some known.in-Some.field-0.now =
+    grind (known.stored.ensures.value, known.in-Some.is) in
+  let hj : get_elem? known.args.core.now.pair.acme.orders known.in-Some.field-0.now.order.ix ≡ Some known.in-Some-order.field-0.now =
+    grind (known.order.ensures.value, known.in-Some-order.is, known.fields_of-x.is) in
+  let hv : is_valid known.in-Some-order.field-0.now.status ≡ true = grind (known.fields_of-j.is, known.in-Valid.is) in
+  let hc : known.in-Some-order.field-0.now.cert ≡ Some (record { ix = known.args.k }) =
+    grind (known.fields_of-j.is, known.in-Some-cert.is, known.fields_of-c.is, known.if-ix-k.is) in
+  let hl : (o : OpId) (p : Op) → known.in-Some-order.field-0.now.op ≡ Some o
+           → get_elem? known.args.core.now.pair.acme.ops o.ix ≡ Some p → p.order.ix ≡ known.in-Some.field-0.now.order.ix = λ o p ho hp.
+    grind (ho, hp, known.fields_of-j.is, known.in-Some-op.is, known.op.ensures.value, known.in-Some-op-2.is,
+           known.fields_of-p.is, known.fields_of-p-order.is, known.fields_of-x-order.is, known.fields_of-x.is,
+           known.if-ix-ix.is) in
+  opt-i6 (λ d. d.now) known.cert_der.result known.args.core.now.pair.cfg known.args.core.now.pair.acme
+    known.args.core.now.pair.signer.3 known.args.k known.in-Some.field-0.now known.in-Some-order.field-0.now
+    known.ranges.core-invariant.reach hv hc hx hj hl known.cert_der.ensures.value

@@ -6,6 +6,7 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 rattle_library(
     name = "cat_dispatch",
     deps = [
+        "//acme/laws:cat_acme_laws",
         "//acme/model:cat_acme",
         "//acme/twin:cat_acme_twin",
         "//app/auth:cat_auth",

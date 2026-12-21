@@ -74,6 +74,7 @@ SCENARIOS = {
         ("order 0", VALID),
         ("cert 0", "200 nonce=yes chain=2 leaf=@der0"),
         ("der 0", "der 0 @der0"),
+        ("committed 0", "committed 0 @der0"),
         ("validate run", "valid"),
         ("counters 0", "counters 0 1/1/1/1/1/1 transitions=12 next_serial=3 issued=4 stored=1"),
     ]),
@@ -270,11 +271,14 @@ SCENARIOS["client_success"] = ("approve valid none", [
     ("client", CLIENT_OK + " finalize:200 cert:200 => installed leaf=@fp der-match=yes"),
     ("counters 0", "counters 0 1/1/1/1/1/1 transitions=11 next_serial=3 issued=4 stored=1"),
     ("der 0", "der 0 @fp"),
+    ("committed 0", "committed 0 @fp"),
+    ("committed 1", "committed 1 none"),
 ])
 SCENARIOS["client_deny"] = ("deny valid none", [
     ("client", CLIENT_OK + " finalize:403 => stop denied"),  # T5-deny: final, nothing installed
     ("counters 0", "counters 0 0/0/0/0/0/0 transitions=8 next_serial=2 issued=3 stored=0"),
     ("der 0", "der 0 none"),
+    ("committed 0", "committed 0 none"),
 ])
 SCENARIOS["client_lost_reply"] = ("approve valid response_delivery", [
     # T5-lost: exactly the recovery sequence after the lost finalize reply, never another

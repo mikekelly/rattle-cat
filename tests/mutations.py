@@ -354,6 +354,13 @@ F_BUGS_RUN = {
                       "    }\n",
                       "fn step_at(core: Core, transitions: &mut u64, input: Input, now: u64)\n"
                       "    -> (Core, Vec<Effect>, Outcome, u64, Option<SerialAlloc>)\n")]),
+    "f25": ("I-6: C's committed DER given for a certificate whose order is not `valid` (the status "
+            "check dropped from `committed_der`)",
+            [(F_DISP, "    match j.status {\n        OrderStatus::Valid => {}\n        _ => return None,\n    }\n", "")]),
+    "f26": ("I-6: C's committed DER given for a certificate whose order is not its operation's order "
+            "(the order check dropped from `committed_der`)",
+            [(F_DISP, "    if p.order.ix != x.order.ix {\n        return None;\n    }\n    cert_der(core, k)\n",
+                      "    let _ = p;\n    cert_der(core, k)\n")]),
 }
 
 BUGS.update(F_BUGS_RUN)

@@ -1,0 +1,130 @@
+-- I-6 at the dispatcher (rattle-http THEOREM.md I-6; rattle-cat docs/HANDOFF.md "First open proof
+-- obligations" 2 (b)): the history refinement from the authenticated finalize, through the stored
+-- CSR and the signer's execution, to the commit. From the CA's history (`Reach`, Run.antt), A's
+-- laws (acme/laws: H1, H5, H7, H7-history) and the DER store relation (`DerInv`, Dispatch.antt),
+-- for a certificate k of a valid order whose certificate is k, with B's DER d for it.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, None, Option, Some, Ok, [], ℕ, ◌≡◌, ◌<◌, ◌≤◌, ◌∷◌, true, false, ⊤
+from native.List use get_elem?
+from std.Path use refl, sym, ap, subst, ◌∙◌
+from Rattle.cat_acme_twin.specs.State use
+    Config, State, Stored, Order, OpId, Op, Reservation, SignRecord, Approve, ApprovedLeafProfile, key_in
+from Rattle.cat_acme_twin.specs.Op use PolicyResult, reservation_of, actions, successes
+from Rattle.cat_acme_twin.specs.Acme use
+    Event, OpIn, Request, ByAccount, Finalize, bootstrap, run, known_keys
+from Rattle.cat_acme_laws.specs.Laws use H1, H5, H7, H7-history
+from Rattle.cat_acme_laws.specs.Sound use Committed5
+from Rattle.cat_acme_laws.specs.Link use is_valid
+from Rattle.cat_acme_laws.specs.Request use window_of
+from Rattle.cat_acme_laws.specs.Inv1 use oid
+from Rattle.cat_signer.specs use Info, prepared_for
+from Rattle.cat_dispatch.specs.Dispatch use Issued
+from Rattle.cat_dispatch.specs.Run use Decides, Reach
+use Rattle.pki_spec.specs.X509 as x509
+
+-- C's committed DER for order j (the store entry of H5), as THEOREM.md I-6 states it.
+abbrev pub I6 : Config → State → Info → ℕ → List ℕ → Type 0
+I6 cfg s i k d =
+  -- the certificate k, of a valid order whose certificate is k
+  (x : Stored) × (get_elem? s.store k ≡ Some x)
+  × (j : Order) × (get_elem? s.orders x.order.ix ≡ Some j) × (is_valid j.status ≡ true)
+  × (j.cert ≡ Some (record { ix = k }))
+  -- the order's one operation and its reservation, whose TBS the certificate holds
+  × (o : OpId) × (j.op ≡ Some o) × (p : Op) × (get_elem? s.ops o.ix ≡ Some p)
+  × (r : Reservation) × (p.reservation ≡ Some r) × (x.cert.tbs ≡ r.tbs)
+  -- the five counters, each 1
+  × (p.emitted ≡ 1) × (actions (oid o.ix) s.history ≡ 1) × (successes (oid o.ix) s.records ≡ 1) × (p.signatures ≡ 1)
+  × (p.commits ≡ 1)
+  -- the signer's one ok production record of o, for r's TBS, with the committed signature
+  × (e : ℕ) × (rec : SignRecord) × (get_elem? s.records e ≡ Some rec) × (rec.op ≡ o) × (rec.ok ≡ true)
+  × (rec.tbs ≡ r.tbs) × (rec.sig ≡ x.cert.sig)
+  -- the stored request: approved; its CSR's DER is the finalize payload's, its names the order's,
+  -- its key unknown to C at acceptance (and now); the reservation is built from it
+  -- (`reservation_of`: r.tbs is A's `prepare_leaf` of r.csr at r.serial)
+  × (p.decision ≡ Some (Approve ApprovedLeafProfile)) × (p.request.csr.der ≡ p.payload_der)
+  × (p.request.csr.names ≡ j.names) × (j.account ≡ p.request.account)
+  × (key_in p.request.csr.public (known_keys s) ≡ false)
+  × (r ≡ reservation_of p r.serial (window_of r.tbs))
+  -- B's DER: `encode_cert` of the preparation that the signer checked against r.tbs under the
+  -- bootstrap intermediate, with the committed signature
+  × (c : Issued) × (d ≡ x509.encode_cert c.1.0 87 c.2) × (x.cert.sig ≡ c.2) × prepared_for r.tbs c.1 i
+  -- the history: from the bootstrap state of this run's keys, events among which are the accepted
+  -- finalize that created o (by o's account, for its order, with the payload's DER and the stored
+  -- CSR) and, after it, the approving `PolicyResult` for o; every `PolicyResult` decides by the
+  -- configured policy
+  × (root inter leaf ider : List ℕ) × (s0 : State) × (bootstrap cfg root inter leaf ider ≡ Some s0)
+  × (es : List Event) × (run cfg s0 es ≡ s) × Decides cfg.policy es
+  × (n : ℕ) × (ev : Event) × (get_elem? es n ≡ Some ev)
+  × (ev.input ≡ Request (record { principal = ByAccount p.request.account; operation = Finalize p.order p.payload_der })
+                       (Some (Ok p.request.csr)))
+  × (n2 : ℕ) × (ev2 : Event) × (get_elem? es n2 ≡ Some ev2) × (n < n2)
+  × (ev2.input ≡ OpIn (PolicyResult (oid o.ix) (Approve ApprovedLeafProfile)))
+
+-- I-6 over `run` from the bootstrap state.
+pub i6-run : (cfg : Config) (root inter leaf ider : List ℕ) (s0 : State) (es : List Event)
+  → bootstrap cfg root inter leaf ider ≡ Some s0 → Decides cfg.policy es
+  → (i : Info) (k : ℕ) (d : List ℕ) (x : Stored) (j : Order) (c : Issued)
+  → is_valid j.status ≡ true → j.cert ≡ Some (record { ix = k })
+  → d ≡ x509.encode_cert c.1.0 87 c.2 → x.cert.sig ≡ c.2 → prepared_for x.cert.tbs c.1 i
+  → get_elem? (run cfg s0 es).store k ≡ Some x → get_elem? (run cfg s0 es).orders x.order.ix ≡ Some j
+  → ((o : OpId) (p : Op) → j.op ≡ Some o → get_elem? (run cfg s0 es).ops o.ix ≡ Some p → p.order.ix ≡ x.order.ix)
+  → I6 cfg (run cfg s0 es) i k d
+i6-run cfg root inter leaf ider s0 es b dec i k d x j c hv hc hd hs hp hx hj hl =
+  let c5 : Committed5 (run cfg s0 es) x.order.ix j = H5 cfg root inter leaf ider s0 es b x.order.ix j hj hv in
+  let kk : c5.8.ix ≡ k = grind only (c5.9, hc) in
+  let st : get_elem? (run cfg s0 es).store k
+           ≡ Some (record { order = record { ix = x.order.ix }; cert = record { tbs = c5.6.tbs; sig = c5.10 } }) =
+    subst (λ n. get_elem? (run cfg s0 es).store n
+                ≡ Some (record { order = record { ix = x.order.ix }; cert = record { tbs = c5.6.tbs; sig = c5.10 } })) kk c5.11 in
+  let xe : x ≡ record { order = record { ix = x.order.ix }; cert = record { tbs = c5.6.tbs; sig = c5.10 } } =
+    grind only (hx, st) in
+  let tb : x.cert.tbs ≡ c5.6.tbs = ap (λ y. y.cert.tbs) xe in
+  let sg : x.cert.sig ≡ c5.10 = ap (λ y. y.cert.sig) xe in
+  let h1 = H1 cfg root inter leaf ider s0 es b c5.0.ix c5.2 c5.3 in
+  let em : c5.2.emitted ≡ 1 = omega only (h1.0, h1.1, h1.2, h1.3, h1.4, c5.5) in
+  let h7 = H7 cfg root inter leaf ider s0 es b c5.0.ix c5.2 c5.3 em in
+  let hh = H7-history cfg root inter leaf ider s0 es b c5.0.ix c5.2 c5.3 em in
+  let po : c5.2.order.ix ≡ x.order.ix = hl c5.0 c5.2 c5.1 c5.3 in
+  (x, hx, j, hj, hv, hc, c5.0, c5.1, c5.2, c5.3, c5.6, c5.7, tb,
+   em, omega only (h1.0, h1.1, h1.2, h1.3, h1.4, c5.5), omega only (h1.0, h1.1, h1.2, h1.3, h1.4, c5.5),
+   omega only (h1.0, h1.1, h1.2, h1.3, h1.4, c5.5), c5.5,
+   c5.12, c5.13, c5.14, c5.15, c5.16, c5.17, grind only (c5.18, sg),
+   h7.0, h7.1, grind only (h7.2.1, h7.2.2, hj, po), grind only (h7.2.1, h7.2.3, hj, po), h7.3,
+   grind only (h7.4.1, h7.4.2, c5.7),
+   c, hd, hs, subst (λ t. prepared_for t c.1 i) tb hp,
+   root, inter, leaf, ider, s0, b, es, refl, dec,
+   hh.0, hh.1, hh.2, hh.3, hh.7, hh.8, hh.9, hh.10, hh.11)
+
+-- I-6 of a state that the CA reached (its history, `Reach`), for the certificate k of a valid order
+-- whose certificate is k and which is its operation's order, with B's DER d of the DER store.
+pub i6 : (cfg : Config) (s : State) (i : Info) (k : ℕ) (d : List ℕ) (x : Stored) (j : Order) (c : Issued)
+  → Reach cfg s
+  → is_valid j.status ≡ true → j.cert ≡ Some (record { ix = k })
+  → d ≡ x509.encode_cert c.1.0 87 c.2 → x.cert.sig ≡ c.2 → prepared_for x.cert.tbs c.1 i
+  → get_elem? s.store k ≡ Some x → get_elem? s.orders x.order.ix ≡ Some j
+  → ((o : OpId) (p : Op) → j.op ≡ Some o → get_elem? s.ops o.ix ≡ Some p → p.order.ix ≡ x.order.ix)
+  → I6 cfg s i k d
+i6 cfg s i k d x j c r hv hc hd hs hp =
+  subst (λ t. get_elem? t.store k ≡ Some x → get_elem? t.orders x.order.ix ≡ Some j
+              → ((o : OpId) (p : Op) → j.op ≡ Some o → get_elem? t.ops o.ix ≡ Some p → p.order.ix ≡ x.order.ix)
+              → I6 cfg t i k d)
+    r.7 (i6-run cfg r.0 r.1 r.2 r.3 r.4 r.6 r.5 r.8 i k d x j c hv hc hd hs hp)
+
+-- `committed_der`'s step: the DER store's answer for k (`cert_der`), whatever form its result
+-- takes, gives I-6 for the certificate k that the runtime checks found.
+pub opt-i6 {ℓ} : {A : Type ℓ} (f : A → List ℕ) (res : Option A) (cfg : Config) (s : State) (i : Info) (k : ℕ)
+  (x : Stored) (j : Order)
+  → Reach cfg s → is_valid j.status ≡ true → j.cert ≡ Some (record { ix = k })
+  → get_elem? s.store k ≡ Some x → get_elem? s.orders x.order.ix ≡ Some j
+  → ((o : OpId) (p : Op) → j.op ≡ Some o → get_elem? s.ops o.ix ≡ Some p → p.order.ix ≡ x.order.ix)
+  → elim res [
+      None ↦ ⊤
+    | Some d ↦ (x2 : Stored) × (get_elem? s.store k ≡ Some x2) × (c : Issued) × (f d ≡ x509.encode_cert c.1.0 87 c.2)
+               × (x2.cert.sig ≡ c.2) × prepared_for x2.cert.tbs c.1 i ]
+  → elim res [ None ↦ ⊤ | Some d ↦ I6 cfg s i k (f d) ]
+opt-i6 f None cfg s i k x j r hv hc hx hj hl h = tt
+opt-i6 f (Some d) cfg s i k x j r hv hc hx hj hl h =
+  let xe : h.0 ≡ x = grind only (h.1, hx) in
+  i6 cfg s i k (f d) x j h.2 r hv hc h.3 (grind only (h.4, xe)) (subst (λ y. prepared_for y.cert.tbs h.2.1 i) xe h.5)
+    hx hj hl

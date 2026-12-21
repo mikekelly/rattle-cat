@@ -311,7 +311,8 @@ fn main() -> u8 {
                     None => finished = true,
                 }
                 if !committed {
-                    if let Some(der) = ca.der(0) {
+                    // I-6: C's committed DER for the order whose certificate is 0 (`Ca::committed`).
+                    if let Some(der) = ca.committed(0) {
                         committed = true;
                         let der = der.to_vec();
                         if let Some(f) = fingerprint_record("ca_commit", der.as_slice()) {
