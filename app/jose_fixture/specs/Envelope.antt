@@ -15,6 +15,10 @@ from native.List use get_or
 from Rattle.rattle_http_shared.specs.Msg use jws
 from Rattle.cat_jose_api.specs.Model use
     Header, KeyRef, Jwk, Kid, header, ML_DSA_65, ProtectedNonce, Unparseable, NonceText
+from Rattle.cat_jose_api.types use JwsError, Malformed as FMalformed, BadSignatureAlgorithm as FBadSignatureAlgorithm,
+    WrongUrl as FWrongUrl, AccountDoesNotExist as FAccountDoesNotExist
+from RattleGenerated.Prelude use not
+from Rattle.cat_acme_twin.specs.State use bytes_eqb
 
 abbrev pub SIG_LEN : ℕ
 SIG_LEN = 3309
@@ -91,3 +95,22 @@ is_object p = starts p 123
 
 abbrev pub tail_if : ℕ → List ℕ → Option (List ℕ)
 tail_if c p = cond (starts p c) (Some (drop 1 p)) None
+
+-- ---- The fixture's refusals before the signature, in its order (`verify_jws`): an unsplittable
+-- body or an unreadable header is malformed (another alg: badSignatureAlgorithm); the key form
+-- must be the route's; the URL the expected one; a `kid` an account's.
+
+abbrev pub is_jwk : KeyRef → Bool
+is_jwk (Jwk k) = true
+is_jwk (Kid i) = false
+
+abbrev pub rejects : List ℕ → List ℕ → (List ℕ → Option (ℕ × List ℕ)) → Bool → Option JwsError
+rejects body u accounts x = elim (split body) [
+    None ↦ Some FMalformed
+  | Some t ↦ elim (fheader t.0) [
+        None ↦ cond (eqb (get_or t.0 0 0) 2) (Some FBadSignatureAlgorithm) (Some FMalformed)
+      | Some h ↦ cond (cond (is_jwk h.key) x (not x))
+          (cond (bytes_eqb h.url u)
+             (elim h.key [ Jwk k ↦ None | Kid i ↦ elim (accounts i) [ None ↦ Some FAccountDoesNotExist | Some a ↦ None ] ])
+             (Some FWrongUrl))
+          (Some FMalformed) ] ]

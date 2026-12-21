@@ -82,7 +82,9 @@ fn key_ref(k: &CKeyRef) -> FKeyRef
 
 /// C's refusals as F's (PLAN §5′).
 #[total]
-fn refusal(r: CRefusal) -> FErr {
+fn refusal(r: CRefusal) -> FErr
+    ensures { result ≡ specs.frefusal r }
+{
     match r {
         CRefusal::Unreadable => FErr::Malformed,
         CRefusal::Malformed => FErr::Malformed,
@@ -101,6 +103,7 @@ impl Jose for CJose {
     ghost decode = { specs.decode };
     ghost signing_input = { cj.signing_input };
     ghost sig = { cj.sig };
+    ghost rejects = { specs.rejects };
 
     fn decode_protected(&self, body: &[u8]) -> FNonce {
         match jose_jws::protected_nonce(body) {

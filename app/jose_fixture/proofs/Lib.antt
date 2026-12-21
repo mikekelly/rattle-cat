@@ -5,11 +5,12 @@ from Rattle.core.specs.Lemmas.Auto use auto, with_elements
 from Rattle.core.specs.Lemmas.Lists use at_pushed
 from std.List use append-nil, append_assoc
 from std.Path use ap, refl, sym, ◌∙◌
-from RattleGenerated.Prelude use List, Some, length, ℕ, ◌≡◌, ◌<◌
+from RattleGenerated.Prelude use List, Some, length, ℕ, ◌≡◌, ◌<◌, ◌++◌, ◌∷◌, []
 from Rattle.rattle_http_shared.types use LOG_LIMIT
-from Rattle.cat_jose_fixture.specs.Lemmas use kept-push, fheader-alg
-from Rattle.cat_jose_fixture.specs.Envelope use split, fheader, decode, signing_input, sig
-from Rattle.cat_jose_api.specs.Model use key_of, verify_ok, ML_DSA_65
+from Rattle.cat_jose_fixture.specs.Lemmas use kept-push, fheader-alg, rejects-none, bytes_eqb-sound
+from Rattle.cat_jose_fixture.specs.Envelope use split, fheader, decode, signing_input, sig, is_jwk
+from Rattle.cat_jose_api.specs.Model use key_of, verify_ok, ML_DSA_65, verify_entry
+from Rattle.cat_acme_twin.specs.State use bytes_eqb
 from Rattle.rattle_http_shared.specs.Msg use jws
 from Rattle.rattle_http_shared.specs.Sig use entry
 from Rattle.rattle_http_shared.types use Verify, Jws
@@ -17,7 +18,7 @@ from native.List use get_elem?
 from RattleGenerated.Prelude use inl, inr, true
 from Rattle.cat_jose_fixture.crate.needs use
     impl-Jose-for-FixtureJose-verify_jws-returns-then-not-verify_jws-goal,
-    impl-Jose-for-FixtureJose-verify_jws-returns-goal
+    impl-Jose-for-FixtureJose-verify_jws-returns-goal, eq_bytes-returns-goal
 from Rattle.rattle_http_shared.contracts use keys-Public65-read-Hidden, sig-CryptoLog-read-Hidden
 
 pub ruleset default_tactic = (with_elements, append-nil, append_assoc)
@@ -26,39 +27,74 @@ pub impl-Jose-for-FixtureJose-verify_jws-returns-then-not-verify_jws {𝓁} : �
 impl-Jose-for-FixtureJose-verify_jws-returns-then-not-verify_jws generics known =
   let room : length known.args.log.old.entries < LOG_LIMIT = omega (known.if-len-ge256.is, known.len.ensures.value) in
   let grown = known.verify_jws.ensures.room room in
+  let H = known.in-Some-fheader.field-0 in
+  let T = known.in-Some.field-0 in
+  let s1 : split known.args.body.now ≡ Some T = sym known.split.ensures.value ∙ known.in-Some.is in
+  let f1 : fheader T.0 ≡ Some H = grind (known.fheader.ensures.value, known.as_slice.ensures.value, known.in-Some-fheader.is) in
+  let dec : decode known.args.body.now ≡ Some (H, T.1) = grind (s1, f1) in
+  let kk : key_of H (generics.K-KeyLookup.accounts_of known.args.keys.now) ≡ Some known.match-key.pk =
+    elim known.match-key.branch [
+      inl way ↦ grind (way.in-Jwk.is, way.pk-is, way.from_bytes-pk.ensures.value, way.to_bytes.ensures.value, known.fields_of-h.is)
+    | inr way ↦ grind (way.in-Kid.is, way.pk-is, way.account.ensures.value, way.in-Some-account.is, way.as_slice-in-Kid.ensures.value, known.fields_of-h.is) ] in
+  let ga = rw (known.in-Some-as_array.is) at known.as_array.ensures.value in
+  let sg : known.from_bytes.result ≡ T.2 = grind (known.from_bytes.ensures.value, ga.1, known.as_slice-3.ensures.value) in
+  let si : signing_input known.args.body.now ≡ jws T.0 T.1 = grind (s1) in
+  let sb : sig known.args.body.now ≡ T.2 = grind (s1) in
+  let hj : is_jwk H.key ≡ generics.K-KeyLookup.jwk_route known.args.keys.now =
+    grind (known.if-is_jwk-expects_jwk.is, known.is_jwk.ensures.value, known.expects_jwk.ensures.value, known.fields_of-h.is) in
+  let hu : bytes_eqb H.url known.args.expected_url.now ≡ true =
+    grind (known.eq_bytes.ensures.exact, known.if-not-eq_bytes.is, known.as_slice-2.ensures.value, known.fields_of-h.is) in
+  let rn = rejects-none known.args.body.now known.args.expected_url.now (generics.K-KeyLookup.accounts_of known.args.keys.now)
+             (generics.K-KeyLookup.jwk_route known.args.keys.now) T H known.match-key.pk s1 f1 hj hu kk in
+  let lg : known.args.log.new.entries
+           ≡ known.args.log.old.entries ++ [ verify_entry known.match-key.pk (signing_input known.args.body.now) (sig known.args.body.now) known.verify_jws.result ] =
+    grind (grown, known.as_slice-4.ensures.value, known.as_slice-5.ensures.value, sg, si, sb) in
   record {
     id = known.verify_jws.ensures.id;
     ok = λ j e. absurd (cc e);
     appended = λ j e. absurd (cc e);
     kept = λ i e0 h. rw grown (kept-push _ _ i e0 h);
+    refusals = λ e he. absurd (grind (he, rn));
+    full = λ hn hf. absurd (omega (hf, room));
+    verdict = λ hn hr. (H, T.1, dec, known.match-key.pk, kk, known.verify_jws.result, lg,
+                         λ vf. refl, λ vt e he. absurd (grind (vt, known.if-not-verify_jws.is)));
   }
 
 pub impl-Jose-for-FixtureJose-verify_jws-returns {𝓁} : ⦃the-keys-Public65-read : keys-Public65-read-Hidden {𝓁}⦄ → ⦃the-sig-CryptoLog-read : sig-CryptoLog-read-Hidden {𝓁}⦄ → impl-Jose-for-FixtureJose-verify_jws-returns-goal {𝓁}
 impl-Jose-for-FixtureJose-verify_jws-returns generics known =
   let room : length known.args.log.old.entries < LOG_LIMIT = omega (known.if-len-ge256.is, known.len.ensures.value) in
   let grown = known.verify_jws.ensures.room room in
+  let H = known.in-Some-fheader.field-0 in
+  let T = known.in-Some.field-0 in
+  let s1 : split known.args.body.now ≡ Some T = sym known.split.ensures.value ∙ known.in-Some.is in
+  let f1 : fheader T.0 ≡ Some H = grind (known.fheader.ensures.value, known.as_slice.ensures.value, known.in-Some-fheader.is) in
+  let dec : decode known.args.body.now ≡ Some (H, T.1) = grind (s1, f1) in
+  let kk : key_of H (generics.K-KeyLookup.accounts_of known.args.keys.now) ≡ Some known.match-key.pk =
+    elim known.match-key.branch [
+      inl way ↦ grind (way.in-Jwk.is, way.pk-is, way.from_bytes-pk.ensures.value, way.to_bytes.ensures.value, known.fields_of-h.is)
+    | inr way ↦ grind (way.in-Kid.is, way.pk-is, way.account.ensures.value, way.in-Some-account.is, way.as_slice-in-Kid.ensures.value, known.fields_of-h.is) ] in
+  let ga = rw (known.in-Some-as_array.is) at known.as_array.ensures.value in
+  let sg : known.from_bytes.result ≡ T.2 = grind (known.from_bytes.ensures.value, ga.1, known.as_slice-3.ensures.value) in
+  let si : signing_input known.args.body.now ≡ jws T.0 T.1 = grind (s1) in
+  let sb : sig known.args.body.now ≡ T.2 = grind (s1) in
+  let hj : is_jwk H.key ≡ generics.K-KeyLookup.jwk_route known.args.keys.now =
+    grind (known.if-is_jwk-expects_jwk.is, known.is_jwk.ensures.value, known.expects_jwk.ensures.value, known.fields_of-h.is) in
+  let hu : bytes_eqb H.url known.args.expected_url.now ≡ true =
+    grind (known.eq_bytes.ensures.exact, known.if-not-eq_bytes.is, known.as_slice-2.ensures.value, known.fields_of-h.is) in
+  let rn = rejects-none known.args.body.now known.args.expected_url.now (generics.K-KeyLookup.accounts_of known.args.keys.now)
+             (generics.K-KeyLookup.jwk_route known.args.keys.now) T H known.match-key.pk s1 f1 hj hu kk in
+  let lg : known.args.log.new.entries
+           ≡ known.args.log.old.entries ++ [ verify_entry known.match-key.pk (signing_input known.args.body.now) (sig known.args.body.now) known.verify_jws.result ] =
+    grind (grown, known.as_slice-4.ensures.value, known.as_slice-5.ensures.value, sg, si, sb) in
   record {
     id = known.verify_jws.ensures.id;
     ok = λ j e.
-      let H = known.in-Some-fheader.field-0 in
-      let T = known.in-Some.field-0 in
       let jh : j.header ≡ H = grind (e) in
       let jp : j.payload ≡ T.1 = grind (e) in
       let je : j.entry ≡ known.len-start.result = grind (e) in
-      let s1 : split known.args.body.now ≡ Some T = sym known.split.ensures.value ∙ known.in-Some.is in
-      let f1 : fheader T.0 ≡ Some H = grind (known.fheader.ensures.value, known.as_slice.ensures.value, known.in-Some-fheader.is) in
-      let dec : decode known.args.body.now ≡ Some (H, T.1) = grind (s1, f1) in
       let url : H.url ≡ known.args.expected_url.now =
         grind (known.eq_bytes.ensures.value known.if-not-eq_bytes.is, known.as_slice-2.ensures.value, known.fields_of-h.is) in
       let alg : H.alg ≡ ML_DSA_65 = fheader-alg T.0 H f1 in
-      let kk : key_of H (generics.K-KeyLookup.accounts_of known.args.keys.now) ≡ Some known.match-key.pk =
-        elim known.match-key.branch [
-          inl way ↦ grind (way.in-Jwk.is, way.pk-is, way.from_bytes-pk.ensures.value, way.to_bytes.ensures.value, known.fields_of-h.is)
-        | inr way ↦ grind (way.in-Kid.is, way.pk-is, way.account.ensures.value, way.in-Some-account.is, way.as_slice-in-Kid.ensures.value, known.fields_of-h.is) ] in
-      let ga = rw (known.in-Some-as_array.is) at known.as_array.ensures.value in
-      let sg : known.from_bytes.result ≡ T.2 = grind (known.from_bytes.ensures.value, ga.1, known.as_slice-3.ensures.value) in
-      let si : signing_input known.args.body.now ≡ jws T.0 T.1 = grind (s1) in
-      let sb : sig known.args.body.now ≡ T.2 = grind (s1) in
       let at : get_elem? known.args.log.new.entries known.len-start.result
                  ≡ Some (verify_ok known.match-key.pk (signing_input known.args.body.now) (sig known.args.body.now)) =
         grind (grown, at_pushed known.args.log.old.entries (entry Verify Jws known.match-key.pk (jws known.as_slice-4.result.now known.as_slice-5.result.now) known.from_bytes.result true) known.len-start.result known.len-start.ensures.value,
@@ -66,4 +102,12 @@ impl-Jose-for-FixtureJose-verify_jws-returns generics known =
       rw (jh, jp, je) (dec, url, alg, (known.match-key.pk, kk, at));
     appended = λ j e. grind (e, known.len-start.ensures.value);
     kept = λ i e0 h. rw grown (kept-push _ _ i e0 h);
+    refusals = λ e he. absurd (grind (he, rn));
+    full = λ hn hf. absurd (omega (hf, room));
+    verdict = λ hn hr. (H, T.1, dec, known.match-key.pk, kk, known.verify_jws.result, lg,
+                         λ vf. absurd (grind (vf, known.if-not-verify_jws.is)), λ vt e he. absurd (cc he));
   }
+
+-- `eq_bytes`: A's `bytes_eq` decides equality.
+pub eq_bytes-returns {𝓁} : eq_bytes-returns-goal {𝓁}
+eq_bytes-returns known = λ h. bytes_eqb-sound known.args.a.now known.args.b.now (grind (h, known.bytes_eq.ensures.value))

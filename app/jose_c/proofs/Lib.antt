@@ -4,9 +4,9 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto, with_lists
 from std.List use append-nil, append_assoc
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_end
-from Rattle.cat_jose_c.specs.Lemmas use verdict-key_of, get-front
+from Rattle.cat_jose_c.specs.Lemmas use verdict-key_of, get-front, verdict-decode, passed-none, rejects-ok, rejects-err
 from Rattle.cat_jose_c.crate.needs use impl-Jose-for-CJose-verify_jws-returns-goal
-from RattleGenerated.Prelude use inl, inr
+from RattleGenerated.Prelude use inl, inr, true, false
 from std.Path use refl
 from Rattle.cat_jose_api.specs.Model use verified
 from Rattle.cat_jose_c.specs.Adapter use fheader
@@ -53,4 +53,53 @@ impl-Jose-for-CJose-verify_jws-returns generics known = record {
     | inr way ↦
         let o = known.verify_jws-r.ensures.ok way.in-Ok.field-0 way.in-Ok.is in
         grind (o.7, get-front _ _ e0 i h) ];
+  refusals = λ e he. elim known.match-r.branch [
+      inl way ↦ elim way.match-r-in-Err.branch [
+          inl w ↦
+            let rf = known.verify_jws-r.ensures.refused w.in-Refused.field-0 (grind (way.in-Err.is, w.in-Refused.is)) in
+            let re = rejects-err known.args.body.now known.args.expected_url.now (generics.K-KeyLookup.accounts_of known.args.keys.now) (generics.K-KeyLookup.jwk_route known.args.keys.now) w.in-Refused.field-0 rf.0 in
+            (grind (he, re, way.value-is, w.value-is, w.refusal.ensures.value), rf.1)
+        | inr (inl w) ↦
+            let fl = known.verify_jws-r.ensures.full (grind (way.in-Err.is, w.in-LogFull.is)) in
+            absurd (grind (he, passed-none known.args.body.now known.args.expected_url.now (generics.K-KeyLookup.accounts_of known.args.keys.now) (generics.K-KeyLookup.jwk_route known.args.keys.now) fl.0))
+        | inr (inr w) ↦
+            let b = known.verify_jws-r.ensures.bad (grind (way.in-Err.is, w.in-BadSignature.is)) in
+            absurd (grind (he, rejects-ok known.args.body.now known.args.expected_url.now (generics.K-KeyLookup.accounts_of known.args.keys.now) (generics.K-KeyLookup.jwk_route known.args.keys.now) (b.1, b.0) b.2)) ]
+    | inr way ↦
+        let o = known.verify_jws-r.ensures.ok way.in-Ok.field-0 way.in-Ok.is in
+        absurd (grind (he, rejects-ok known.args.body.now known.args.expected_url.now (generics.K-KeyLookup.accounts_of known.args.keys.now) (generics.K-KeyLookup.jwk_route known.args.keys.now) (o.1, o.0) o.2)) ];
+  full = λ hn hf. elim known.match-r.branch [
+      inl way ↦ elim way.match-r-in-Err.branch [
+          inl w ↦
+            let rf = known.verify_jws-r.ensures.refused w.in-Refused.field-0 (grind (way.in-Err.is, w.in-Refused.is)) in
+            absurd (grind (hn, rejects-err known.args.body.now known.args.expected_url.now (generics.K-KeyLookup.accounts_of known.args.keys.now) (generics.K-KeyLookup.jwk_route known.args.keys.now) w.in-Refused.field-0 rf.0))
+        | inr (inl w) ↦
+            let fl = known.verify_jws-r.ensures.full (grind (way.in-Err.is, w.in-LogFull.is)) in
+            (grind (way.value-is, w.value-is), fl.2)
+        | inr (inr w) ↦
+            let b = known.verify_jws-r.ensures.bad (grind (way.in-Err.is, w.in-BadSignature.is)) in
+            absurd (omega (b.3, hf)) ]
+    | inr way ↦
+        let o = known.verify_jws-r.ensures.ok way.in-Ok.field-0 way.in-Ok.is in
+        absurd (omega (o.6, hf)) ];
+  verdict = λ hn hr. elim known.match-r.branch [
+      inl way ↦ elim way.match-r-in-Err.branch [
+          inl w ↦
+            let rf = known.verify_jws-r.ensures.refused w.in-Refused.field-0 (grind (way.in-Err.is, w.in-Refused.is)) in
+            absurd (grind (hn, rejects-err known.args.body.now known.args.expected_url.now (generics.K-KeyLookup.accounts_of known.args.keys.now) (generics.K-KeyLookup.jwk_route known.args.keys.now) w.in-Refused.field-0 rf.0))
+        | inr (inl w) ↦
+            let fl = known.verify_jws-r.ensures.full (grind (way.in-Err.is, w.in-LogFull.is)) in
+            absurd (omega (fl.1, hr))
+        | inr (inr w) ↦
+            let b = known.verify_jws-r.ensures.bad (grind (way.in-Err.is, w.in-BadSignature.is)) in
+            let d = verdict-decode known.args.body.now known.args.expected_url.now _ _ b.1 b.0 b.2 in
+            let ko = verdict-key_of known.args.body.now known.args.expected_url.now (generics.K-KeyLookup.accounts_of known.args.keys.now) (generics.K-KeyLookup.jwk_route known.args.keys.now) b.1 b.0 b.1.0 b.1.1 b.2 d in
+            (fheader b.1.0, b.1.1, grind (d), b.0, ko, false, grind (b.4),
+             λ vf. grind (way.value-is, w.value-is), λ vt. absurd (cc vt)) ]
+    | inr way ↦
+        let o = known.verify_jws-r.ensures.ok way.in-Ok.field-0 way.in-Ok.is in
+        let d = verdict-decode known.args.body.now known.args.expected_url.now _ _ o.1 o.0 o.2 in
+        let ko = verdict-key_of known.args.body.now known.args.expected_url.now (generics.K-KeyLookup.accounts_of known.args.keys.now) (generics.K-KeyLookup.jwk_route known.args.keys.now) o.1 o.0 o.1.0 o.1.1 o.2 d in
+        (fheader o.1.0, o.1.1, grind (d), o.0, ko, true, grind (o.7),
+         λ vf. absurd (cc vf), λ vt e he. absurd (grind (he, way.value-is))) ];
 }

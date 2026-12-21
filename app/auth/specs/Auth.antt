@@ -8,6 +8,11 @@ from RattleGenerated.Prelude use
 from Rattle.rfc9112.specs.Message use Field, Request, POST
 from Rattle.cat_nonce.specs.Model use same
 from Rattle.cat_jose_api.specs.Model use Header, KeyRef, Jwk, Kid, Verified
+from Rattle.cat_auth.types use Refusal, Malformed, BadSignatureAlgorithm, BadPublicKey, Unauthorized, WrongUrl,
+    AccountDoesNotExist, ServerInternal
+from Rattle.cat_jose_api.types use JwsError, Malformed as JMalformed, BadSignatureAlgorithm as JBadSignatureAlgorithm,
+    BadPublicKey as JBadPublicKey, WrongUrl as JWrongUrl, AccountDoesNotExist as JAccountDoesNotExist,
+    BadSignature as JBadSignature, LogFull as JLogFull
 
 -- ---- Rows 1–3 (F): method, media type, body size
 
@@ -134,3 +139,20 @@ pub record AuthReq : Type 0 where
 
 abbrev pub auth_req : Verified → Principal → Target → List ℕ → Payload → AuthReq
 auth_req j p t u q = record { jws = j; principal = p; target = t; url = u; payload = q }
+
+-- ---- Rows 6–12 as functions of the request and the tables (I-7's refusal side)
+
+-- C's refusals as ACME.md rows 6–11 (rattle-jose PLAN §5.1); a full log is `500`.
+abbrev pub from_jws : JwsError → Refusal
+from_jws JMalformed = Malformed
+from_jws JBadSignatureAlgorithm = BadSignatureAlgorithm
+from_jws JBadPublicKey = BadPublicKey
+from_jws JWrongUrl = WrongUrl
+from_jws JAccountDoesNotExist = AccountDoesNotExist
+from_jws JBadSignature = Unauthorized
+from_jws JLogFull = ServerInternal
+
+-- Rows 8 and 10 for the principal, when the table resolves none: a `jwk` (off newAccount) and a
+-- `kid` on newAccount are `malformed`; an unknown `kid` is `accountDoesNotExist`.
+abbrev pub unresolved : KeyRef → Target → Refusal
+unresolved k t = elim k [ Jwk pk ↦ Malformed | Kid i ↦ cond (is_new_account t) Malformed AccountDoesNotExist ]

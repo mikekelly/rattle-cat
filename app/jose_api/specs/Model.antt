@@ -63,3 +63,7 @@ verify_ok pk m s = entry Verify Jws pk m s true
 
 abbrev pub sign_ok : List ℕ → List ℕ → List ℕ → Entry
 sign_ok pk m s = entry Sign Jws pk m s true
+
+-- `Entry(Verify, Jws, key, M, sig, v)` with the wrapper's verdict v.
+abbrev pub verify_entry : List ℕ → List ℕ → List ℕ → Bool → Entry
+verify_entry pk m s v = entry Verify Jws pk m s v

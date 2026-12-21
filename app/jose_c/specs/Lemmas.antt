@@ -8,7 +8,7 @@ from std.Path use refl, sym, ap, ◌∙◌
 use Rattle.jose_jws.specs.Jws as cj
 from Rattle.jose_jws.types use Jwk as CJwk, Kid as CKid, KeyRef as CKeyRef, Refusal
 use Rattle.cat_jose_api.specs.Model as fm
-from Rattle.cat_jose_c.specs.Adapter use fheader, fkey, keys_of
+from Rattle.cat_jose_c.specs.Adapter use fheader, fkey, keys_of, rejects, frefusal
 
 -- The key that `resolve` gives is `key_of`'s for the header, with C's account map F's.
 pub resolve-key_of : (c : cj.Checked) (u : List ℕ) (fa : List ℕ → Option (ℕ × List ℕ)) (x : Bool) (k : List ℕ)
@@ -45,3 +45,33 @@ pub get-front : {A : Type 0} (xs : List A) (y z : A) (k : ℕ) → get_elem? xs 
 get-front [] y z k h = absurd (grind (h))
 get-front (x ∷ xs) y z zero h = grind (h)
 get-front (x ∷ xs) y z (suc k) h = grind (get-front xs y z k (grind (h)))
+
+-- An accepted verdict decodes the body to its checked header and payload.
+pub verdict-decode : (b u : List ℕ) (a : List ℕ → Option (List ℕ)) (x : Bool) (c : cj.Checked) (k : List ℕ)
+  → cj.verdict b u a x ≡ Ok (c, k) → cj.decode b ≡ Some (c.0, c.1)
+verdict-decode b u a x c k h = g (cj.check b) refl
+  where
+    g : (r : Result cj.Checked Refusal) → cj.check b ≡ r → cj.decode b ≡ Some (c.0, c.1)
+    g (Err e) q = absurd (grind (h, q))
+    g (Ok c2) q = g2 (cj.resolve c2 u a x) refl
+      where
+        g2 : (y : Result (List ℕ) Refusal) → cj.resolve c2 u a x ≡ y → cj.decode b ≡ Some (c.0, c.1)
+        g2 (Err e) r = absurd (grind (h, q, r))
+        g2 (Ok k2) r = let cc2 : c2 ≡ c = grind (h, q, r) in grind (q, cc2)
+
+-- A verdict that passed has no refusal.
+pub passed-none : (b u : List ℕ) (fa : List ℕ → Option (ℕ × List ℕ)) (x : Bool)
+  → cj.Passed (cj.verdict b u (keys_of fa) x) → rejects b u fa x ≡ None
+passed-none b u fa x h = g (cj.verdict b u (keys_of fa) x) refl h
+  where
+    g : (v : Result (cj.Checked × List ℕ) Refusal) → cj.verdict b u (keys_of fa) x ≡ v → cj.Passed v → rejects b u fa x ≡ None
+    g (Ok q) e hp = grind (e)
+    g (Err r) e hp = absurd hp
+
+pub rejects-ok : (b u : List ℕ) (fa : List ℕ → Option (ℕ × List ℕ)) (x : Bool) (p : cj.Checked × List ℕ)
+  → cj.verdict b u (keys_of fa) x ≡ Ok p → rejects b u fa x ≡ None
+rejects-ok b u fa x p h = grind (h)
+
+pub rejects-err : (b u : List ℕ) (fa : List ℕ → Option (ℕ × List ℕ)) (x : Bool) (r : Refusal)
+  → cj.verdict b u (keys_of fa) x ≡ Err r → rejects b u fa x ≡ Some (frefusal r)
+rejects-err b u fa x r h = grind (h)

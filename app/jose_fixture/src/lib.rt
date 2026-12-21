@@ -20,6 +20,7 @@ use rattle_http_shared::LOG_LIMIT;
 ghost { from native.List use get_elem? as entry_at };
 ghost { from native.List use get_or };
 ghost { use Rattle.cat_jose_api.specs.Model as jm };
+ghost { from Rattle.cat_acme_twin.specs.State use bytes_eqb };
 
 const SIG_LEN: usize = 3309;
 const JWK_LEN: usize = 1952;
@@ -63,8 +64,9 @@ fn copy(bytes: &[u8]) -> Vec<u8>
 #[total]
 fn eq_bytes(a: &[u8], b: &[u8]) -> bool
     ensures { result ≡ true → a.now ≡ b.now }
+    ensures exact { result ≡ bytes_eqb a.now b.now }
 {
-    a == b
+    cat_acme::op::bytes_eq(a, b)
 }
 
 /// The byte at `i`, or 0.
@@ -129,7 +131,9 @@ fn fheader(p: &[u8]) -> Option<ProtectedHeader>
 
 /// Whether the route's key form is the header's.
 #[total]
-fn is_jwk(k: &KeyRef) -> bool {
+fn is_jwk(k: &KeyRef) -> bool
+    ensures { result ≡ specs.is_jwk k.now }
+{
     match k {
         KeyRef::Jwk(_) => true,
         KeyRef::Kid(_) => false,
@@ -162,6 +166,7 @@ impl Jose for FixtureJose {
     ghost decode = { specs.decode };
     ghost signing_input = { specs.signing_input };
     ghost sig = { specs.sig };
+    ghost rejects = { specs.rejects };
 
     fn decode_protected(&self, body: &[u8]) -> ProtectedNonce {
         match split(body) {

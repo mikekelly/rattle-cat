@@ -1555,9 +1555,7 @@ pub fn dispatch<J: Jose, D: Payloads, S: NonceSource, E: Entropy, C: Clock>(
     }
     // A fresh log for this dispatch.
     let mut log: CryptoLog = sig::new_log(ids);
-    let mut url = copy(ca.base.as_slice());
-    url.extend_from_slice(req.target.as_slice());
-    let rt = Route { target, url };
+    let rt = Route { target, url: joined(copy(ca.base.as_slice()), req.target.as_slice()) };
     let keys = match &ca.core {
         Some(c) => Keys::of(&c.pair.acme, ca.base.as_slice(), match target { Target::NewAccount => true, _ => false }),
         None => Keys { rows: Vec::new(), jwk: false },

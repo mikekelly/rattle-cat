@@ -27,6 +27,7 @@ use rattle_http_shared::SignError;
 
 ghost { from native.List use get_elem? as entry_at };
 ghost { from Rattle.rattle_http_shared.specs.Sig use Entry as SigEntry };
+ghost { use Rattle.rattle_http_shared.types as ht };
 
 /// [I-C] `ProtectedHeader /* alg, nonce, url, Kid(Vec<u8>) | Jwk(Public65) */`: the key form.
 #[derive(Drop)]
@@ -170,6 +171,11 @@ pub trait Jose {
     ghost signing_input: { List ℕ → List ℕ };
     /// [I-C] `specs.jws.sig`: the decoded signature.
     ghost sig: { List ℕ → List ℕ };
+    /// [S3] C's exact refusals (rattle-jose `verify_jws`'s two-sided contract, rows 4–10 of
+    /// ACME.md): for a body, the expected URL, the route's accounts (kid ↦ index and key) and
+    /// whether the route expects `jwk`, the first row that refuses, as F's error, or `None` when
+    /// every row before the signature passes.
+    ghost rejects: { List ℕ → List ℕ → (List ℕ → Option (ℕ × List ℕ)) → Bool → Option types.JwsError };
 
     /// [I-F] step 2: "a bounded parse of the protected header only: base64url and JSON within
     /// the PROFILE limits".
@@ -211,6 +217,32 @@ pub trait Jose {
         ensures kept {
             (i : ℕ) (e : SigEntry) → entry_at log.old.entries i ≡ Some e
             → entry_at log.new.entries i ≡ Some e
+        }
+        // [S3] Before the signature the result is a function of the body, the URL and the
+        // tables: C's first refusing row (`rejects`), with the log unchanged.
+        ensures refusals {
+            (e : types.JwsError)
+            → rejects body.now expected_url.now (K-KeyLookup.accounts_of keys.now) (K-KeyLookup.jwk_route keys.now) ≡ Some e
+            → (result ≡ Err e) × (log.new.entries ≡ log.old.entries)
+        }
+        // [S3] Every row passed and the log is full: `LogFull`, the log unchanged.
+        ensures full {
+            rejects body.now expected_url.now (K-KeyLookup.accounts_of keys.now) (K-KeyLookup.jwk_route keys.now) ≡ None
+            → ht.LOG_LIMIT ≤ length log.old.entries
+            → (result ≡ Err types.LogFull) × (log.new.entries ≡ log.old.entries)
+        }
+        // [S3] Every row passed and the log has room: exactly one Verify/Jws entry, under the key
+        // that the decoded header selects, over this body's signing input and signature; its
+        // verdict v decides: `BadSignature` when false, `Ok` when true.
+        ensures verdict {
+            rejects body.now expected_url.now (K-KeyLookup.accounts_of keys.now) (K-KeyLookup.jwk_route keys.now) ≡ None
+            → length log.old.entries < ht.LOG_LIMIT
+            → (h : specs.Header) × (p : List ℕ) × (decode body.now ≡ Some (h, p))
+              × (pk : List ℕ) × (specs.key_of h (K-KeyLookup.accounts_of keys.now) ≡ Some pk)
+              × (v : Bool)
+              × (log.new.entries ≡ log.old.entries ++ [ specs.verify_entry pk (signing_input body.now) (sig body.now) v ])
+              × ((v ≡ false) → result ≡ Err types.BadSignature)
+              × ((v ≡ true) → (e : types.JwsError) → result ≡ Err e → ⊥)
         };
 
     /// The client's JWS (INTERFACES.md "C's result": "`sign_jws` for the client"; rattle-jose

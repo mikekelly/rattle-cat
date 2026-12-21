@@ -382,6 +382,15 @@ F_BUGS_RUN = {
                       "                    }\n")]),
     "f31": ("I-7's refusal mapping: a bad signature answered as malformed (build //app/auth:cat_auth)",
             [(F_AUTH, "        JwsError::BadSignature => Refusal::Unauthorized,\n", "        JwsError::BadSignature => Refusal::Malformed,\n")]),
+    "f32": ("I-7's refusal side, C's errors through F's trait: the adapter answers a URL mismatch as "
+            "malformed (build //app/jose_c:cat_jose_c)",
+            [("app/jose_c/src/lib.rt", "        CRefusal::WrongUrl => FErr::WrongUrl,\n", "        CRefusal::WrongUrl => FErr::Malformed,\n")]),
+    "f33": ("I-7's refusal side, the trait's exact refusals: an instance that checks the URL before the "
+            "key form (build //app/jose_fixture:cat_jose_fixture)",
+            [(F_FIX, "        if is_jwk(&h.key) != keys.expects_jwk() {\n            return Err(JwsError::Malformed);\n        }\n"
+                     "        if !eq_bytes(h.url.as_slice(), expected_url) {\n            return Err(JwsError::WrongUrl);\n        }\n",
+                     "        if !eq_bytes(h.url.as_slice(), expected_url) {\n            return Err(JwsError::WrongUrl);\n        }\n"
+                     "        if is_jwk(&h.key) != keys.expects_jwk() {\n            return Err(JwsError::Malformed);\n        }\n")]),
 }
 
 BUGS.update(F_BUGS_RUN)

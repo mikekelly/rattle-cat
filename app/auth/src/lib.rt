@@ -35,6 +35,7 @@ ghost { from native.List use get_elem? as entry_at };
 ghost { from Rattle.rattle_http_shared.specs.Sig use Entry as SigEntry };
 ghost { from Rattle.cat_nonce.specs.Model use same as bytes_same };
 ghost { use Rattle.cat_jose_api.types as ja };
+ghost { use Rattle.rattle_http_shared.types as ht };
 
 /// The largest body that `authenticate` reads (PROFILE.md "Size limits": the JWS flattened JSON).
 pub const MAX_BODY: usize = 32768;
@@ -281,15 +282,7 @@ fn is_new_account(t: Target) -> bool
 fn from_jws(e: JwsError) -> Refusal
     ensures { (result ≡ types.BadNonce) → ⊥ }
     // I-7's refusal mapping, exactly (rattle-jose PLAN §5.1; ACME.md rows 6–11).
-    ensures exact {
-        (e ≡ ja.JwsError.Malformed → result ≡ types.Refusal.Malformed)
-        × (e ≡ ja.JwsError.BadSignatureAlgorithm → result ≡ types.Refusal.BadSignatureAlgorithm)
-        × (e ≡ ja.JwsError.BadPublicKey → result ≡ types.Refusal.BadPublicKey)
-        × (e ≡ ja.JwsError.WrongUrl → result ≡ types.Refusal.WrongUrl)
-        × (e ≡ ja.JwsError.AccountDoesNotExist → result ≡ types.Refusal.AccountDoesNotExist)
-        × (e ≡ ja.JwsError.BadSignature → result ≡ types.Refusal.Unauthorized)
-        × (e ≡ ja.JwsError.LogFull → result ≡ types.Refusal.ServerInternal)
-    }
+    ensures exact { result ≡ specs.from_jws e }
 {
     match e {
         JwsError::Malformed => Refusal::Malformed,
@@ -461,6 +454,42 @@ pub fn authenticate<J: Jose, K: KeyLookup, D: Payloads>(
     ensures log_id { log.new.id ≡ log.old.id }
     ensures log_kept {
         (i : ℕ) (e : SigEntry) → entry_at log.old.entries i ≡ Some e → entry_at log.new.entries i ≡ Some e
+    }
+    // Rows 6–10, exactly (I-7's refusal side; C's refusals through `Jose::rejects`): once the
+    // nonce is consumed, C's first refusing row decides, as `from_jws` maps it, and the log's
+    // entries are unchanged.
+    ensures rows6_10 {
+        (t n : List ℕ) (e : ja.JwsError) → specs.Early req.now → J-Jose.protected_nonce req.now.body ≡ jm.NonceText t
+        → J-Jose.nonce_value t ≡ Some n → nonces.mem n store.old.outstanding ≡ true
+        → J-Jose.rejects req.now.body route.now.url (K-KeyLookup.accounts_of keys.now) (K-KeyLookup.jwk_route keys.now) ≡ Some e
+        → (result ≡ Err (specs.from_jws e)) × (log.new.entries ≡ log.old.entries)
+    }
+    // Every row before the signature passed and the dispatch's log is full: `500`, unchanged.
+    ensures log_full {
+        (t n : List ℕ) → specs.Early req.now → J-Jose.protected_nonce req.now.body ≡ jm.NonceText t
+        → J-Jose.nonce_value t ≡ Some n → nonces.mem n store.old.outstanding ≡ true
+        → J-Jose.rejects req.now.body route.now.url (K-KeyLookup.accounts_of keys.now) (K-KeyLookup.jwk_route keys.now) ≡ None
+        → ht.LOG_LIMIT ≤ length log.old.entries
+        → (result ≡ Err types.ServerInternal) × (log.new.entries ≡ log.old.entries)
+    }
+    // Row 11 and after: the one Verify/Jws entry's verdict v decides row 11; then rows 8 and 10
+    // (the principal, through the table) and 12 (the typed payload) are functions of the decoded
+    // header and payload, the route and the tables.
+    ensures rows11_12 {
+        (t n : List ℕ) → specs.Early req.now → J-Jose.protected_nonce req.now.body ≡ jm.NonceText t
+        → J-Jose.nonce_value t ≡ Some n → nonces.mem n store.old.outstanding ≡ true
+        → J-Jose.rejects req.now.body route.now.url (K-KeyLookup.accounts_of keys.now) (K-KeyLookup.jwk_route keys.now) ≡ None
+        → length log.old.entries < ht.LOG_LIMIT
+        → (h : jm.Header) × (p : List ℕ) × (J-Jose.decode req.now.body ≡ Some (h, p))
+          × (pk : List ℕ) × (jm.key_of h (K-KeyLookup.accounts_of keys.now) ≡ Some pk) × (v : Bool)
+          × (log.new.entries ≡ log.old.entries ++ [ jm.verify_entry pk (J-Jose.signing_input req.now.body) (J-Jose.sig req.now.body) v ])
+          × ((v ≡ false) → result ≡ Err types.Unauthorized)
+          × ((v ≡ true) → elim (specs.resolve h.key (K-KeyLookup.accounts_of keys.now) route.now.target) [
+                None ↦ result ≡ Err (specs.unresolved h.key route.now.target)
+              | Some pr ↦ elim (specs.typed D-Payloads.account_ok D-Payloads.order_name D-Payloads.is_object D-Payloads.csr_of
+                                  route.now.target (specs.known_jwk h.key (K-KeyLookup.known keys.now)) p) [
+                    None ↦ result ≡ Err types.Malformed
+                  | Some pl ↦ (r : specs.AuthReq) × (result ≡ Ok r) × (r.principal ≡ pr) × (r.payload ≡ pl) ] ])
     }
     // Ok means authenticated (INTERFACES.md I4's `bound`, and I1's O2 above the wrapper).
     ensures ok {

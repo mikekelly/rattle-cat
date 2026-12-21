@@ -10,6 +10,12 @@ use Rattle.jose_jws.specs.Jws as cj
 from Rattle.jose_jws.types use Jwk as CJwk, Kid as CKid, Unparseable as CUnparseable, Missing as CMissing,
     NotText as CNotText, Nonce as CNonce, KeyRef as CKeyRef, ProtectedNonce as CProtectedNonce
 use Rattle.cat_jose_api.specs.Model as fm
+from Rattle.jose_jws.types use Refusal as CRefusal, Unreadable as CUnreadable, BadSignatureAlgorithm as CBadSignatureAlgorithm,
+    BadPublicKey as CBadPublicKey, Malformed as CMalformed, WrongUrl as CWrongUrl, WrongKeyForm as CWrongKeyForm,
+    AccountDoesNotExist as CAccountDoesNotExist
+from Rattle.cat_jose_api.types use JwsError as FJwsError, Malformed as FMalformed, BadSignatureAlgorithm as FBadSignatureAlgorithm,
+    BadPublicKey as FBadPublicKey, WrongUrl as FWrongUrl, AccountDoesNotExist as FAccountDoesNotExist
+from RattleGenerated.Prelude use Result, Ok, Err
 
 abbrev pub fkey : CKeyRef → fm.KeyRef
 fkey (CJwk k) = fm.Jwk k
@@ -39,3 +45,18 @@ nonce_text n = encode_url n
 -- C's account map from F's: the key of the account whose URL is `kid`.
 abbrev pub keys_of : (List ℕ → Option (ℕ × List ℕ)) → List ℕ → Option (List ℕ)
 keys_of f kid = elim (f kid) [ None ↦ None | Some a ↦ Some a.1 ]
+
+-- C's refusals as F's errors (PLAN §5′): an unreadable body, a malformed one and the wrong key
+-- form are all `malformed` (ACME.md rows 4 and 8).
+abbrev pub frefusal : CRefusal → FJwsError
+frefusal CUnreadable = FMalformed
+frefusal CMalformed = FMalformed
+frefusal CWrongKeyForm = FMalformed
+frefusal CBadSignatureAlgorithm = FBadSignatureAlgorithm
+frefusal CBadPublicKey = FBadPublicKey
+frefusal CWrongUrl = FWrongUrl
+frefusal CAccountDoesNotExist = FAccountDoesNotExist
+
+-- F's `rejects`: C's verdict before the signature (rows 4–10), its refusal as F's error.
+abbrev pub rejects : List ℕ → List ℕ → (List ℕ → Option (ℕ × List ℕ)) → Bool → Option FJwsError
+rejects b u fa x = elim (cj.verdict b u (keys_of fa) x) [ Err r ↦ Some (frefusal r) | Ok p ↦ None ]

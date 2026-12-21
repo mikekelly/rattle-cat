@@ -9,6 +9,8 @@ load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 rattle_library(
     name = "cat_jose_fixture",
     deps = [
+        "//acme/model:cat_acme",
+        "//acme/twin:cat_acme_twin",
         "//app/auth:cat_auth",
         "//app/jose_api:cat_jose_api",
         "@rattle//library/std",
