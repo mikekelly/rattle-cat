@@ -487,6 +487,15 @@ impl Conn {
     pub fn appdata_bytes(&self) -> usize {
         self.appdata_bytes
     }
+    /// TLS's own counts of application bytes delivered and accepted, modulo 2^64.
+    /// These remain independent of the adapter's action and acknowledgement loops.
+    pub fn tls_counts(&self) -> Option<(u64, u64)> {
+        match &self.tls {
+            Tls::C(c) => Some((c.engine().app_received(), c.engine().app_sent())),
+            Tls::S(s) => Some((s.app_received(), s.app_sent())),
+            Tls::Retired => None,
+        }
+    }
     /// Application data that E never consumed (after its read phase, or a pipelined rest).
     pub fn ignored(&self) -> usize {
         self.ignored

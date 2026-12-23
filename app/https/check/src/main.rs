@@ -257,10 +257,23 @@ fn run_with(w: &mut World, max: usize, cut: Option<usize>, req_cut: Option<usize
         }
         idle = if moved { 0 } else { idle + 1 };
     }
+    // Check both complete and truncated streams before retiring the server. TLS
+    // counts all deliveries, including any bytes HTTP deliberately ignored.
+    check_counts("client", &client)?;
+    check_counts("server", &server)?;
     // F-CR7: the configuration back from `Server::retire`, for the next connection.
     let cfg = server.retire_config();
     w.cred.give_back(cfg);
     Ok(Outcome { client, server, request: got_request, response: got_response, body: w.body.clone() })
+}
+
+fn check_counts(role: &str, conn: &Conn) -> Result<(), String> {
+    let counts = conn.tls_counts().ok_or("TLS engine retired before count check")?;
+    let observed = (conn.appdata_bytes() as u64, conn.sent().len() as u64);
+    if counts != observed {
+        return Err(format!("{} TLS received/sent {:?}, adapter observed {:?}", role, counts, observed));
+    }
+    Ok(())
 }
 
 fn check_exchange(o: &Outcome) -> Result<(), String> {

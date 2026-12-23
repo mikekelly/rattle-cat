@@ -1,0 +1,32 @@
+-- R-APP. Compose ClientTls::step's received equation over a list of steps.
+-- Each entry holds the returned actions and the post-step TLS receive count.
+-- This accounts for all AppData, even if the driver stops feeding HTTP.
+from RattleGenerated.Prelude use List, ℕ, length, [], ◌∷◌, ◌%◌, ◌++◌, ◌+◌, ◌≡◌
+from std.Path use ap, sym, ◌∙◌
+from native.Nat use mod-add-mod
+from native.List use length-append
+from Rattle.tls_engine.specs use WRAP, appdata
+from Rattle.tls_engine_spec.specs.Conn use Action
+
+pub count-grow : (rx n k : ℕ) → rx ≡ n % WRAP → (rx + k) % WRAP ≡ (n + k) % WRAP
+count-grow rx n k h = ap (λ v. (v + k) % WRAP) h ∙ mod-add-mod n WRAP k
+
+pub count-append : (rx : ℕ) (r x : List ℕ) → rx ≡ length r % WRAP
+    → (rx + length x) % WRAP ≡ length (r ++ x) % WRAP
+count-append rx r x h = count-grow rx (length r) (length x) h ∙ ap (λ v. v % WRAP) (sym (length-append r x))
+
+abbrev pub Received : ℕ → List (List Action × ℕ) → ℕ → Type 0
+Received rx [] final = rx ≡ final
+Received rx (st ∷ rest) final =
+    (st.1 ≡ (rx + length (appdata st.0)) % WRAP) × Received st.1 rest final
+
+abbrev pub delivered : List ℕ → List (List Action × ℕ) → List ℕ
+delivered prefix [] = prefix
+delivered prefix (st ∷ rest) = delivered (prefix ++ appdata st.0) rest
+
+pub received-run : (rx : ℕ) (prefix : List ℕ) (steps : List (List Action × ℕ)) (final : ℕ)
+    → rx ≡ length prefix % WRAP → Received rx steps final
+    → final ≡ length (delivered prefix steps) % WRAP
+received-run rx prefix [] final h r = sym r ∙ h
+received-run rx prefix (st ∷ rest) final h r =
+    received-run st.1 (prefix ++ appdata st.0) rest final (r.0 ∙ count-append rx prefix (appdata st.0) h) r.1

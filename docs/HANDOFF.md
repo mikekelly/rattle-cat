@@ -1,8 +1,9 @@
 # Handoff (workstreams A and F, rattle-cat)
 
-21 December 2026, at publication: after the final programme review's fix rounds (CR-9; CR-10
-after Astra's re-review; CR-11 after its final check). The libraries are now pinned to their
-published GitHub commits.
+23 December 2026. The current build uses the 21 December roadmap merge commits
+listed in [REPRODUCING.md](REPRODUCING.md#library-pins). The original publication and
+the later gate on `roadmap` used different pins. Their results appear below for comparison.
+
 - **Plans:** `docs/PLAN.md` (A, revision 5) and `docs/PLAN-F.md` (F, revision 2).
 - **Reviews and dispositions:** `docs/REVIEWS.md`.
 - **Planted bugs:** `docs/PROOFS.md` and `tests/mutations.py`.
@@ -15,9 +16,11 @@ Where a record below names "the README's" claims table or rows, that content is 
 
 ## Reproduce the last result
 
-The libraries come from GitHub by `git_override` at the commits pinned in `MODULE.bazel` (table
-below): rattle-tls and rattle-http1 at commits of their branch `roadmap`, the others at their `main`. Building needs only the toolchain sibling, `../rattle/rattle`, at the pinned Rattle commit
-with its compiler built.
+The root pins all eleven libraries to the 21 December merge commits in `MODULE.bazel`.
+Use real sibling checkouts for the pinned Rattle toolchain and the profile. For this build
+the profile checkout is rattle-http `db9a61c`, with PROFILE revision 7 unchanged. Historical
+gates below used their own dependency sets. A disk cache requires
+`--remote_download_outputs=all` to materialize intermediate verdicts.
 
 Run these from the repository root with a clean tree. The two launcher steps refuse to run without
 `RATTLE_SLICE`: run them under `rattle-http/tools/slice-lock`, which sets it, or set it yourself
@@ -43,10 +46,9 @@ python3 -I app/https/check/run.py       # the HTTPS adapter's checks
   - a rattle-http checkout at exactly the `rattle_http_shared` pin, for `docs/PROFILE.md`;
   - OpenSSL 3.5.5.
 
-### Result on branch `roadmap`: the gate passed at `4104c40` (21 Dec, 13:32 UTC)
+### Historical gate at `4104c40` with the M6 pins (21 Dec, 13:32 UTC)
 
-This is the gate for the `roadmap` branch. The result below it, at `c8eff20`, remains the result
-for `main`. The gate ran at rattle-cat `4104c4095fab7d7ac1a542871b537671d584ccee`, in a fresh
+This gate preceded the merge to `main` at `7bac3af` by two documentation commits. The gate ran at rattle-cat `4104c4095fab7d7ac1a542871b537671d584ccee`, in a fresh
 layout: a clone of this repository at that commit, a clone of rattle-http detached at the
 `rattle_http_shared` pin `bfbd2d4`, and a clone of Rattle at `3237c14` with its built compiler
 copied in (SHA-256 `f33002fb…`, checked). Every library came from GitHub by `git_override`;
@@ -79,9 +81,9 @@ below); the two socket items remain observed by tested adapter code.
 published). This section is a docs-only commit after `4104c40`; the gate was not rerun at it. No
 review has read this branch.
 
-### Last result: the final gate passed at the published pins (21 Dec, 00:29 UTC)
+### Historical gate at the original publication pins (21 Dec, 00:29 UTC)
 
-This is the authoritative run. The gate ran at rattle-cat `c8eff20`, with every library taken from
+The publication gate ran at rattle-cat `c8eff20`, with every library taken from
 its GitHub commit by `git_override`, and passed:
 
 - the launcher exited 0, and the trusted build completed (`bazel-bin/cat-build.log`, archived);
@@ -143,16 +145,12 @@ digest of the tree Bazel fetched.
 | `rattle_http_shared` (`strip_prefix = "shared"`) | `https://github.com/mikekelly/rattle-http.git` | `bfbd2d467a771b83264cb9a32ebc3b33198af12c` |
 | `rattle_pki` | `https://github.com/mikekelly/rattle-pki.git` | `3806e5d75a0bf83be76dfc8cdbd643ef2cf1466a` |
 | `rattle_jose` | `https://github.com/mikekelly/rattle-jose.git` | `eef5c6aa96fb338187d8d165ae47174d061e9a53` |
-| `rattle_tls` | `https://github.com/mikekelly/rattle-tls.git` | `d565eacc089d2a1548793c5a4135100a06d78596` (tag `roadmap-m6`, branch `roadmap`) |
-| `rattle_http1` | `https://github.com/mikekelly/rattle-http1.git` | `035478dda4948a3703af4dfe3f744a85e7e7af43` (branch `roadmap`) |
-
-At `c8eff20`'s gate these two were `0bb89a10bfcd761c199ca42352f664691efef69b` and
-`f7a7c0de5326abb3af10d1c5dab4636ea1f5db6a` (their `main`); branch `roadmap` re-pins them as above.
+| `rattle_tls` | `https://github.com/mikekelly/rattle-tls.git` | `0bb89a10bfcd761c199ca42352f664691efef69b` |
+| `rattle_http1` | `https://github.com/mikekelly/rattle-http1.git` | `f7a7c0de5326abb3af10d1c5dab4636ea1f5db6a` |
 | `rattle_sha2` | `https://github.com/mikekelly/rattle-sha2.git` | `917a2f28aa20026a19ffb1c5fb2e102ed3e6b0c3` |
 
 The crypto modules (`rattle_mldsa`, `rattle_mlkem`, `rattle_sha3`, `rattle_x25519`,
-`rattle_x25519mlkem768`) keep their earlier pins. They are listed in `MODULE.bazel` and bound the
-same way.
+`rattle_x25519mlkem768`) at this gate are listed in `MODULE.bazel` at `c8eff20` and bound the same way.
 
 - `MODULE.bazel`: SHA-256 `d98c16e9c16875043df3729745890aa9ec2411ce57ead984e209130cf76aebd4`.
 - `MODULE.bazel.lock`: SHA-256 `19909a5786d984c335ad6d85d2fe8187a48a448b393d48d9d2b7579761d03770`.
@@ -447,12 +445,20 @@ them is listed under item 2.
      authenticated application bytes with HTTP on that connection.
    - **What waits on them:** I-1, I-2 and I-4 are tested only because of them, and I-8, I-9, I-D,
      I-L and T5 are conditional on them.
-   - **Owners:** D with F for the `ClientTls` fold (`app/https/specs/Run.antt`); F with D's
-     accepted-send and admitted-AppData exports (F-CR9 items 1–3), which rattle-tls M6 now
-     provides (`app_received`, `app_sent`, `consumed`). F's part of R-APP (that E is fed exactly
-     the connection's AppData and TLS accepts exactly E's output) needs the data path of
-     `conn.rs` in proved code (item 6); the run-level statement over the TLS history (I3 (3),
-     the `ClientTls` fold's transcript facts) waits for the TLS stream's later tags.
+   - **D and F.** With rattle-tls `d92678e`, `ClientRun` carries D2's `Pm` including
+     `CFacts2` and the validation time. D2's step contract still leaves the correspondence of
+     the handshake input records and output flights with this history open. For R-APP, F
+     now preserves the client step's application plaintexts when filtering its actions.
+     Each send has a TLS counter equation and, on acceptance while still running, a
+     sealing equation for the exact HTTP prefix. See [the ninth round](PROOFS.md).
+   - **Remaining adapter work.** Prove that the actual connection loop associates those
+     steps with HTTP on the same connection. It must distinguish bytes delivered by TLS
+     from bytes admitted to HTTP, including intentionally ignored bytes after dispatch,
+     a pipelined suffix, refusal and EOF. Keep the bounded HTTP stream and account for
+     ignored bytes separately. The proposed `SLink` on `roadmap-wip` at `4d9a46e` assumes
+     equality for non-broken readers and writers, which misses this distinction. Its
+     count lemmas underpin the receive-history result. No `ServerTls` owner or proof of
+     the whole `conn.rs` ordering is claimed.
 2. **The dispatcher's run invariant** (`app/dispatch`). **Proved** (item 8): refusal isolation over
    a per-dispatch trace of transition calls, a `Dropped` refusal included; the launch-selected policy
    (R-POLICY at the dispatcher); A's state as a run of the twin (the history), with every
@@ -493,8 +499,8 @@ them is listed under item 2.
 6. **The connection ordering** in `app/https/src/conn.rs`. It is written in the Rust dialect and
    tested. Since the HTTPS adapter round it only transcribes the proved observations (item 8) and
    the failure origin (item 9); what it still decides is the order of events and which bytes
-   reach E and TLS: that every AppData payload TLS delivers is fed to E, in order, and that only
-   the core's send functions offer TLS bytes (R-APP's adapter part; see item 1).
+   reach E and TLS: which AppData bytes reach E in order, which remain
+   unconsumed or ignored, and whether only the core's send functions offer TLS bytes (R-APP's adapter part; see item 1).
 7. **A's exact sign-event accounting.** **Proved** (`c827166`, `Acks.antt` `H1-sign-events-exact`).
 8. **Proved HTTPS observations.** **Done** (branch `roadmap`, `adca381`): `ServerWrite::responded`,
    `ClientRead::answer` and `ClientRead::health`, with contracts tied to E's response-completion

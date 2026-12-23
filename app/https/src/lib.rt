@@ -1,6 +1,6 @@
 //! F's HTTPS adapter (rattle-cat docs/PLAN-F.md §2.7 and revision 2's B8; rattle-http
-//! INTERFACES.md I3 "The HTTPS adapter"): D2's TLS engines (rattle-tls at `roadmap-m6`, d565eac)
-//! joined to E's HTTP/1.1 engines (rattle-http1 at roadmap 035478d), sans IO, in both roles.
+//! INTERFACES.md I3 "The HTTPS adapter"): D2's TLS engines (rattle-tls at d92678e)
+//! joined to E's HTTP/1.1 engines (rattle-http1 at 035478d), sans IO, in both roles.
 //!
 //! The proved core (this file):
 //!
@@ -28,17 +28,16 @@
 //!   E queued at submit (`take k (drop acked req)`), so the accepted offers concatenate to
 //!   `take acked req`. If TLS consumed 0 (back pressure) nothing changes; any other count is
 //!   `Broken` and E is told nothing.
-//! - **D2's client run, folded** (`ClientTls`, `specs/Run.antt`): the adapter's client engine is
-//!   owned by `ClientTls`, so every `Client::step` the adapter makes (its `step`, and the
-//!   `AppSend` in its `send`) is one of its steps from `Client::new` on. Its invariant
-//!   `ClientRun` holds after each, by `run-step` from `Client::step`'s `extends`, `history` and
-//!   `once` ensures (rattle-tls 698a395, CR-6): at most one `HandshakeComplete` so far, and the
-//!   facts it kept satisfy D2's `CFacts` (`Pm`) against the engine's current configuration, log
-//!   and transcript, the conclusion of D2's `client-history` / `client-at-most-once` for this
-//!   concrete run; from `Client::new`'s `start` (complete false, rattle-tls 89d0a3f) the first
-//!   case also has `complete ≡ false`, so `step` ensures `order`: AppData only once this engine's
-//!   completion facts are kept (`client-no-early-appdata` for the concrete run). The client's E
-//!   gets bytes only with those facts (`conn`).
+//! - **TLS accounting.** Each send preserves agreement of TLS's sent count and the length of
+//!   the HTTP send witness modulo 2^64. If the engine remains running on acceptance, D2's
+//!   `Sealed` relates the exact HTTP prefix to the TLS queue and write epoch.
+//! - **Client history.** `ClientTls` owns the TLS client. `ClientRun` counts at most one
+//!   completion and keeps its facts against the current machine (`Pm`, including `CFacts2` at
+//!   the validation time). `step` removes the completion from the returned actions while
+//!   preserving both the number and contents of AppData deliveries. It exposes D2's
+//!   `EvAdmits`, consumption, fresh read epoch and application byte counts to callers.
+//!   The count of received bytes over steps satisfying that equation is `Link.received-run`.
+//!   The adapter's ordering of these steps and feeds to HTTP remains tested in `conn`.
 //! - **Handshake gate.** `feed` and the two send functions take a `&HandshakeFacts`, which only
 //!   D2's engines make (its fields are private and it has no public constructor), as they emit
 //!   `HandshakeComplete`: no byte reaches E, and no E byte reaches `AppSend`, without one in
@@ -474,6 +473,11 @@ impl ServerWrite {
     /// (and stays `take |sent| q`, the invariant). TLS's actions are appended to `acts`.
     #[partial]
     pub fn send(&mut self, tls: &mut TServer, hs: &HandshakeFacts, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures counted { tls.old.e.tx ≡ length self.old.sent % tlss.WRAP → tls.new.e.tx ≡ length self.new.sent % tlss.WRAP }
+        ensures sealed {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st → tsp.running tls.new.e.conn ≡ true
+            → tlss.Sealed tls.old.e.conn (take k self.old.http.out) tls.new.e.conn
+        }
         ensures accepted {
             (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
             → (0 < k) × (k ≡ min (length self.old.http.out) specs.SEND_CHUNK)
@@ -578,6 +582,11 @@ impl ServerWrite {
 /// For E's own error responses (after a read failure or EOF), outside `ServerWrite`'s loop.
 #[partial]
 pub fn server_send(http: &mut HServer, tls: &mut TServer, hs: &HandshakeFacts, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+    ensures counted { tls.old.e.tx ≡ length sent.old % tlss.WRAP → tls.new.e.tx ≡ length sent.new % tlss.WRAP }
+    ensures sealed {
+        (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st → tsp.running tls.new.e.conn ≡ true
+        → tlss.Sealed tls.old.e.conn (take k http.old.out) tls.new.e.conn
+    }
     ensures accepted {
         (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
         → (0 < k) × (k ≡ min (length http.old.out) specs.SEND_CHUNK)
@@ -626,9 +635,11 @@ pub struct ClientTls {
     ghost owner: { specs.ClientOwner tls.e.m log_id },
 }
 
+// Keep the first five projections of ClientRun's model stable. The final three
+// expose the underlying connection, received byte count and accepted byte count.
 impl Model for ClientTls {
-    ghost Value = { Bool × tlstypes.Machine × ℕ × Option tsp.Facts × ℕ };
-    ghost ClientTls = { λ tls hcs facts log_id. (tls.e.conn.complete, tls.e.m, hcs, facts, log_id) };
+    ghost Value = { Bool × tlstypes.Machine × ℕ × Option tsp.Facts × ℕ × tsp.Conn × ℕ × ℕ };
+    ghost ClientTls = { λ tls hcs facts log_id. (tls.e.conn.complete, tls.e.m, hcs, facts, log_id, tls.e.conn, tls.e.rx, tls.e.tx) };
 }
 
 impl ClientTls {
@@ -640,6 +651,7 @@ impl ClientTls {
         // log's identity; with every later step's `extends`, the configuration and log identity
         // of every later state.
         ensures config { tlss.CCfgIs result.1 cfg }
+        ensures fresh { (result.6 ≡ 0) × (result.7 ≡ 0) }
         ensures log { (result.4 ≡ log.id) × (result.0 ≡ false) }
     {
         let log_id = log.id();
@@ -651,6 +663,16 @@ impl ClientTls {
     /// completion was among them.
     #[partial]
     pub fn step(&mut self, ev: TlsEvent, now: u64) -> (usize, Vec<TlsAction>, bool)
+        // Filtering HandshakeComplete preserves every AppData byte and the TLS read epoch.
+        ensures consumed { tlss.Consumes ev result.0 }
+        ensures received { self.new.6 ≡ (self.old.6 + length (tlss.appdata result.1)) % tlss.WRAP }
+        ensures sent { self.new.7 ≡ (self.old.7 + tlss.sent_by ev result.0) % tlss.WRAP }
+        ensures admitted { tlss.EvAdmits ev self.old.5 self.old.1 self.new.5 self.new.1 [] result.1 result.0 }
+        ensures validated { tlss.VTime now self.old.1 self.new.1 }
+        ensures fresh {
+            self.old.0 ≡ false → self.new.0 ≡ true → tsp.running self.new.5 ≡ true
+            → tlss.FreshRead self.new.5 self.new.1
+        }
         ensures kept { (f : tsp.Facts) → self.old.3 ≡ Some f → self.new.3 ≡ Some f }
         // No application data before the completion, on this concrete run from `Client::new`:
         // a step returns AppData only if this engine's completion facts were already kept.
@@ -712,8 +734,12 @@ impl ClientTls {
     pub fn send(&mut self, read: &mut ClientRead, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
         ensures extends { tlss.Extends self.old.1 self.new.1 }
         ensures same_log { self.new.4 ≡ self.old.4 }
-        // ClientRead::send's equations, carried (D2 exports no accepted-byte equation of its own:
-        // F-CR9's accepted sends are Open).
+        // The TLS count and the HTTP send witness advance together.
+        ensures counted { self.old.7 ≡ length sent.old % tlss.WRAP → self.new.7 ≡ length sent.new % tlss.WRAP }
+        ensures sealed {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st → tsp.running self.new.5 ≡ true
+            → tlss.Sealed self.old.5 (take k read.old.http.out) self.new.5
+        }
         ensures accepted {
             (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
             → (sent.new ≡ sent.old ++ take k (drop read.old.acked read.old.req))
@@ -829,6 +855,11 @@ impl ClientRead {
     /// sent), so the concatenation of the accepted offers is always `take acked req`.
     #[partial]
     pub fn send(&mut self, tls: &mut TClient, hs: &HandshakeFacts, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures counted { tls.old.e.tx ≡ length sent.old % tlss.WRAP → tls.new.e.tx ≡ length sent.new % tlss.WRAP }
+        ensures sealed {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st → tsp.running tls.new.e.conn ≡ true
+            → tlss.Sealed tls.old.e.conn (take k self.old.http.out) tls.new.e.conn
+        }
         ensures accepted {
             (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
             → (0 < k) × (k ≡ min (length self.old.http.out) specs.SEND_CHUNK)

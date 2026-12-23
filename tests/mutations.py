@@ -507,6 +507,18 @@ F_BUGS_HTTPS = {
     "f50": ("`failure_view` calls every message refusal a certificate refusal, validation error or not",
             [(F_HTTPS, "            if validated {\n                (Decider::This, Category::Certificate)\n",
                        "            if true {\n                (Decider::This, Category::Certificate)\n")]),
+    "f51": ("ClientTls preserves the number of AppData actions but loses their payloads",
+            [(F_HTTPS, "TlsAction::AppData(d) => out.push(TlsAction::AppData(d)),",
+                       "TlsAction::AppData(d) => out.push(TlsAction::AppData(Vec::new())),")]),
+    "f52": ("The server silently sends an extra byte before offering the response prefix",
+            [(F_HTTPS, "        let k = chunk_len(n);\n"
+                       "        let chunk = copy(&self.http.output()[..k]);\n",
+                       "        let k = chunk_len(n);\n"
+                       "        let chunk = copy(&self.http.output()[..k]);\n"
+                       '        let _ = tls.step(TlsEvent::AppSend(b"x"), now);\n')]),
+    "f53": ("The receive history forgets the earlier payloads on every step",
+            [("app/https/specs/Link.antt", "delivered (prefix ++ appdata st.0) rest",
+              "delivered (appdata st.0) rest")]),
 }
 
 BUGS.update(F_BUGS_HTTPS)
