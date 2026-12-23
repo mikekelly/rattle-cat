@@ -41,7 +41,9 @@
 //!   the validation time). `step` removes the completion from the returned actions while
 //!   preserving both the number and contents of AppData deliveries. It exposes D2's
 //!   `EvAdmits`, consumption, fresh read epoch and application byte counts to callers.
-//!   The count of received bytes over steps satisfying that equation is `Link.received-run`.
+//!   Both owners establish `Session.Reach` from construction. Their `run` contracts
+//!   expose one history, byte counters, the completion split and the subsequent records.
+//!   The flight proof requires a running, write-open engine at completion.
 //!   `Link.opened-stream` composes over supplied TLS histories and routing evidence.
 //!   `Exchange.opened-exchange` additionally assumes successful encodings and prefix
 //!   delivery in both directions. The ordering across calls remains tested in `conn`.
@@ -1124,6 +1126,7 @@ impl ClientTls {
     #[total]
     pub fn facts(&self) -> &Option<HandshakeFacts>
         ensures { result.now ≡ self.now.3 }
+        ensures history { (f : tsp.Facts) → result.now ≡ Some f → tlss.Pm self.now.1 f }
     {
         &self.facts
     }
@@ -1132,6 +1135,7 @@ impl ClientTls {
     #[total]
     pub fn run(&self)
         ensures run { specs.ClientRun self.now.0 self.now.1 self.now.2 self.now.3 }
+        ensures owner { specs.ClientOwner self.now.1 self.now.4 }
         ensures history { sess.Reach (sess.snapshot self.now) }
         ensures phases { trace.History (sess.snapshot self.now) }
     {

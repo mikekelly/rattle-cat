@@ -50,7 +50,7 @@ python3 -I app/https/check/run.py       # the HTTPS adapter's checks
 
 At [`99b1144`](https://github.com/mikekelly/rattle-cat/commit/99b114483035a9befa37219cd295e7624d93c6e8)
 the command provider passed all three scenarios on 23 December at 09:32 UTC.
-The [root pins](REPRODUCING.md#library-pins) include TLS `0d2f9d0`, HTTP/1.1
+The [pins at that revision](https://github.com/mikekelly/rattle-cat/blob/99b114483035a9befa37219cd295e7624d93c6e8/MODULE.bazel) include TLS `0d2f9d0`, HTTP/1.1
 `4f92740` and ML-DSA `4bba3e0`. The build used Rattle `3237c14` and the PROFILE
 checkout `db9a61c`. Confinement passed. The manifest attested both drivers.
 All three evidence records in the local archive
@@ -554,23 +554,21 @@ them is listed under item 2.
      authenticated application bytes with HTTP on that connection.
    - **What waits on them:** I-1, I-2 and I-4 are tested only because of them, and I-8, I-9, I-D,
      I-L and T5 are conditional on them.
-   - **D and F.** With rattle-tls `0d2f9d0`, `ClientRun` carries D2's `Pm` including
-     `CFacts2` and the validation time. D2's `handshake-run` links handshake input
-     segments to the one completing action, including the server role. The exact
-     step twin and outgoing flight correspondence remain open. For R-APP, F
-     now preserves the client step's application plaintexts when filtering its actions.
-     Each send has a TLS counter equation and, on acceptance while still running, a
-     sealing equation for the exact HTTP prefix. See [the ninth round](PROOFS.md).
-   - **Adapter progress.** The input wrappers now prove the ordered fold over an
-     actual batch. The [tenth round](PROOFS.md#f1-tenth-round-tls-plaintext-and-http-streams)
-     distinguishes pending bytes from later chunks and gives a two-direction theorem
-     conditional on the read histories and prefix delivery.
-   - **Remaining adapter work.** Carry one reader and its handshake facts over the
-     driver's calls, including pre-submit data, EOF, sends, back pressure and retirement.
-     Construct the histories and show that the bytes opened by each TLS peer are a
-     prefix of the bytes acknowledged at the other. Tie the chosen response to this
-     dispatch. The older proposed `SLink` on `roadmap-wip` at `4d9a46e` assumes byte
-     equality too early. The whole `conn.rs` ordering and server ownership remain open.
+   - **D and F.** Both TLS owners now establish `Session.Reach` from construction.
+     `Connection.history` cuts the trace at the unique completion and joins the
+     incoming records, outgoing flights and post-completion traffic. Matching
+     flights needs the engine running with writes open at the cut. In particular
+     the final queue after shutdown is a different observation.
+   - **Adapter progress.** [The eleventh round](PROOFS.md#f1-eleventh-round-connection-history)
+     covers completion filtering, exact acknowledgements, network buffering,
+     the full reader state across batches, peer framing and ciphertext prefixes.
+     It includes a test with an entire response before submit and one afterwards.
+   - **Remaining adapter work.** Prove the Rust event loop instantiates the
+     buffered operations and reader transitions on those exact histories. Relate
+     the two peers' epochs and actual network writes, including the absence of
+     a held fragment, and connect the application's response choice to dispatch.
+     Account for a client awaiting submit separately. Establish the exact TLS
+     step refinement and the driver's treatment of close, failure and retirement.
 2. **The dispatcher's run invariant** (`app/dispatch`). **Proved** (item 8): refusal isolation over
    a per-dispatch trace of transition calls, a `Dropped` refusal included; the launch-selected policy
    (R-POLICY at the dispatcher); A's state as a run of the twin (the history), with every
@@ -608,11 +606,11 @@ them is listed under item 2.
    `Signing` has `acks = 0`; any other has `acks = sign_actions` and no outstanding token). Open:
    that no operation is at `Signing` between dispatches (tested in every memrun trace); the plan is
    in "Next smallest useful claim".
-6. **The connection ordering** in `app/https/src/conn.rs`. It is written in the Rust dialect and
-   tested. It selects the reader, supplies the server facts, re-steps TLS on buffered
-   input after completion and applies receipts to the connection. The core proves the
-   batch fold. Relating all batches, sends and observations on this connection remains
-   open (R-APP, item 1).
+6. **The connection ordering** in `app/https/src/conn.rs` remains tested. The
+   checked owners retain the completion, the buffer applies each input consumption,
+   and each accepted send identifies the event and bytes. Rust still chooses the
+   calls, re-entry and HTTP reader, applies EOF and transcribes the observations.
+   See item 1 for the remaining proof premises.
 7. **A's exact sign-event accounting.** **Proved** (`c827166`, `Acks.antt` `H1-sign-events-exact`).
 8. **Proved HTTPS observations.** **Done** (branch `roadmap`, `adca381`): `ServerWrite::responded`,
    `ClientRead::answer` and `ClientRead::health`, with contracts tied to E's response-completion

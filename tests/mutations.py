@@ -574,6 +574,11 @@ F_BUGS_HTTPS = {
     "f72": ("Lose the remaining TLS deliveries after the reader stops",
             [("app/https/specs/Flow.antt", "tail ≡ omitted ps ++ appdata (trace-actions ts)",
               "tail ≡ omitted ps")]),
+    "f73": ("Bind the acknowledged TLS send to the HTTP suffix instead of the prefix",
+            [(F_HTTPS, "acts.old acts.new (take k read.old.http.out) k",
+                       "acts.old acts.new (drop k read.old.http.out) k")]),
+    "f74": ("Put the closing alert before the application's encrypted records",
+            [("app/https/specs/Peer.antt", "(wire ≡ payload ++ rec)", "(wire ≡ rec ++ payload)")]),
 }
 
 BUGS.update(F_BUGS_HTTPS)

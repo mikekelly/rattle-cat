@@ -33,7 +33,7 @@ three scenarios and checks their schema-v3 evidence. Each emitted claim must mat
 
 **Recorded gate on 23 December 2026.** All three scenarios passed at
 [`99b1144`](https://github.com/mikekelly/rattle-cat/commit/99b114483035a9befa37219cd295e7624d93c6e8)
-with the [published library pins](docs/REPRODUCING.md#library-pins), including
+with the [pins at that revision](https://github.com/mikekelly/rattle-cat/blob/99b114483035a9befa37219cd295e7624d93c6e8/MODULE.bazel), including
 TLS `0d2f9d0`, HTTP/1.1 `4f92740` and ML-DSA `4bba3e0`.
 [HANDOFF.md](docs/HANDOFF.md) records the inputs and executable hashes for each run.
 
@@ -73,11 +73,14 @@ the origin on success and the downloaded chain whenever one was issued.
   The review identifier in evidence refers to that historical review.
 
 The [assumption ledger](https://github.com/mikekelly/rattle-http/blob/935ce40cd5472c8e1a3879c0a9a06ccf738dc525/docs/THEOREM.md)
-retains three implementation refinements. **R-TLS-HIST** now has a proof linking received
-handshake segments to completion. The outbound flights and full step refinement remain open.
-For **R-APP**, the adapter proves ordered admission within each TLS input batch.
-The [exchange proof](docs/PROOFS.md#f1-tenth-round-tls-plaintext-and-http-streams)
-still requires the connection histories and ordered prefix delivery between peers. **R-POLICY** conditions T5-deny and I-D. Policy
+retains three implementation refinements. For **R-TLS-HIST**, the owners now
+link both handshake directions to one completion, with the outgoing bytes
+split between acknowledged writes and the remaining queue. The completing
+state must be running with writes open. Exact step refinement remains open.
+For **R-APP**, the [connection proof](docs/PROOFS.md#f1-eleventh-round-connection-history)
+covers the owned engines, network buffer operations and paired exchange under
+the documented framing, transport and HTTP conditions. The live Rust driver
+still has to establish those conditions on each connection. **R-POLICY** conditions T5-deny and I-D. Policy
 preservation is proved for each `Ca`, while the driver's use of the same bootstrapped instance
 throughout a run rests on inspection. See the [open obligations](docs/HANDOFF.md#first-open-proof-obligations)
 for the remaining work.

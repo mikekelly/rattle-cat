@@ -10,10 +10,10 @@ The status words are those of rattle-http's `CONVENTIONS.md`: **Proved**, **Prov
 hypotheses, **Reviewed**, **Tested only** and **Open**.
 
 **Scope of the evidence.** The component results below include the dispatcher and HTTPS
-proofs recorded in [PROOFS.md](PROOFS.md) §F.1, rounds six to nine. The 21 December 2026
+proofs recorded in [PROOFS.md](PROOFS.md) §F.1, rounds six to eleven. The 21 December 2026
 gate at `4104c40` used rattle-http1 `035478d` and rattle-tls `d565eac`. The 23 December gate
 at `aa21c53` passed with rattle-tls `d92678e` and rattle-mldsa `6982375`.
-The later gate at `7a95078` passed again at the current pins.
+The gates at `7a95078` and `99b1144` used their respective [earlier pins](HANDOFF.md).
 The [emitted claims](#claims-emitted-in-integration-evidence-cas-claims-record) retain the
 matrix statuses even where later proofs cover additional steps.
 
@@ -89,8 +89,10 @@ contract through the `Jose` trait. The CA uses the adapter for C.
 | Client: at most one finalize — so no second finalize after a lost reply; **prefix safety**: after a lost finalize the requests are a prefix of the recovery sequence (HEAD newNonce, POST-as-GET of the order, POST-as-GET of its certificate), and a second lost reply stops the client; **exact recovery only on `Recovered`**; `Downloaded`/`Installed` guards; stop on denial; every CA connection pinned to the bootstrap leaf | **Proved**, the certificate URL included: once `Recovered`, the last request went to the certificate URL of a valid order in a reply the client acted on in that run (`t5-recovered`, `2d5b1c8`) | `app/client` |
 | **HTTPS read and write loops.** `ServerRead` and `ClientRead` maintain E's read invariants over the admitted chunks, including the submitted request encoding for the client. `ServerWrite` maintains the sent prefix of E's response queue. It acknowledges a chunk only after TLS consumes it. A client in `Done` offers nothing. `ClientTls` tracks the client role, configuration and log identity, keeps at most one completion with D2's `Pm` facts, and excludes early application data. | **Proved** for the recorded loop contracts. Connection ordering in `conn.rs` and the correspondence of all TLS application bytes with HTTP remain **Tested only**. | `app/https/specs/Feed.antt`, `Run.antt`, `app/https/src/lib.rt` |
 | **TLS byte accounting.** `ClientTls::step` preserves the delivered AppData bytes when removing completion actions, carries D2's `EvAdmits`, stopped-engine guarantee and monotone completion, and reports its consumed and application byte counts. `received-run` composes the receive equation over step lists. Each send preserves agreement of the TLS count and HTTP witness modulo 2^64. Acceptance with TLS still running seals the offered HTTP prefix. | **Proved** for returning calls and the indicated step premises (f51–f54). Relating the whole driver history to HTTP on that connection remains **Open**. | `app/https/src/lib.rt`, `proofs/Invariants.antt`, `specs/Link.antt` |
-| **TLS to HTTP admission.** Each input wrapper returns the TLS step's actions in order (on the client after keeping completion). An admitted payload causes exactly one HTTP step on the pending suffix and that payload. `batch-stream` accounts for every byte, including whole chunks omitted after the reader stops. Client acknowledgements preserve the admitted stream and the sent request prefix equation. | **Proved** per returning call. The actual choice and sequencing of calls in `conn.rs` remains **Tested only**. | `app/https/src/lib.rt`, `specs/Admission.antt`, `proofs/Lib.antt` |
+| **TLS to HTTP admission.** Each input wrapper returns the TLS step's actions in order after its owner keeps completion. An admitted payload causes exactly one HTTP step on the pending suffix and that payload. `batch-stream` accounts for every byte, including whole chunks omitted after the reader stops. Client acknowledgements preserve the admitted stream and the sent request prefix equation. | **Proved** per returning call. The actual choice and sequencing of calls in `conn.rs` remains **Tested only**. | `app/https/src/lib.rt`, `specs/Admission.antt`, `proofs/Lib.antt` |
 | **Paired read intervals.** `opened-exchange` links the records opened at each peer to the serialized request and response and to HTTP dispatch and delivery. A short prefix cannot explain a completed exchange under its premises. | **Proved conditionally** on the two connected TLS histories, routing, HTTP invariants, successful encodings, dispatch and client completion, and ordered prefix delivery of acknowledged bytes at both peers. Deriving these premises for a driver run remains **Open** (R-APP). | `app/https/specs/Link.antt`, `specs/Exchange.antt` |
+| **Complete TLS call histories.** Both owners start with their own role, configuration and log. Their `run` and server `retire` contracts expose one chronological trace with exact application byte totals, first completion and retained facts. When the completing state is running with writes open, the same witness identifies both handshake directions and the subsequent records. | **Proved** for the checked owners under the stated condition on the completing snapshot. The history is an existential proof witness. Physical transport and exact functional equivalence of TLS `step` remain open. | `app/https/specs/Session.antt`, `Path.antt`, `Connection.antt` |
+| **Transport and HTTP correspondence.** The checked buffer consumes the exact TLS prefix. Reader transitions give `Routed` and accepted sends yield ordered sealed offers under write continuity. `peer-exchange` derives both plaintext prefixes from matched epochs and delivery of framed ciphertext. | **Proved, given** the event histories, buffer and reader relations, acknowledgement and epoch conditions, transport alignment and the HTTP premises in [round eleven](PROOFS.md#f1-eleventh-round-connection-history). Showing that the live driver supplies all premises remains **Open**. | `app/https/specs/Buffer.antt`, `Flow.antt`, `Peer.antt` |
 | **Four HTTPS observations** (HANDOFF item 8, CR-13 (a)). For `ca:http_server` and `enroll:http_server_origin`, `ServerWrite::responded` implies a closed server, the entire response queue acknowledged, equality with the supplied response's serialization, and a completed request of the same method. For `enroll:http_client`, `ClientRead::answer` returning a response implies full request acknowledgement, `Done`, a submitted request encoding and that response parsed from the admitted bytes. For `enroll:health`, `ClientRead::health` additionally establishes status 200 and body `specs.HEALTH_BODY`. | **Proved** as local implications (plants f40–f48). `Submitted` and `Completes` witness a request. Selecting `GET /health` on the intended connection, associating the peer's bytes with that exchange and transcribing the observations into evidence remain tested. | `app/https/src/lib.rt`, `specs/Model.antt`, `specs/Feed.antt`, `proofs/Lib.antt` |
 | The TLS failure origin in the evidence (HANDOFF item 9; CR-13 (b)): every failure record's `decided_by` and `category` are D2's proved failure (rattle-tls M6 `Client::failure` / `Server::failure`, which `step`'s `failed` ensures ties to the connection's one `Fail`; the client's `validation_error`, whose failure M6's `VLink` proves is `validation_failure e`), read by `failure_view`, proved equal to `specs.decider` / `specs.category`: this endpoint's record refusal `record`, its stage-2 refusal `handshake_message`, its message refusal `unknown` unless a validation refusal (`certificate`), its local failure `unknown`; the peer's alert: the other side, `unknown`; the transport's EOF: `unknown`, `unknown` | **Proved** (`failure_view`; plants f49, f50); the drivers' string encoding and the record assembly (`app/https/net`) **Tested** (https_check `garbage-to-server`, the harness). Not expressible in v3 and kept `unknown`: a message refusal's stage (D2 exports only the phase), a local failure's category, the transport's EOF as a side | `app/https/src/lib.rt` `failure_view`, `conn.rs` `failure_view`, `app/https/net` `record_peer` |
 | Stage 3 in memory with C's JOSE implementation | **Tested only**. The recorded 23 scenarios and 545 checks include the dispatch trace, selected policy, served certificate and committed DER. | `tests/memrun.py` |
@@ -104,20 +106,20 @@ The review ID identifies the historical paper review. A checked boundary observa
 cannot change the status of an implication.
 
 The [current pins](REPRODUCING.md#library-pins) include two further results.
-At rattle-mldsa [`4bba3e0`](https://github.com/mikekelly/rattle-mldsa/blob/4bba3e01f55173e9b1780b80059f7ec7afe050ac/docs/CLAIMS.md),
-both public verifiers and both key generators terminate and match the bounded
-FIPS 204 twin. The signing paths terminate and enforce the context, key and
-output contracts. Whether they accept the twin's first candidate remains
-open. The wrapper's call behaviour and the twin's agreement with the standard
-are separate review obligations. The emitted assumptions are unchanged.
+At rattle-mldsa [`5e0d88b`](https://github.com/mikekelly/rattle-mldsa/blob/5e0d88b5c39bbae434aeb791908c11a0920e0ad0/docs/CLAIMS.md),
+key generation and verification match the bounded FIPS 204 twin. Every generated
+key passes the expanded-key check. Once the key and context checks pass, both
+signing APIs give the twin's first accepted candidate within 814 attempts.
+Exhaustion identifies the twin's continuation. Wrapper behaviour and the
+reading of the bounded twin against the standard remain separate obligations.
 
-At rattle-tls `0d2f9d0`, `handshake-run` identifies the received handshake
-segments with the completion witness for both roles under its trace premises.
-It establishes a single completion and an empty reassembly buffer. The client
-facts include a named validation time. **R-TLS-HIST** still requires the
-outgoing flight correspondence and the full step refinement. **R-APP** still
-requires the actual connection histories and ordered prefix delivery used by
-the [paired read proof](PROOFS.md#f1-tenth-round-tls-plaintext-and-http-streams).
+At rattle-tls [`567e629`](https://github.com/mikekelly/rattle-tls/blob/567e6298e11c144d9b6435052f9f78b94fbc1026/docs/CLAIMS.md),
+`flight-history` matches the consumed handshake messages and the acknowledged
+and still queued outgoing handshake records to the same completion.
+**R-TLS-HIST** retains the exact step refinement. **R-APP** retains the
+association of the concrete driver calls with the peers' wire histories and
+the application exchange. The [connection proof](PROOFS.md#f1-eleventh-round-connection-history)
+gives the precise scope. The emitted assumptions are unchanged.
 **R-POLICY** remains a hypothesis of T5-deny and I-D because the driver's reuse of the
 bootstrapped CA is established by inspection. The [CR-13 evidence ledger](https://github.com/mikekelly/rattle-http/blob/935ce40cd5472c8e1a3879c0a9a06ccf738dc525/docs/THEOREM.md)
 records the component results while preserving the emitted statuses and assumptions.

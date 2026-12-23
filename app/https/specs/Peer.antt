@@ -3,7 +3,7 @@
 -- no partially held handshake message, starting at a matching epoch.
 from RattleGenerated.Prelude use
     Err, List, None, Ok, Option, Result, Some, [], false, true, length, ℕ,
-    ◌++◌, ◌+◌, ◌∷◌, ◌≡◌, inl, inr, ⊤
+    ◌++◌, ◌+◌, ◌∷◌, ◌≡◌, ◌⊎◌, inl, inr, ⊤
 from std.Path use ap, refl, subst, sym, ◌∙◌
 from std.List use append-nil, append_assoc
 from native.List use take, drop, take_left, drop_left, length-append
@@ -15,7 +15,7 @@ from Rattle.rfc9846record.specs.Lemmas.Flight use chunks-joined, joined
 from Rattle.rfc9846record.specs.Lemmas.Machine use seal_moves, seal_step-moves
 from Rattle.tls_engine_spec.specs.Conn use Conn, MAX_FRAGMENT, seal_all
 from Rattle.tls_engine_spec.specs.Lemmas.Keys use res-cases
-from Rattle.tls_engine.specs use Reads, Sealed, RAppData, cat, appdata, admitted, open_record, opened_item
+from Rattle.tls_engine.specs use Reads, Sealed, RAppData, RAlert, cat, appdata, admitted, open_record, opened_item
 from Rattle.tls_engine.types use Machine
 from Rattle.tls_engine.specs.Lemmas.Hist use Run3, admits-run, cat-app, emitted3, wire
 from Rattle.cat_https.specs.Exchange use Interval, opened-exchange
@@ -56,19 +56,19 @@ Framed r rs s d = (rd : Reads r rs s d) × Aligned r rs s d rd
 
 -- The concrete header returned on success, without a separate assumption
 -- that the sealed buffer had at least five bytes or the right outer type.
-seal-protect : (w : State) (p rec : List ℕ)
-    → seal_step w 23 p 0 ≡ (advance w, Ok rec)
-    → protect w 23 p 0 ≡ (advance w, Ok rec)
-seal-protect w p rec ok = grind_qf
+seal-protect : (w : State) (t : ℕ) (p rec : List ℕ)
+    → seal_step w t p 0 ≡ (advance w, Ok rec)
+    → protect w t p 0 ≡ (advance w, Ok rec)
+seal-protect w t p rec ok = grind_qf
 
 seal-header : (w : State) (h rec : List ℕ) (o : Option (List ℕ))
     → sealed w h o ≡ (advance w, Ok rec) → (body : List ℕ) × (rec ≡ h ++ body)
 seal-header w h rec None ok = absurd (cc (ap (λ v. v.1) ok))
 seal-header w h rec (Some b) ok = (b, sym (cc (ap (λ v. v.1) ok)))
 
-open-length : (r : State) (h body p : List ℕ)
-    → open_step r h body ≡ (advance r, Ok (23, p)) → declared h ≡ length body
-open-length r h body p ok = grind_qf
+open-length : (r : State) (t : ℕ) (h body p : List ℕ)
+    → open_step r h body ≡ (advance r, Ok (t, p)) → declared h ≡ length body
+open-length r t h body p ok = grind_qf
 
 -- One application record. RoundTrip gives the exact type and payload,
 -- then D2's Connected dispatch admits that payload.
@@ -78,7 +78,7 @@ pub record-opens : (w r : State) (p rec : List ℕ) → Match w r
 record-opens w r p rec m ok =
     let text = inner p 23 0 in
     let h = header (length text + TAG_LEN) in
-    let parts = seal-header w h rec (aead_seal w.key (nonce w.iv w.seq) h text) (seal-protect w p rec ok) in
+    let parts = seal-header w h rec (aead_seal w.key (nonce w.iv w.seq) h text) (seal-protect w 23 p rec ok) in
     let b = parts.0 in
     let hd : take 5 rec ≡ h = ap (take 5) parts.1 ∙ take_left h b in
     let bd : drop 5 rec ≡ b = ap (drop 5) parts.1 ∙ drop_left h b in
@@ -90,7 +90,7 @@ record-opens w r p rec m ok =
         ap (λ z. opened_item z true false) opened in
     ((h, b, parts.1, refl, false, [], grind only (item, append-nil p),
       (sym (ap (λ z. z.0) item), refl)),
-     (refl, open-length r h b p opened, tt))
+     (refl, open-length r 23 h b p opened, tt))
 
 -- Compose framed D2 reads, preserving the flags on the actual witnesses.
 framed-app : (r s t : Option State) (xs ys : List (List ℕ)) (u v : List ℕ)
@@ -249,6 +249,47 @@ framed-prefix r s t (x ∷ xs) (y ∷ ys) u v rest a b wire =
     (more.0, grind only (l.6, q.6, same, more.1, append_assoc (admitted lx.1) l.5 more.0),
      more.2, more.3, more.4)
 
+-- A peer may consume the last payload record and the following close_notify
+-- in one NetInput. Use the same write epoch immediately after the offers.
+-- The alert advances the read epoch but contributes no HTTP bytes.
+abbrev pub WireEnd : Option State → List ℕ → List ℕ → Type 0
+WireEnd last payload wire =
+    (wire ≡ payload)
+    ⊎ ((w : State) × (rec : List ℕ) × (last ≡ Some w)
+       × (seal_step w 21 [ 1, 0 ] 0 ≡ (advance w, Ok rec)) × (wire ≡ payload ++ rec))
+
+close-opens : (w r : State) (rec : List ℕ) → Match w r
+    → seal_step w 21 [ 1, 0 ] 0 ≡ (advance w, Ok rec)
+    → Framed (Some r) [ rec ] (Some (advance r)) []
+close-opens w r rec m ok =
+    let msg : List ℕ = [ 1, 0 ] in
+    let text = inner msg 21 0 in
+    let h = header (length text + TAG_LEN) in
+    let parts = seal-header w h rec (aead_seal w.key (nonce w.iv w.seq) h text) (seal-protect w 21 msg rec ok) in
+    let b = parts.0 in
+    let hd : take 5 rec ≡ h = ap (take 5) parts.1 ∙ take_left h b in
+    let bd : drop 5 rec ≡ b = ap (drop 5) parts.1 ∙ drop_left h b in
+    let opened : open_step r h b ≡ (advance r, Ok (21, msg)) =
+        ap (λ x. open_step r x b) (sym hd)
+          ∙ ap (λ x. open_step r (take 5 rec) x) (sym bd)
+          ∙ round-trip w r 21 msg 0 rec m.0 m.1 m.2 m.3 ok in
+    let item : open_record (Some r) h b false true false ≡ (Some (advance r), RAlert 0) =
+        ap (λ z. opened_item z true false) opened in
+    ((h, b, parts.1, refl, false, [], rw item refl, (sym (ap (λ z. z.0) item), refl)),
+     (refl, open-length r 21 h b msg opened, tt))
+
+with-close : (r s w : Option State) (rs : List (List ℕ)) (payload wire : List ℕ)
+    → Framed r rs s payload → Matched w s → WireEnd w (cat rs) wire
+    → (t : Option State) × (xs : List (List ℕ)) × (cat xs ≡ wire) × Framed r xs t payload
+with-close r s w rs payload wire h m (inl same) = (s, rs, sym same, h)
+with-close r s w rs payload wire h m (inr p) =
+    let eq : m.0 ≡ p.0 = grind only (m.2, p.2) in
+    let ok = close-opens p.0 m.1 p.1 (subst (λ z. Match z m.1) eq m.4) p.3 in
+    let end = Some (advance m.1) in
+    let full = framed-app r s end rs [ p.1 ] payload [] h (rw m.3 ok) in
+    (end, rs ++ [ p.1 ], grind only (cat-app rs [ p.1 ], p.4, append-nil p.1),
+     subst (Framed r (rs ++ [ p.1 ]) end) (append-nil payload) full)
+
 -- Hypotheses about the actual D2 receive interval. Its consumed wire
 -- bytes form a prefix of the sender's application records. Alignment
 -- concerns only framing and the absence of a held handshake fragment.
@@ -257,7 +298,7 @@ abbrev pub Transport : (c : Conn) (m : Machine) (ss : Run3) (x y : List ℕ)
 Transport c m ss x y i os =
     let peer = admits-run c m ss i.0 i.1 i.2 i.3 in
     (w : Option State) × (w' : Option State) × Offers w os w' × Matched w c.read
-      × (rest : List ℕ) × (wire ss ++ rest ≡ ciphertext os)
+      × (rest : List ℕ) × WireEnd w' (ciphertext os) (wire ss ++ rest)
       × Aligned c.read peer.0 peer.1 (appdata (emitted3 ss)) peer.3
 
 -- This is the plaintext prefix needed by Exchange in one direction.
@@ -268,9 +309,11 @@ pub peer-prefix : (c : Conn) (m : Machine) (ss : Run3) (x y : List ℕ)
 peer-prefix c m ss x y i os tr =
     let peer = admits-run c m ss i.0 i.1 i.2 i.3 in
     let sender = offers-open tr.0 tr.1 c.read os tr.2 tr.3 in
-    let eq = ap (λ z. z ++ tr.4) peer.2 ∙ tr.5 ∙ sym sender.3 in
-    let prefix = framed-prefix c.read peer.1 sender.0 peer.0 sender.2 (appdata (emitted3 ss))
-                   (offered os) tr.4 (peer.3, tr.6) sender.4 eq in
+    let end = with-close c.read sender.0 tr.1 sender.2 (offered os) (wire ss ++ tr.4)
+                sender.4 sender.1 (rw sender.3 tr.5) in
+    let eq = ap (λ z. z ++ tr.4) peer.2 ∙ sym end.2 in
+    let prefix = framed-prefix c.read peer.1 end.0 peer.0 end.1 (appdata (emitted3 ss))
+                   (offered os) tr.4 (peer.3, tr.6) end.3 eq in
     (prefix.0, prefix.1)
 
 -- Local HTTP accounting. Each accepted offer is the next slice of

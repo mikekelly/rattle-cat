@@ -541,3 +541,105 @@ Restore the changed file between trials.
 | f61 | Open the response on the server's request interval | `opened-exchange` response conclusion |
 | f62 | Add a byte to the opened request | `opened-exchange` request conclusion |
 | f63 | Append fabricated AppData during a send | `ClientRead::send` frame clause |
+
+#### F.1, eleventh round: connection history
+
+A TLS owner now has an erased history invariant from construction.
+The proof allocates no runtime traffic log.
+
+1. **One owner per live engine.** `ClientTls` and `ServerTls` retain the
+   first completion. `filter_actions` removes just the completion actions
+   and preserves all other actions in order. The server survives retirement
+   as the exact returned configuration and the retained facts. In the Rust
+   driver, `Tls::Retired` holds the latter. The server's error response goes
+   through the same owner as its successful response.
+2. **One sequence of calls.** In [Session.antt](../app/https/specs/Session.antt),
+   `Call` requires the same TLS event, consumed length, raw actions and end
+   state for the flight, validation, history, record and accounting clauses.
+   `advance` computes the held facts and both byte counters. `Reach` starts
+   with the constructor's initial role phase, queue relation, plaintext read
+   epoch, empty reassembler, zero counts and no completion. `Returned` lets
+   a caller extend an existing prefix. `Offer` includes the case where a
+   helper makes no TLS call. A blocked TLS offer has zero consumption.
+   On acceptance, `Acknowledged` identifies the very HTTP queue prefix,
+   consumption and the raw actions of the corresponding `AppSend`.
+3. **The completion cut.** [Path.antt](../app/https/specs/Path.antt) derives
+   total received and accepted byte counts modulo 2^64, preservation of
+   configuration and log identity, and the first completion from that trace.
+   The prefix through the completing step delivered no AppData. Both owners'
+   `run` contracts and the server's `retire` contract expose
+   [Connection.History](../app/https/specs/Connection.antt). When the
+   completing snapshot is running with writes open, monotonicity recovers
+   the required conditions on every earlier step. D2's `flight-history`
+   identifies the incoming messages and the locally generated records
+   (acknowledged prefixes plus the queue **at completion**) with the same
+   secrets, transcript and log. It retains this witness through the suffix.
+   The first read epoch is fresh. `admits-run` then identifies the suffix's
+   consumed records with all its delivered application bytes, even if a
+   later step fails or closes.
+4. **Network input.** Each of the four checked `NetIn` methods offers the
+   whole retained buffer, steps its TLS owner and consumes precisely the
+   accepted prefix. [Buffer.restep](../app/https/specs/Buffer.antt) gives
+   the remaining bytes across two calls. For a history of buffer operations
+   satisfying `Buffered`, `network-input` identifies the accepted chunks
+   with the ordered consumed wire bytes followed by the buffered or
+   discarded suffix. It requires no more accepted pushes after clear.
+5. **Application traffic.** [Flow.interval](../app/https/specs/Flow.antt)
+   derives the earlier `Interval` from the engine steps, a connected,
+   completed, running start and an initially empty reader. Its `Reading`
+   premise threads the whole reader and uses the owner's facts and the
+   actual batch relation at each input. A client acknowledgment between
+   batches must be the corresponding HTTP step for that request.
+   `Flow.offers` extracts the sealed offers and their ordered bytes over
+   a span ending with TLS running. `Continuity` requires the write epoch
+   to stay fixed between accepted offers.
+6. **Two peers.** [Peer.peer-exchange](../app/https/specs/Peer.antt) uses
+   the record round trip for matched write and read epochs. A complete
+   record has a five-byte header whose declared length fixes the next
+   boundary. An ordered ciphertext prefix ending there yields a plaintext
+   prefix. The wire may include one final protected `close_notify` in the
+   same input. `close-opens` proves that this record advances the epoch and
+   contributes zero HTTP bytes. `WireEnd` requires the close to be sealed
+   under the write epoch immediately following the application offers.
+   The HTTP acknowledgements on each sender identify the plaintext
+   offered. With successful encodings and the required reader and writer
+   states, the receiver opens the full peer serialization with no missing,
+   pending or omitted bytes. The conclusion includes one dispatch and one
+   delivery under the matching HTTP partitions and acknowledgment schedules.
+
+**Scope.** The trace in an owner is an existential witness over checked
+step contracts. It does not assert an exact functional model for every
+TLS event. The Rust `Conn` loop still chooses the calls and reader, schedules
+re-entry, handles EOF and transcribes observations. The network and peer
+theorems require the same call histories, correctly framed records without
+a partial handshake, matched active epochs, local acknowledgements and
+ciphertext delivery. These are separate premises on actual runs. The client
+HTTP interval begins at submission. The `pre-submit` test covers a whole
+response delivered by TLS before submission. A partial record straddling
+submit is a separate case. Application response selection and progress
+remain outside these claims.
+
+All eleven changes below failed at the expected proof, each in a
+disposable copy. Apply `python3 -I tests/mutations.py ID` to a clean copy
+and use the trial command below. Restore the file before the next change.
+The complete build checks all callees on the intact source.
+
+```sh
+bazel run //app/https:cat_https.dev -- --no-callees \
+  --only filter_actions --only impl-ClientTls-send \
+  --only impl-NetIn-server_input --only impl-ServerTls-retire
+```
+
+| ID | Deliberate change | First affected proof |
+|---|---|---|
+| f64 | Lose the server completion at retirement | `retire` kept clause |
+| f65 | Consume zero on a server input | `NetIn::server_input` applied clause |
+| f66 | Reverse the accepted network chunks | `Buffer` push case |
+| f67 | Reverse the ciphertext queue increments | `offers-open` |
+| f68 | Substitute NeedInput for Close | `filter_actions` loop invariant |
+| f69 | Take the completion from an empty action list | `Connection.history` |
+| f70 | Substitute the final queue for the completion queue | `Connection.evidence` |
+| f71 | Drop all earlier sends from the counter | `Path.totals` |
+| f72 | Omit deliveries after HTTP stops reading | `Flow.routing` |
+| f73 | Substitute the HTTP suffix for the acknowledged prefix | `ClientTls::send` acknowledged clause |
+| f74 | Prepend the closing alert instead of appending it | `Peer.with-close` |
