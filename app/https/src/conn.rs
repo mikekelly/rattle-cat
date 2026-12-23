@@ -34,7 +34,10 @@
 // configuration to a new server connection, and `give_back(conn.retire_config())` returns it
 // when that connection is over (one connection at a time).
 
-use crate::{failure_view, server_send, Category, ClientRead, ClientTls, Decider, NetIn, Sent, ServerRead, ServerWrite};
+use crate::{
+    failure_view, server_input, server_send, Category, ClientRead, ClientTls, Decider, NetIn,
+    Reader, Receipt, Sent, ServerRead, ServerWrite,
+};
 pub use crate::NET_IN_MAX;
 use http1_engine::{Action as HAction, Client as HClient, Reason, Server as HServer, Step as HStep};
 use http1_types::{Request, Response};
@@ -163,8 +166,8 @@ impl Tls {
 }
 
 enum Side {
-    /// The server's E, reading its request.
-    SReading(ServerRead),
+    /// The server reading its request or the client awaiting its response.
+    Reading(Reader),
     /// The server's E has dispatched its request (its read phase is over: later application
     /// data is not given to it); the driver's response comes next.
     SDispatched(ServerRead),
@@ -176,8 +179,6 @@ enum Side {
     /// The client, waiting for `HandshakeComplete` and then for the driver's `submit` (which
     /// first checks the peer: B2's pinning happens before any request byte is sent).
     CWaiting,
-    /// The client's E, from its submit until its response is decided.
-    CReading(ClientRead),
     /// The client's E after it delivered its response: kept for its proved observations
     /// (`answer`, `health`); later application data is not given to it.
     CDone(ClientRead),
@@ -279,13 +280,23 @@ fn new_conn(tls: Tls, side: Side, auth: &[u8]) -> Conn {
     }
 }
 
+// Steps with no active HTTP reader, and events other than NetInput, do
+// not feed HTTP. A late AppData action still counts towards TLS delivery.
+fn signals(actions: Vec<TlsAction>) -> Vec<(TlsAction, Receipt)> {
+    let mut out = Vec::new();
+    for a in actions {
+        out.push((a, Receipt::Signal));
+    }
+    out
+}
+
 impl Conn {
     /// A server connection: TLS under `cfg` (owning the fresh `log`), E's server for authority
     /// `auth` and connection date `date`. None if E refuses `auth` or `date`.
     pub fn server(cfg: ServerConfig, log: CryptoLog, e: ServerEntropy, auth: &[u8], date: &[u8], now: u64) -> Option<Conn> {
         let read = ServerRead::open(auth, date)?;
         let tls = Tls::S(TServer::new(cfg, log, e));
-        let mut c = new_conn(tls, Side::SReading(read), auth);
+        let mut c = new_conn(tls, Side::Reading(Reader::Server(read)), auth);
         c.start(now);
         Some(c)
     }
@@ -313,7 +324,7 @@ impl Conn {
             return false;
         }
         match ClientRead::submit(self.auth.as_slice(), req) {
-            Some(c) => self.side = Side::CReading(c),
+            Some(c) => self.side = Side::Reading(Reader::Client(c)),
             None => {
                 self.side = Side::Gone;
                 self.broken = Some(Broken::Unencodable);
@@ -474,16 +485,17 @@ impl Conn {
     /// a copy of it taken when E's read phase ended.
     pub fn admitted(&self) -> &[u8] {
         match &self.side {
-            Side::SReading(r) => r.admitted(),
+            Side::Reading(Reader::Server(r)) => r.admitted(),
             Side::SDispatched(r) => r.admitted(),
             Side::SWriting(w) => w.admitted(),
-            Side::CReading(c) => c.admitted(),
+            Side::Reading(Reader::Client(c)) => c.admitted(),
             Side::CDone(c) => c.admitted(),
             _ => self.read_stream.as_slice(),
         }
     }
     /// Every byte of TLS application data this connection received, admitted to E or not
-    /// (`admitted()` is what E was given; `ignored()` what arrived after E's read phase).
+    /// (including data before submit). The counts overlap when `ignored()`
+    /// includes an unconsumed suffix of the final `admitted()` chunk.
     pub fn appdata_bytes(&self) -> usize {
         self.appdata_bytes
     }
@@ -548,12 +560,22 @@ impl Conn {
                 self.net_in.clear();
                 return;
             }
-            let (consumed, actions, client_done) = self.tls.step(TlsEvent::NetInput(self.net_in.bytes()), now);
+            // The proved input functions run the HTTP reader only while it is
+            // live, then preserve all later TLS actions as well as their order.
+            let bytes = self.net_in.bytes();
+            let (consumed, batch, client_done) = match (&mut self.tls, &mut self.side) {
+                (Tls::C(t), Side::Reading(r)) => t.input(r, bytes, now),
+                (Tls::S(t), Side::Reading(r)) => server_input(t, &self.facts, r, bytes, now),
+                _ => {
+                    let (k, actions, done) = self.tls.step(TlsEvent::NetInput(bytes), now);
+                    (k, signals(actions), done)
+                }
+            };
             if !self.net_in.consume(consumed) {
                 self.broken = Some(Broken::ConsumedTooMuch);
                 return;
             }
-            let completed = self.apply(actions, now) || client_done;
+            let completed = self.apply_batch(batch, now) || client_done;
             self.pump(now);
             if !completed || self.net_in.bytes().is_empty() {
                 break;
@@ -611,9 +633,13 @@ impl Conn {
 
     /// TLS's actions, in order; true if one was `HandshakeComplete`.
     fn apply(&mut self, actions: Vec<TlsAction>, now: u64) -> bool {
+        self.apply_batch(signals(actions), now)
+    }
+
+    fn apply_batch(&mut self, batch: Vec<(TlsAction, Receipt)>, now: u64) -> bool {
         let mut completed = false;
         let mut failed_here = false;
-        for a in actions {
+        for (a, receipt) in batch {
             match a {
                 TlsAction::NeedInput => {}
                 TlsAction::NetWrite(n) => {
@@ -626,7 +652,22 @@ impl Conn {
                     self.facts = Some(f);
                     completed = true;
                 }
-                TlsAction::AppData(d) => self.on_app_data(d.as_slice(), now),
+                TlsAction::AppData(d) => {
+                    self.appdata_bytes += d.len();
+                    match receipt {
+                        Receipt::Input(st) => self.on_http(st, now),
+                        Receipt::Full => self.broken = Some(Broken::AdmitFull),
+                        Receipt::Unconfirmed => self.broken = Some(Broken::AppDataBeforeHandshake),
+                        Receipt::Tail => self.ignored += d.len(),
+                        Receipt::Signal => {
+                            if self.facts().is_none() {
+                                self.broken = Some(Broken::AppDataBeforeHandshake);
+                            } else {
+                                self.ignored += d.len();
+                            }
+                        }
+                    }
+                }
                 TlsAction::AppEof { close_notify } => {
                     self.app_eof = Some(close_notify);
                     self.on_app_eof(now);
@@ -641,51 +682,10 @@ impl Conn {
         completed
     }
 
-    fn on_app_data(&mut self, d: &[u8], now: u64) {
-        self.appdata_bytes += d.len();
-        if self.facts().is_none() {
-            self.broken = Some(Broken::AppDataBeforeHandshake);
-            return;
-        }
-        let side = core::mem::replace(&mut self.side, Side::Gone);
-        match side {
-            Side::SReading(mut r) => {
-                let fed = match &self.facts {
-                    Some(f) => r.feed(f, d),
-                    None => None,
-                };
-                self.side = Side::SReading(r);
-                match fed {
-                    Some(st) => self.on_http(st, now),
-                    None => self.broken = Some(Broken::AdmitFull),
-                }
-            }
-            Side::CReading(mut c) => {
-                let fed = match &self.tls {
-                    Tls::C(t) => match t.facts() {
-                        Some(f) => c.feed(f, d),
-                        None => None,
-                    },
-                    Tls::S(_) => None,
-                    Tls::Retired => None,
-                };
-                self.side = Side::CReading(c);
-                match fed {
-                    Some(st) => self.on_http(st, now),
-                    None => self.broken = Some(Broken::AdmitFull),
-                }
-            }
-            other => {
-                self.side = other;
-                self.ignored += d.len();
-            }
-        }
-    }
-
     fn on_app_eof(&mut self, now: u64) {
         let side = core::mem::replace(&mut self.side, Side::Gone);
         match side {
-            Side::SReading(r) => {
+            Side::Reading(Reader::Server(r)) => {
                 self.read_stream = r.admitted().to_vec();
                 let mut http = r.into_server();
                 let st = http.eof();
@@ -697,7 +697,7 @@ impl Conn {
             // dispatched reader and the write loop are kept as they are.
             Side::SDispatched(r) => self.side = Side::SDispatched(r),
             Side::SWriting(w) => self.side = Side::SWriting(w),
-            Side::CReading(c) => {
+            Side::Reading(Reader::Client(c)) => {
                 self.read_stream = c.admitted().to_vec();
                 let mut http: HClient = c.into_client();
                 let st = http.eof();
@@ -731,8 +731,9 @@ impl Conn {
                     self.http_delivered = true;
                     let side = core::mem::replace(&mut self.side, Side::Gone);
                     match side {
-                        Side::CReading(c) => {
+                        Side::Reading(Reader::Client(c)) => {
                             self.read_stream = c.admitted().to_vec();
+                            self.ignored += c.pending().len();
                             self.response = c.answer();
                             self.side = Side::CDone(c);
                         }
@@ -771,13 +772,14 @@ impl Conn {
     fn end_reading(&mut self, dispatched: bool) {
         let side = core::mem::replace(&mut self.side, Side::Gone);
         match side {
-            Side::SReading(r) => {
+            Side::Reading(Reader::Server(r)) => {
                 self.ignored += r.pending().len();
                 self.read_stream = r.admitted().to_vec();
                 self.side = if dispatched { Side::SDispatched(r) } else { Side::SOther(r.into_server()) };
             }
-            Side::CReading(c) => {
+            Side::Reading(Reader::Client(c)) => {
                 self.read_stream = c.admitted().to_vec();
+                self.ignored += c.pending().len();
                 let _ = c.into_client();
                 self.side = Side::Gone;
             }
@@ -832,13 +834,13 @@ impl Conn {
                     };
                     (Side::SOther(http), r)
                 }
-                Side::CReading(mut c) => {
+                Side::Reading(Reader::Client(mut c)) => {
                     let r = match &mut self.tls {
                         Tls::C(t) => t.send(&mut c, &mut self.sent, &mut acts, now),
                         Tls::S(_) => Sent::Idle,
                         Tls::Retired => Sent::Idle,
                     };
-                    (Side::CReading(c), r)
+                    (Side::Reading(Reader::Client(c)), r)
                 }
                 other => (other, Sent::Idle),
             };

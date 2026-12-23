@@ -1,0 +1,171 @@
+-- The input half of R-APP. Every TLS action keeps its position and receives
+-- exactly one annotation. A reader can admit a prefix only, never restart
+-- in the middle of a batch after EOF, an error or the end of the message.
+from RattleGenerated.Prelude use
+    Bool, List, Option, Some, None, true, false, ℕ, [], drop, length, ◌∷◌, ◌++◌, ◌+◌, ◌≡◌, ◌<◌, ◌≤◌, ◌⊎◌, inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from std.List use append-nil, append_assoc
+from Rattle.rfc9112.specs.Engine use
+    Step, SInput, CInput, server_step, client_step
+from Rattle.rfc9112theorems.specs.Lemmas.Events use live as s_open, clive as c_open
+from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Facts, Fail, HandshakeComplete, NeedInput, NetWrite
+from Rattle.tls_engine.specs use appdata
+from Rattle.tls_engine.specs.Lemmas.Account use appdata-app
+from Rattle.cat_https.specs.Model use SReading, CReading, ADMIT_MAX
+
+pub data Reader : Type 0 where
+  SReader : SReading → Reader
+  CReader : CReading → Reader
+
+abbrev pub admitted : Reader → List ℕ
+admitted (SReader r) = r.admitted
+admitted (CReader r) = r.admitted
+
+abbrev pub reading : Reader → Bool
+reading (SReader r) = s_open r.http.phase
+reading (CReader r) = c_open r.http.phase
+
+-- Relate every admitted chunk to the *actual* E step, including its
+-- previously unconsumed bytes. The step returned to the driver is that step.
+abbrev pub Fed : Reader → List ℕ → Reader → Step → Type 0
+Fed (SReader r) d (SReader q) st =
+    ((q.http, st) ≡ server_step r.http (SInput (r.pending ++ d)))
+    × (q.pending ≡ drop st.consumed (r.pending ++ d)) × (q.auth ≡ r.auth) × (q.date ≡ r.date)
+Fed (CReader r) d (CReader q) st =
+    ((q.http, st) ≡ client_step r.http (CInput (r.pending ++ d)))
+    × (q.pending ≡ drop st.consumed (r.pending ++ d)) × (q.auth ≡ r.auth) × (q.method ≡ r.method)
+    × (q.req ≡ r.req) × (q.acked ≡ r.acked)
+Fed (SReader _) d (CReader _) st = ⊥
+Fed (CReader _) d (SReader _) st = ⊥
+
+pub data Receipt : Type 0 where
+  Signal : Receipt
+  Input : Step → Receipt
+  Tail : Receipt
+  Full : Receipt
+  Unconfirmed : Receipt
+
+abbrev pub Pair : Type 0
+Pair = Action × Receipt
+
+abbrev pub actions : List Pair → List Action
+actions [] = []
+actions (p ∷ ps) = p.0 ∷ actions ps
+
+-- live starts at reading r. Once false it stays false, including when
+-- later actions in the same step carry payloads after a terminal action.
+abbrev pub Data : Option Facts → Reader → Bool → List ℕ → Receipt → Reader → Bool → Type 0
+Data hs r live d Signal q next = ⊥
+Data hs r live d (Input st) q next =
+    (live ≡ true) × ((f : Facts) × (hs ≡ Some f)) × (admitted q ≡ admitted r ++ d)
+    × Fed r d q st × (next ≡ reading q)
+Data hs r live d Tail q next = (live ≡ false) × (q ≡ r) × (next ≡ false)
+Data hs r live d Full q next = (live ≡ true) × (ADMIT_MAX < length (admitted r) + length d)
+    × (q ≡ r) × (next ≡ false)
+Data hs r live d Unconfirmed q next = (live ≡ true) × (hs ≡ None) × (q ≡ r) × (next ≡ false)
+
+abbrev pub Control : Reader → Bool → Receipt → Reader → Bool → Type 0
+Control r live tag q next = (q ≡ r) × (next ≡ live) × (tag ≡ Signal)
+
+abbrev pub Effect : Option Facts → Reader → Bool → Action → Receipt → Reader → Bool → Type 0
+Effect hs r live (AppData d) tag q next = Data hs r live d tag q next
+Effect hs r live (AppEof b) tag q next = Control r false tag q next
+Effect hs r live NeedInput tag q next = Control r live tag q next
+Effect hs r live (NetWrite _) tag q next = Control r live tag q next
+Effect hs r live (HandshakeComplete _) tag q next = Control r live tag q next
+Effect hs r live (Fail _) tag q next = Control r false tag q next
+Effect hs r live Close tag q next = Control r false tag q next
+
+abbrev pub Batch : Option Facts → Reader → Bool → List Pair → Reader → Bool → Type 0
+Batch hs r live [] q next = (q ≡ r) × (next ≡ live)
+Batch hs r live (p ∷ ps) q next =
+    (mid : Reader) × (b : Bool) × Effect hs r live p.0 p.1 mid b × Batch hs mid b ps q next
+
+pub actions-snoc : (ps : List Pair) (p : Pair) → actions (ps ++ [ p ]) ≡ actions ps ++ [ p.0 ]
+actions-snoc [] p = refl
+actions-snoc (h ∷ ps) p = ap (λ rest. h.0 ∷ rest) (actions-snoc ps p)
+
+pub batch-snoc : (hs : Option Facts) (r : Reader) (live : Bool) (ps : List Pair) (q : Reader)
+    (b : Bool) (a : Action) (tag : Receipt) (s : Reader) (last : Bool)
+    → Batch hs r live ps q b → Effect hs q b a tag s last
+    → Batch hs r live (ps ++ [ (a, tag) ]) s last
+batch-snoc hs r live [] q b a tag s last inv e =
+    (s, last, rw (← inv.0, ← inv.1) e, (refl, refl))
+batch-snoc hs r live (p ∷ ps) q b a tag s last inv e =
+    (inv.0, inv.1, inv.2, batch-snoc hs inv.0 inv.1 ps q b a tag s last inv.3 e)
+
+-- Bytes which did not enter E. Keep the unconsumed suffix of an admitted
+-- chunk inside the reader's pending buffer, never count it a second time.
+abbrev pub skipped : Action → Receipt → List ℕ
+skipped a Signal = []
+skipped a (Input _) = []
+skipped a Tail = appdata [ a ]
+skipped a Full = appdata [ a ]
+skipped a Unconfirmed = appdata [ a ]
+
+abbrev pub omitted : List Pair → List ℕ
+omitted [] = []
+omitted (p ∷ ps) = skipped p.0 p.1 ++ omitted ps
+
+-- A signal or input preserves the admitted prefix. An omitted chunk
+-- leaves the reader unchanged and closes admission for the rest of the batch.
+abbrev Piece : Reader → Bool → Action → Receipt → Reader → Bool → Type 0
+Piece r live a tag q b =
+    ((admitted q ≡ admitted r ++ appdata [ a ]) × (skipped a tag ≡ [])
+      × (live ≡ false → (q ≡ r) × (b ≡ false) × (appdata [ a ] ≡ [])))
+    ⊎ ((q ≡ r) × (b ≡ false) × (skipped a tag ≡ appdata [ a ]))
+
+control-piece : (r : Reader) (live : Bool) (a : Action) (tag : Receipt) (q : Reader) (b : Bool)
+    → appdata [ a ] ≡ [] → q ≡ r → tag ≡ Signal → (live ≡ false → b ≡ false)
+    → Piece r live a tag q b
+control-piece r live a tag q b h eq t stop =
+    inl (grind (h, eq, append-nil), rw t refl, λ l. (eq, stop l, h))
+
+effect-piece : (hs : Option Facts) (r : Reader) (live : Bool) (a : Action) (tag : Receipt) (q : Reader) (b : Bool)
+    → Effect hs r live a tag q b → Piece r live a tag q b
+effect-piece hs r live (AppData d) Signal q b h = absurd h
+effect-piece hs r live (AppData d) (Input st) q b h =
+    inl (grind (h.2, append-nil d), refl, λ l. absurd (cc (sym h.0 ∙ l)))
+effect-piece hs r live (AppData d) Tail q b h = inr (h.1, h.2, refl)
+effect-piece hs r live (AppData d) Full q b h = inr (h.2, h.3, refl)
+effect-piece hs r live (AppData d) Unconfirmed q b h = inr (h.2, h.3, refl)
+effect-piece hs r live (AppEof f) tag q b h =
+    control-piece r live (AppEof f) tag q b refl h.0 h.2 (λ _. h.1)
+effect-piece hs r live NeedInput tag q b h =
+    control-piece r live NeedInput tag q b refl h.0 h.2 (λ l. h.1 ∙ l)
+effect-piece hs r live (NetWrite n) tag q b h =
+    control-piece r live (NetWrite n) tag q b refl h.0 h.2 (λ l. h.1 ∙ l)
+effect-piece hs r live (HandshakeComplete f) tag q b h =
+    control-piece r live (HandshakeComplete f) tag q b refl h.0 h.2 (λ l. h.1 ∙ l)
+effect-piece hs r live (Fail n) tag q b h =
+    control-piece r live (Fail n) tag q b refl h.0 h.2 (λ _. h.1)
+effect-piece hs r live Close tag q b h =
+    control-piece r live Close tag q b refl h.0 h.2 (λ _. h.1)
+
+-- No app data can re-enter HTTP after the read phase ends. A still-open
+-- reader has admitted the entire batch. In either case we know the exact
+-- bytes left over, not just how many bytes the two engines counted.
+pub batch-stream : (hs : Option Facts) (r : Reader) (live : Bool) (ps : List Pair) (q : Reader) (last : Bool)
+    → Batch hs r live ps q last
+    → (admitted r ++ appdata (actions ps) ≡ admitted q ++ omitted ps)
+      × (live ≡ false → (q ≡ r) × (last ≡ false) × (omitted ps ≡ appdata (actions ps)))
+      × (last ≡ true → omitted ps ≡ [])
+batch-stream hs r live [] q last h = (grind (h.0), λ l. (h.0, h.1 ∙ l, refl), λ _. refl)
+batch-stream hs r live (p ∷ ps) q last h =
+    let mid = h.0 in
+    let b = h.1 in
+    let ih = batch-stream hs mid b ps q last h.3 in
+    let cut = appdata-app [ p.0 ] (actions ps) in
+    let a : appdata (actions (p ∷ ps)) ≡ appdata [ p.0 ] ++ appdata (actions ps) = cut in
+    elim (effect-piece hs r live p.0 p.1 mid b h.2) [
+      inl e ↦
+        (grind (a, e.0, e.1, ih.0, append_assoc (admitted r) (appdata [ p.0 ]) (appdata (actions ps))),
+         λ l. let x = e.2 l in let y = ih.1 x.1 in
+           (y.0 ∙ x.0, y.1, grind (e.1, x.2, y.2, a)),
+         λ l. grind (e.1, ih.2 l))
+    | inr e ↦
+        let y = ih.1 e.1 in
+        let same : q ≡ r = y.0 ∙ e.0 in
+        let all : omitted (p ∷ ps) ≡ appdata (actions (p ∷ ps)) = grind (a, y.2, e.2) in
+        (grind (all, same), λ _. (same, y.1, all), λ l. absurd (cc (sym y.1 ∙ l)))
+    ]

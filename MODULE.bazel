@@ -36,7 +36,7 @@ git_override(
 bazel_dep(name = "rattle_http1")
 git_override(
     module_name = "rattle_http1",
-    commit = "035478dda4948a3703af4dfe3f744a85e7e7af43",
+    commit = "4f9274000793f3510a10e2b1c306f7c9340f4b89",
     remote = "https://github.com/mikekelly/rattle-http1.git",
 )
 
@@ -50,7 +50,7 @@ git_override(
 bazel_dep(name = "rattle_tls")
 git_override(
     module_name = "rattle_tls",
-    commit = "54279850c72e94258abe7ea7dd01ac2d3475ceb2",
+    commit = "0d2f9d09ba5c476b54324fcb0685ec69680bab20",
     remote = "https://github.com/mikekelly/rattle-tls.git",
 )
 

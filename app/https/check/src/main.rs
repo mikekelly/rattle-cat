@@ -15,6 +15,9 @@
 // - `request-truncated`: the server's transport reports EOF after the first record of a
 //   two-record request: E's server fails Truncated, dispatches nothing, and what it admitted is a
 //   proper prefix of what the client's TLS accepted.
+// - `request-tail`, `response-tail`: a real TLS peer sends a complete message and a byte
+//   in one record, then two bytes in another. Only the first chunk reaches HTTP.
+//   The three unconsumed bytes include the last byte of that chunk.
 // - `garbage-to-server`: a whole record of a content type TLS 1.3 never uses: TLS fails with an
 //   alert, nothing reaches E, and the connection finishes once the alert is written.
 // - `exchange-large`: a 60,000-byte response over 4,096-byte writes: the server's offers meet
@@ -30,7 +33,7 @@ use http1_types::{Field, Method, Request, Response};
 use pki_x509::issue::IssuerIds;
 use rattle_http_shared::keys::{Entropy, FixtureEntropy};
 use rattle_http_shared::sig::{new_log, LogIds};
-use tls_engine::{ClientConfig, ClientEntropy, ServerConfig, ServerEntropy};
+use tls_engine::{ClientConfig, ClientEntropy, ServerConfig, ServerEntropy, TlsEvent};
 
 const T0: u64 = 1797771600; // 2026-12-20T13:00:00Z
 const NOW: u64 = T0 + 10;
@@ -332,6 +335,88 @@ fn report(name: &str, r: Result<(), String>, failures: &mut u32) {
     }
 }
 
+/// Exercise a read that ends inside one AppData action, followed by another
+/// AppData action in the same NetInput. Use the actual peer TLS engine so the
+/// two payloads have distinct records and the same authenticated connection.
+fn request_tail(w: &mut World) -> Result<(), String> {
+    let se = server_entropy(w).ok_or("server entropy")?;
+    let cfg = w.cred.for_connection().ok_or("server config")?;
+    let mut srv = Conn::server(cfg, new_log(&mut w.ids), se, b"cat.test:443", &imf_date(NOW), NOW).ok_or("server open")?;
+    let anchor = pki_validate::anchor_from_root(&w.root).ok_or("anchor")?;
+    let ccfg = ClientConfig::new(anchor, b"cat.test").ok_or("client config")?;
+    let mut peer = tls_engine::Client::new(ccfg, new_log(&mut w.ids), client_entropy(1));
+    let _ = peer.step(TlsEvent::NetInput(&[]), NOW);
+    let hello = peer.output().to_vec();
+    srv.net_input(&hello, NOW);
+    let _ = peer.step(TlsEvent::NetWriteCompleted(hello.len()), NOW);
+    let flight = srv.net_output().to_vec();
+    let step = peer.step(TlsEvent::NetInput(&flight), NOW);
+    if step.consumed != flight.len() {
+        return Err(String::from("partial server flight"));
+    }
+    srv.net_written(flight.len(), NOW);
+
+    // Keep Finished in front of the request to exercise the re-step.
+    let first = b"GET /check HTTP/1.1\r\nHost: cat.test:443\r\nConnection: close\r\n\r\nx";
+    let tail = b"yz";
+    if peer.step(TlsEvent::AppSend(first), NOW).consumed != first.len()
+        || peer.step(TlsEvent::AppSend(tail), NOW).consumed != tail.len() {
+        return Err(String::from("TLS did not accept both fragments"));
+    }
+    let _ = peer.step(TlsEvent::AppClose, NOW);
+    srv.net_input(peer.output(), NOW);
+    let req = srv.take_request().ok_or("no dispatch")?;
+    if req.target.as_slice() != b"/check" || srv.admitted() != first || srv.ignored() != 3
+        || srv.app_eof() != Some(true) || srv.take_request().is_some() || srv.broken().is_some() {
+        return Err(format!("request split: admitted {}, ignored {}", srv.admitted().len(), srv.ignored()));
+    }
+    // A peer half-close after dispatch must still permit the response.
+    srv.respond(response(&w.body), NOW);
+    if !srv.http_responded() {
+        return Err(String::from("response not sent after half-close"));
+    }
+    check_counts("server", &srv)
+}
+
+fn response_tail(w: &mut World) -> Result<(), String> {
+    let se = server_entropy(w).ok_or("server entropy")?;
+    let cfg = w.cred.for_connection().ok_or("server config")?;
+    let mut peer = tls_engine::Server::new(cfg, new_log(&mut w.ids), se);
+    let _ = peer.step(TlsEvent::NetInput(&[]), NOW);
+    let anchor = pki_validate::anchor_from_root(&w.root).ok_or("anchor")?;
+    let ccfg = ClientConfig::new(anchor, b"cat.test").ok_or("client config")?;
+    let mut client = Conn::client(ccfg, new_log(&mut w.ids), client_entropy(1), b"cat.test:443", NOW);
+    let hello = client.net_output().to_vec();
+    let _ = peer.step(TlsEvent::NetInput(&hello), NOW);
+    client.net_written(hello.len(), NOW);
+    let flight = peer.output().to_vec();
+    client.net_input(&flight, NOW);
+    let _ = peer.step(TlsEvent::NetWriteCompleted(flight.len()), NOW);
+    if !client.submit(&request(b"/check"), NOW) {
+        return Err(String::from("client not ready"));
+    }
+    let request_bytes = client.net_output().to_vec();
+    let k = peer.step(TlsEvent::NetInput(&request_bytes), NOW).consumed;
+    if k > request_bytes.len() || peer.step(TlsEvent::NetInput(&request_bytes[k..]), NOW).consumed != request_bytes.len() - k {
+        return Err(String::from("incomplete request"));
+    }
+    client.net_written(request_bytes.len(), NOW);
+    let first = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nokx";
+    let tail = b"yz";
+    if peer.step(TlsEvent::AppSend(first), NOW).consumed != first.len()
+        || peer.step(TlsEvent::AppSend(tail), NOW).consumed != tail.len() {
+        return Err(String::from("TLS did not accept both fragments"));
+    }
+    let _ = peer.step(TlsEvent::AppClose, NOW);
+    client.net_input(peer.output(), NOW);
+    let reply = client.take_response().ok_or("no delivery")?;
+    if reply.body.as_slice() != b"ok" || client.admitted() != first || client.ignored() != 3
+        || client.app_eof() != Some(true) || client.take_response().is_some() || client.broken().is_some() {
+        return Err(format!("response split: admitted {}, ignored {}", client.admitted().len(), client.ignored()));
+    }
+    check_counts("client", &client)
+}
+
 fn main() -> u8 {
     let mut failures: u32 = 0;
     let args: Vec<String> = std::env::args().collect();
@@ -375,6 +460,10 @@ fn main() -> u8 {
             }
         }
         report(n, v, &mut failures);
+    } else if n == "request-tail" {
+        report(n, request_tail(&mut w), &mut failures);
+    } else if n == "response-tail" {
+        report(n, response_tail(&mut w), &mut failures);
     } else if n == "request-truncated" {
         // The first record of the request (16,384 bytes of E's encoding, plus TLS's overhead)
         // reaches the server, then EOF: E's server fails Truncated, dispatches nothing, and the

@@ -475,3 +475,69 @@ file between trials.
 | f52 | Offer a hidden byte before sending a response | `impl-ServerWrite-send` at `returns-then-consumed-eq0-clause-counted`, `returns-clause-counted` and `returns-clause-sealed` |
 | f53 | Drop the previous prefix when collecting deliveries | `Link.received-run` at the recursive call |
 | f54 | Report one byte consumed on every client step, even after stopping | `impl-ClientTls-step` at `returns-clause-dead`, `returns-clause-consumed`, `returns-clause-sent` and `returns-clause-admitted` |
+
+#### F.1, tenth round: TLS plaintext and HTTP streams
+
+`server_input` and `ClientTls::input` call TLS on network bytes and pass the
+resulting actions to `Reader::receive`. The client first retains its completion
+as in the ninth round. Projecting the actions out of the result recovers the
+same list. `Admission.Batch` describes each receipt and the intervening reader
+states. An input receipt requires handshake facts and records the actual HTTP
+step on `pending ++ payload`, the extended admitted stream and the next pending
+suffix. Control actions carry no HTTP input. EOF, TLS failure or close, a
+capacity or handshake error, and the end of HTTP reading all stop further
+admission in that batch.
+
+For a batch starting with admitted bytes x and ending with x′, `batch-stream`
+gives `x ++ appdata(actions) = x′ ++ omitted`. A reader still accepting data
+omits nothing. The two tail checks use a TLS peer sending a complete message
+followed by `x` in the same record, then `yz` in a second record. The first
+record reaches HTTP. Its unconsumed `x` is part of the admitted stream. The
+omitted bytes are `yz`. The connection counts all three in `ignored()` on
+both dispatch and delivery. A client now includes a pipelined suffix there,
+as the server already did. The client send prefix grows by `sent-grow` only
+on acknowledgement and a send produces no new application input.
+
+`Link.Routed` threads the admitted bytes through a list of TLS steps. A step
+can deliver no plaintext, or supply a checked batch. When admission stops, the
+unused tail includes all later deliveries. `opened-stream` uses D2's `admits-run`
+to show that the records consumed during that interval open to the admitted
+stream and this exact tail. `opened-request` and `opened-response` extend an
+already complete parse to that whole plaintext by stability.
+
+`Exchange.opened-exchange` uses rattle-http1's `stream-exchange`. It takes
+two running, connected, completed TLS intervals with `AdmRun` and `Routed`,
+the HTTP read and write invariants, successful encodings, server dispatch
+and client completion. It assumes the full D2 deliveries in each direction
+are a prefix of the peer's acknowledged bytes. Both missing suffixes, both
+pending buffers and both omitted tails must then be empty. The records open
+to the corresponding serializations. Every cutting dispatches the submitted
+request once and delivers the response with HTTP's method-specific body
+view for every matching acknowledgement schedule. The fallback 500 is outside
+this theorem. A live reader has room for any input of at most 16,384 bytes
+by `server-room` and `client-room`.
+
+**Still open.** The client interval starts at submission. The Rust driver
+must supply the actual histories, handle any earlier data, maintain reader
+identity and the connection's facts across calls, and replay receipts and
+EOF correctly. `Routed` relates bytes across batches. It does not impose
+identity of the reader or facts between batches. Deriving peer prefix
+delivery and matching the application's chosen response to this dispatch
+remain separate obligations. No status or assumption in the evidence changes.
+
+All nine mutations below were refused individually with the trial runner
+from `bazel run //app/https:cat_https.dev`. Use `python3 -I tests/mutations.py ID`,
+then `bazel run //app/https:cat_https.dev -- --only impl-Reader- --only impl-ClientRead-send`.
+Restore the changed file between trials.
+
+| ID | Deliberate change | Where the trial refused it |
+|---|---|---|
+| f55 | Stop admitting after every successful input | `Reader::accept` return, `Effect` |
+| f56 | Remain live after EOF | `Reader::accept` return, `Effect` |
+| f57 | Replace the returned TLS action with NeedInput | `Reader::receive` batch preservation |
+| f58 | Discard a skipped chunk from the accounting | `effect-piece` for `Tail` |
+| f59 | Omit deliveries in later steps after a stop | `routed-stream` stopped case |
+| f60 | Shorten the request prefix by a byte | `ClientRead::send` prefix clause |
+| f61 | Open the response on the server's request interval | `opened-exchange` response conclusion |
+| f62 | Add a byte to the opened request | `opened-exchange` request conclusion |
+| f63 | Append fabricated AppData during a send | `ClientRead::send` frame clause |

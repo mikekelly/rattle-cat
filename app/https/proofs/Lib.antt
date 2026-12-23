@@ -1,6 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+from Rattle.cat_https.crate.needs use impl-Reader-receive-batch-preserved-goal, impl-ClientRead-send-returns-clause-prefix-goal
+from Rattle.cat_https.specs.Admission use actions, reading, actions-snoc, batch-snoc
+from Rattle.rfc9112theorems.specs.Lemmas.Respond use sent-grow
 from Rattle.core.specs.Lemmas.Auto use auto
 from RattleGenerated.Prelude use List, None, Some, drop, length, take, min, ℕ, ◌++◌, ◌≡◌, ◌≤◌, ◌+◌, ◌-◌, ◌∷◌, [], inl, inr
 from std.List use append-nil, append_assoc
@@ -19,14 +22,14 @@ from Rattle.rfc9112theorems.specs.Lemmas.Respond use respond-ok
 from Rattle.rfc9112theorems.specs.Lemmas.RoundTrip use same-eq
 from Rattle.rfc9112theorems.specs.Lemmas.Loop use client-reads-ack, client-reads-input, server-reads-input
 from Rattle.cat_https.specs.Model use SAgree, CAgree, SWrites, HEALTH_BODY
-from Rattle.cat_https.specs.Feed use reads-done-out, writes-ack, writes-closed, writes-respond
+from Rattle.cat_https.specs.Feed use client_after-out, reads-done-out, writes-ack, writes-closed, writes-respond
 from Rattle.cat_https.crate.needs use impl-ClientTls-step-acts-preserved-goal, impl-ClientTls-step-invariant_of-self-goal, impl-ClientTls-send-invariant_of-self-goal
 from Rattle.cat_https.specs.Run use ClientRun, first_hc, next_hc, first_hc-snoc, head-split, next_hc-keep, first-none, first-some, opt-split, run-step, count_hc, keep_hc, owner-ext
 from Rattle.tls_engine.specs.Lemmas.Run use pm-grow, apps-app
 from Rattle.tls_engine.specs use apps, appdata
 from Rattle.tls_engine.specs.Lemmas.Account use appdata-app
 
-pub ruleset default_tactic = (auto, append-nil, append_assoc)
+pub ruleset default_tactic = (auto, append-nil, append_assoc, appdata-app)
 
 -- The server's read loop: one `input(pending ++ d)` keeps E's `server_reads` (`server-reads-input`).
 pub impl-ServerRead-feed-invariant_of-self {𝓁} : impl-ServerRead-feed-invariant_of-self-goal {𝓁}
@@ -293,3 +296,31 @@ impl-ClientTls-send-invariant_of-self known =
       ]
   | inr w ↦ record { run = rw w.self-tls-is inv0; owner = rw w.self-tls-is known.invariant_of-self.owner }
   ]
+
+
+pub impl-Reader-receive-batch-preserved {𝓁} : impl-Reader-receive-batch-preserved-goal {𝓁}
+impl-Reader-receive-batch-preserved known =
+    let b = known.batch in
+    let a = known.in-Some.field-0 in
+    let t = known.accept-tag.result in
+    let rest = known.borrow-next.new in
+    let pop : b.batch-iterator ≡ a ∷ rest = grind (known.next.ensures.value, known.in-Some.is) in
+    let step = batch-snoc known.args.hs.now known.args.self.old (reading known.args.self.old)
+                 b.out b.self b.live a t.0 known.borrow-accept.new t.1 b.invariant.1 known.accept-tag.ensures.value in
+    (grind (known.push.ensures.value, actions-snoc b.out (a, t.0), append_assoc (actions b.out) [ a ] rest, pop, b.invariant.0),
+     rw known.push.ensures.value step)
+
+pub impl-ClientRead-send-returns-clause-prefix {𝓁} : impl-ClientRead-send-returns-clause-prefix-goal {𝓁}
+impl-ClientRead-send-returns-clause-prefix known prefix =
+    let s = known.fields_of-self in
+    let k = known.chunk_len-k.result in
+    let accepted : known.args.sent.new ≡ known.args.sent.old ++ take k s.http.out =
+        grind only (known.put.ensures.value, known.deref-2.ensures.value, known.copy-chunk.ensures.value,
+                    known.index.ensures.value, known.output-2.ensures.value) in
+    let out : s.http.out ≡ drop s.acked s.req =
+        elim (client_after-out s.auth s.method (drop s.acked s.req) s.admitted) [
+          inl e ↦ grind only (known.invariant_of-self.agree.0.0, e)
+        | inr e ↦ absurd (known.if-n-eq0.is (grind only (known.invariant_of-self.agree.0.0, e,
+                                    known.output.ensures.value, known.len-n.ensures.value)))
+        ] in
+    grind only (prefix, s.is, known.end-self, accepted, out, sent-grow s.req s.acked k)

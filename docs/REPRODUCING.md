@@ -2,7 +2,7 @@
 
 Run the commands below from the root of a clean checkout named `rattle-cat`. The
 [README](../README.md) has the short version. [HANDOFF.md](HANDOFF.md) records the gates
-and executable hashes. For the 23 December gate at `7a95078`, use the current pins
+and executable hashes. For the 23 December gate at `7a95078`, use [its pins](https://github.com/mikekelly/rattle-cat/blob/7a950787720672963852f5cff30d10b5f2831150/MODULE.bazel)
 and sibling rattle-http at `db9a61c`. The earlier gate at `aa21c53` used that same
 profile checkout with earlier TLS and ML-DSA commits. To reproduce the 21 December 2026 run, use rattle-cat at
 `4104c40` and sibling rattle-http at `bfbd2d4`. That run used rattle-tls `d565eac`.
@@ -17,9 +17,9 @@ Bazel fetches these libraries from GitHub using the full commits in
 |---|---|
 | `rattle_http_shared` | `db9a61c1eaf11a0dce33649e9496be0790ca571a` |
 | `rattle_pki` | `c397699e8e8e5fb0b684b622d5660b69b40fd33e` |
-| `rattle_http1` | `035478dda4948a3703af4dfe3f744a85e7e7af43` |
+| `rattle_http1` | `4f9274000793f3510a10e2b1c306f7c9340f4b89` |
 | `rattle_jose` | `9c8db978c969e6a30785cb92b8c6140b9b7dd19c` |
-| `rattle_tls` | `54279850c72e94258abe7ea7dd01ac2d3475ceb2` |
+| `rattle_tls` | `0d2f9d09ba5c476b54324fcb0685ec69680bab20` |
 | `rattle_x25519mlkem768` | `c8c8d2d246a15495bbecc78ee3558d9aa4800c10` |
 | `rattle_mlkem` | `fbf0383b2637807169bbbc6c19354f45c2ae088e` |
 | `rattle_x25519` | `ea26aec2742b2e7912277d69ffac4de0197cc6a7` |

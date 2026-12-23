@@ -32,7 +32,7 @@ three scenarios and checks their schema-v3 evidence. Each emitted claim must mat
 [claims matrix](acceptance/claims-matrix.json) in status, review and hypotheses.
 
 **Recorded gate on 23 December 2026.** All three scenarios passed at `7a95078` with
-the [published library pins](docs/REPRODUCING.md#library-pins), including rattle-tls
+[its published library pins](https://github.com/mikekelly/rattle-cat/blob/7a950787720672963852f5cff30d10b5f2831150/MODULE.bazel), including rattle-tls
 `5427985` and rattle-mldsa `eac8947`.
 [HANDOFF.md](docs/HANDOFF.md) records the inputs and executable hashes for each run.
 
@@ -72,9 +72,11 @@ the origin on success and the downloaded chain whenever one was issued.
   The review identifier in evidence refers to that historical review.
 
 The [assumption ledger](https://github.com/mikekelly/rattle-http/blob/935ce40cd5472c8e1a3879c0a9a06ccf738dc525/docs/THEOREM.md)
-retains three implementation refinements. **R-TLS-HIST** includes the link between consumed
-handshake records and the transcript. **R-APP** requires the connection's authenticated bytes
-and HTTP exchanges to correspond in order. **R-POLICY** conditions T5-deny and I-D. Policy
+retains three implementation refinements. **R-TLS-HIST** now has a proof linking received
+handshake segments to completion. The outbound flights and full step refinement remain open.
+For **R-APP**, the adapter proves ordered admission within each TLS input batch.
+The [exchange proof](docs/PROOFS.md#f1-tenth-round-tls-plaintext-and-http-streams)
+still requires the connection histories and ordered prefix delivery between peers. **R-POLICY** conditions T5-deny and I-D. Policy
 preservation is proved for each `Ca`, while the driver's use of the same bootstrapped instance
 throughout a run rests on inspection. See the [open obligations](docs/HANDOFF.md#first-open-proof-obligations)
 for the remaining work.

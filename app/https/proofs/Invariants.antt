@@ -1,7 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.cat_https.crate.given use impl-ClientTls-step-given
+from Rattle.cat_https.crate.given use impl-ClientRead-send-given, impl-ServerWrite-send-given, server_send-given
+from Rattle.cat_https.crate.given use impl-ClientTls-step-given, impl-Reader-receive-given
+from Rattle.cat_https.specs.Admission use Batch, actions, reading
 from Rattle.cat_https.specs.Run use first_hc
 from Rattle.tls_engine_spec.specs.Conn use Action
 from Rattle.tls_engine.specs use apps, appdata
@@ -14,4 +16,28 @@ abbrev pub impl-ClientTls-step {𝓁} : impl-ClientTls-step-given {𝓁, _}
 impl-ClientTls-step = record {
   acts = λ now. (p : List Action) × (now.rest-initial ≡ p ++ now.rest) × (now.got ≡ first_hc p)
       × (apps now.out ≡ apps p) × (appdata now.out ≡ appdata p);
+}
+
+abbrev pub impl-Reader-receive {𝓁} : impl-Reader-receive-given {𝓁, _}
+impl-Reader-receive = record {
+  batch = λ now. (actions now.out ++ now.batch-iterator ≡ now.args.actions)
+      × Batch now.hs.now now.args.self.old (reading now.args.self.old) now.out now.self.old now.live;
+}
+
+-- Every send appends the TLS actions in order. With D2's EvAdmits for
+-- AppSend this also rules out extra plaintext between input batches.
+
+abbrev pub impl-ClientRead-send {𝓁} : impl-ClientRead-send-given {𝓁, _}
+impl-ClientRead-send = record {
+  acts = λ now. now.acts.old ++ now.acts-iterator ≡ now.args.acts.old ++ now.acts-iterator-initial;
+}
+
+abbrev pub impl-ServerWrite-send {𝓁} : impl-ServerWrite-send-given {𝓁, _}
+impl-ServerWrite-send = record {
+  acts = λ now. now.acts.old ++ now.acts-iterator ≡ now.args.acts.old ++ now.acts-iterator-initial;
+}
+
+abbrev pub server_send {𝓁} : server_send-given {𝓁, _}
+server_send = record {
+  acts = λ now. now.acts.old ++ now.acts-iterator ≡ now.args.acts.old ++ now.acts-iterator-initial;
 }

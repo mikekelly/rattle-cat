@@ -2,12 +2,14 @@
 -- `client_reads` and `server_writes`, rattle-http1 Loop.antt), the bounds and the send outcome
 -- (Model.antt), re-exported so that clauses name them `specs.NAME`; the write loop's lemmas over
 -- E's `server-writes-*` (Feed.antt); the fold of D2's client steps (Run.antt) and TLS byte counts
--- (Link.antt).
+-- (Link.antt), ordered action batches (Admission.antt) and paired streams (Exchange.antt).
 
 pub mod Model
 pub mod Feed
 pub mod Run
 pub mod Link
+pub mod Admission
+pub mod Exchange
 
 pub from Rattle.cat_https.specs.Model use *
 pub from Rattle.cat_https.specs.Run use ClientRun, ClientOwner

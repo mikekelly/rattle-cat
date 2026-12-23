@@ -1,12 +1,23 @@
 -- R-APP. Compose ClientTls::step's received equation over a list of steps.
 -- Each entry holds the returned actions and the post-step TLS receive count.
 -- This accounts for all AppData, even if the driver stops feeding HTTP.
-from RattleGenerated.Prelude use List, ℕ, length, [], ◌∷◌, ◌%◌, ◌++◌, ◌+◌, ◌≡◌
-from std.Path use ap, sym, ◌∙◌
+from RattleGenerated.Prelude use Bool, Option, true, false, ◌⊎◌, inl, inr, List, ℕ, length, [], ◌∷◌, ◌%◌, ◌++◌, ◌+◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
 from native.Nat use mod-add-mod
 from native.List use length-append
 from Rattle.tls_engine.specs use WRAP, appdata
-from Rattle.tls_engine_spec.specs.Conn use Action
+from std.List use append-nil, append_assoc
+from Rattle.rfc9112.specs.Message use Method, Request, Response, ReqComplete, RespComplete, parse_request, parse_response
+from Rattle.rfc9112theorems.specs.Lemmas.Stability use request-stable, response-stable, bool-cases
+from Rattle.rfc9112theorems.specs.Lemmas.Defs use decided, resp_decided
+from Rattle.tls_engine_spec.specs.Conn use Action, Conn, Facts, running
+from Rattle.tls_engine.types use Machine
+from Rattle.tls_engine.specs use mphase, Reads, cat
+from Rattle.tls_engine.specs.Lemmas.Hist use Run3, AdmRun, admits-run, emitted3, wire
+from Rattle.tls_engine.specs.Lemmas.Account use appdata-app
+from Rattle.tls_accept_spec.specs.Accept use Connected
+from Rattle.rfc9846record.specs.Record use State
+from Rattle.cat_https.specs.Admission use Pair, Reader, Batch, actions, admitted, omitted, reading, batch-stream
 
 pub count-grow : (rx n k : ℕ) → rx ≡ n % WRAP → (rx + k) % WRAP ≡ (n + k) % WRAP
 count-grow rx n k h = ap (λ v. (v + k) % WRAP) h ∙ mod-add-mod n WRAP k
@@ -30,3 +41,70 @@ pub received-run : (rx : ℕ) (prefix : List ℕ) (steps : List (List Action × 
 received-run rx prefix [] final h r = sym r ∙ h
 received-run rx prefix (st ∷ rest) final h r =
     received-run st.1 (prefix ++ appdata st.0) rest final (r.0 ∙ count-append rx prefix (appdata st.0) h) r.1
+
+-- Composition for a single HTTP read interval, starting after handshake
+-- completion (and on the client, after submission). TLS steps may be
+-- interleaved with HTTP acknowledgements, which preserve the admitted stream.
+-- A step while reading is either a call of the checked input batch or
+-- a step with no plaintext and unchanged admitted bytes. At the first
+-- terminal receipt the read interval closes. The remaining TLS deliveries
+-- go to the unused suffix without another HTTP input.
+abbrev pub Routed : List ℕ → Run3 → List ℕ → List ℕ → Type 0
+Routed x [] y tail = (y ≡ x) × (tail ≡ [])
+Routed x (st ∷ rest) y tail =
+    ((appdata st.2 ≡ []) × Routed x rest y tail)
+    ⊎ ((hs : Option Facts) × (r : Reader) × (q : Reader) × (ps : List Pair) × (live : Bool)
+       × (admitted r ≡ x) × (actions ps ≡ st.2) × Batch hs r (reading r) ps q live
+       × (live ≡ true → Routed (admitted q) rest y tail)
+       × (live ≡ false → (y ≡ admitted q) × (tail ≡ omitted ps ++ appdata (emitted3 rest))))
+
+pub routed-stream : (x : List ℕ) (ss : Run3) (y tail : List ℕ) → Routed x ss y tail
+    → x ++ appdata (emitted3 ss) ≡ y ++ tail
+routed-stream x [] y tail h = grind (h.0, h.1)
+routed-stream x (st ∷ rest) y tail (inl h) =
+    grind (appdata-app st.2 (emitted3 rest), h.0, routed-stream x rest y tail h.1)
+routed-stream x (st ∷ rest) y tail (inr h) =
+    let q = admitted h.2 in
+    let later = appdata (emitted3 rest) in
+    let cut = batch-stream h.0 h.1 (reading h.1) h.3 h.2 h.4 h.7 in
+    let step : x ++ appdata st.2 ≡ q ++ omitted h.3 = grind (h.5, h.6, cut.0) in
+    let prefix : x ++ appdata (emitted3 (st ∷ rest)) ≡ (q ++ omitted h.3) ++ later =
+        grind (appdata-app st.2 (emitted3 rest), append_assoc x (appdata st.2) later, step) in
+    elim (bool-cases h.4) [
+      inl live ↦ grind (prefix, cut.2 live, append-nil q, routed-stream q rest y tail (h.8 live))
+    | inr stopped ↦
+        let last = h.9 stopped in
+        grind (prefix, last.0, last.1, append_assoc q (omitted h.3) later)
+    ]
+
+-- The records consumed by this TLS engine open to the exact concatenation
+-- of what the HTTP reader admitted and what was left after it stopped.
+abbrev pub Opened : Conn → Run3 → List ℕ → Type 0
+Opened c ss xs =
+    (rs : List (List ℕ)) × (last : Option State) × (cat rs ≡ wire ss) × Reads c.read rs last xs
+
+pub opened-stream : (c : Conn) (m : Machine) (ss : Run3) (y tail : List ℕ)
+    → AdmRun c m ss → running c ≡ true → mphase m ≡ Connected → c.complete ≡ true
+    → Routed [] ss y tail → Opened c ss (y ++ tail)
+opened-stream c m ss y tail ar run ph complete route =
+    let opened = admits-run c m ss ar run ph complete in
+    let eq : appdata (emitted3 ss) ≡ y ++ tail = routed-stream [] ss y tail route in
+    (opened.0, opened.1, opened.2, subst (Reads c.read opened.0 opened.1) eq opened.3)
+
+-- Once a message is complete, the same parser returns the same message
+-- and consumed length on the whole plaintext, even with a pipelined rest.
+pub opened-request : (c : Conn) (m : Machine) (ss : Run3) (x tail auth : List ℕ) (q : Request) (n : ℕ)
+    → AdmRun c m ss → running c ≡ true → mphase m ≡ Connected → c.complete ≡ true
+    → Routed [] ss x tail → parse_request auth x ≡ ReqComplete q n
+    → Opened c ss (x ++ tail) × (parse_request auth (x ++ tail) ≡ ReqComplete q n)
+opened-request c m ss x tail auth q n ar run ph complete route h =
+    (opened-stream c m ss x tail ar run ph complete route,
+     request-stable auth x tail (ap decided h) ∙ h)
+
+pub opened-response : (c : Conn) (m : Machine) (ss : Run3) (x tail : List ℕ) (method : Method) (q : Response) (n : ℕ)
+    → AdmRun c m ss → running c ≡ true → mphase m ≡ Connected → c.complete ≡ true
+    → Routed [] ss x tail → parse_response method x ≡ RespComplete q n
+    → Opened c ss (x ++ tail) × (parse_response method (x ++ tail) ≡ RespComplete q n)
+opened-response c m ss x tail method q n ar run ph complete route h =
+    (opened-stream c m ss x tail ar run ph complete route,
+     response-stable method x tail (ap resp_decided h) ∙ h)

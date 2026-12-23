@@ -1,0 +1,87 @@
+-- Join the adapter's admission proof to HTTP's two stream equations.
+-- The two peer premises refer to *all* application bytes emitted by D2,
+-- including those the reader skipped. A prefix can be short initially.
+from RattleGenerated.Prelude use List, Ok, ℕ, [], take, length, true, ◌++◌, ◌≡◌, ◌≤◌, ◌+◌, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+from std.List use append-nil
+from Rattle.rfc9112.specs.Bytes use OUTPUT_MAX
+from Rattle.rfc9112.specs.Message use Request, Response, Method
+from Rattle.rfc9112.specs.Encode use encode_request, encode_response, serialize_request, serialize_response, head_view
+from Rattle.rfc9112.specs.Engine use
+    Client, Server, SDispatched, CSubmit, client_new, client_step, feed_server, server_new
+from Rattle.rfc9112theorems.specs.Lemmas.Stream use
+    Whole, stream-exchange, client-stream-reading, server-stream-reading
+from Rattle.rfc9112theorems.specs.Lemmas.Events use cdone, clive, live
+from Rattle.rfc9112theorems.specs.Lemmas.Defs use concat
+from Rattle.rfc9112theorems.specs.Lemmas.Mixed use Ev, acked, chunks, feed_mixed
+from Rattle.rfc9112theorems.specs.Lemmas.NoDispatch use dispatched, delivered
+from Rattle.rfc9112theorems.specs.Lemmas.Respond use respond_queue
+from Rattle.tls_engine_spec.specs.Conn use Conn, running
+from Rattle.tls_engine.types use Machine
+from Rattle.tls_engine.specs use appdata, mphase
+from Rattle.tls_engine.specs.Lemmas.Hist use Run3, AdmRun, emitted3
+from Rattle.tls_accept_spec.specs.Accept use Connected
+from Rattle.cat_https.specs.Link use Opened, Routed, opened-stream, routed-stream
+from Rattle.cat_https.specs.Model use SAgree, CAgree, SWrites, ADMIT_MAX, SEND_CHUNK
+
+-- At either read phase, even another complete 16 KiB chunk fits.
+pub server-room : (auth date : List ℕ) (s : Server) (x p d : List ℕ)
+    → SAgree auth date s x p → live s.phase ≡ true → length d ≤ SEND_CHUNK
+    → length x + length d ≤ ADMIT_MAX
+server-room auth date s x p d inv l bound =
+    omega only ((server-stream-reading auth date s x p inv.0 l).2, bound)
+
+pub client-room : (auth : List ℕ) (m : Method) (b : List ℕ) (a : ℕ) (h : Client) (x p d : List ℕ)
+    → CAgree auth m b a h x p → clive h.phase ≡ true → length d ≤ SEND_CHUNK
+    → length x + length d ≤ ADMIT_MAX
+client-room auth m b a h x p d inv l bound =
+    omega only ((client-stream-reading auth m b a h x p inv.0 l).2, bound)
+
+-- One completed TLS connection's receive interval. On the client this
+-- interval starts at submission, excluding pre-submit data.
+abbrev pub Interval : Conn → Machine → Run3 → List ℕ → List ℕ → Type 0
+Interval c m ss x y =
+    AdmRun c m ss × (running c ≡ true) × (mphase m ≡ Connected)
+      × (c.complete ≡ true) × Routed [] ss x y
+
+whole-opened : (c : Conn) (m : Machine) (ss : Run3) (x p y missing b : List ℕ) (k : ℕ) (msg : List ℕ)
+    → Interval c m ss x y → Whole x p y missing b k → take k b ≡ msg → Opened c ss msg
+whole-opened c m ss x p y missing b k msg iv whole eq =
+    let opened = opened-stream c m ss x y iv.0 iv.1 iv.2 iv.3 iv.4 in
+    let bytes : x ++ y ≡ msg = grind (whole.0, whole.2, whole.5, eq, append-nil b) in
+    subst (Opened c ss) bytes opened
+
+-- For successful encodings and completed HTTP reads, prefix delivery in
+-- each direction forces the submitted request and the corresponding
+-- response to have been opened in full, with no pending or skipped bytes.
+pub opened-exchange : (sc cc : Conn) (sm cm : Machine) (ss cs : Run3)
+    (auth date : List ℕ) (q : Request) (b : List ℕ) (a : ℕ)
+    (sr : Server) (sx sp sy short_s : List ℕ) (m : Method)
+    (r : Response) (z : List ℕ) (sw : Server) (sent : List ℕ)
+    (h : Client) (cx cp cy short_c : List ℕ)
+    → Interval sc sm ss sx sy → Interval cc cm cs cx cy
+    → encode_request auth q OUTPUT_MAX ≡ Ok b
+    → SAgree auth date sr sx sp → sr.phase ≡ SDispatched m
+    → encode_response m r OUTPUT_MAX ≡ Ok z → SWrites auth date m r sw sx sent
+    → CAgree auth q.method b a h cx cp → cdone h.phase ≡ true
+    → appdata (emitted3 ss) ++ short_s ≡ take a b
+    → appdata (emitted3 cs) ++ short_c ≡ sent
+    → (q.method ≡ m)
+      × Whole sx sp sy short_s b a × Whole cx cp cy short_c (respond_queue m r date) (length sent)
+      × Opened sc ss (serialize_request q)
+      × Opened cc cs (serialize_response q.method r)
+      × ((ds : List (List ℕ)) → concat ds ≡ sx →
+          dispatched (feed_server (server_new auth date) [] ds).actions ≡ [ q ])
+      × ((es : List Ev) → chunks es ≡ cx → acked es ≡ a →
+          delivered ((client_step (client_new auth) (CSubmit q)).1.actions
+            ++ (feed_mixed (client_step (client_new auth) (CSubmit q)).0 [] es).actions) ≡ [ head_view q.method r ])
+opened-exchange sc cc sm cm ss cs auth date q b a sr sx sp sy short_s m r z sw sent h cx cp cy short_c
+    si ci enc reads phase ok writes inv done req resp =
+    let req' = ap (λ v. v ++ short_s) (sym (routed-stream [] ss sx sy si.4)) ∙ req in
+    let resp' = ap (λ v. v ++ short_c) (sym (routed-stream [] cs cx cy ci.4)) ∙ resp ∙ writes.1 in
+    let e = stream-exchange auth date q b a sr sx sp sy short_s m r z sw (length sent) h cx cp cy short_c
+              enc reads.0 phase ok writes.0 inv.0 done req' resp' in
+    (e.0, e.1, e.2,
+     whole-opened sc sm ss sx sp sy short_s b a (serialize_request q) si e.1 e.3,
+     whole-opened cc cm cs cx cp cy short_c (respond_queue m r date) (length sent)
+       (serialize_response q.method r) ci e.2 e.4, e.7, e.8)

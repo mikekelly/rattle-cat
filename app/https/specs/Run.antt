@@ -1,9 +1,10 @@
 -- Every client step goes through ClientTls, starting at Client::new. ClientRun counts
--- the completions and keeps the first facts. At the pinned rattle-tls revision 5427985,
+-- the completions and keeps the first facts. At the pinned rattle-tls revision 0d2f9d0,
 -- Pm (C c) includes CFacts, successful validation and CFacts2, with a single transcript
 -- decomposition at c.validated_at. Extends and pm-grow preserve those facts. While no
 -- facts are kept, completion is false, so AppOrd rules out any AppData.
--- The corresponding handshake record and flight history remains open in D2.
+-- D2 links received segments to the completion facts in handshake-run.
+-- Flight queues and the exact functional step twin remain open.
 
 from RattleGenerated.Prelude use Bool, List, None, Option, Some, true, ℕ, [], ◌++◌, ◌≡◌, ◌⊎◌, ◌∷◌, ◌≤◌
 from std.List use append-nil, append_assoc

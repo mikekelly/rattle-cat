@@ -1,6 +1,6 @@
 //! F's HTTPS adapter (rattle-cat docs/PLAN-F.md §2.7 and revision 2's B8; rattle-http
-//! INTERFACES.md I3 "The HTTPS adapter"): D2's TLS engines (rattle-tls at 5427985)
-//! joined to E's HTTP/1.1 engines (rattle-http1 at 035478d), sans IO, in both roles.
+//! INTERFACES.md I3 "The HTTPS adapter"): D2's TLS engines (rattle-tls at 0d2f9d0)
+//! joined to E's HTTP/1.1 engines (rattle-http1 at 4f92740), sans IO, in both roles.
 //!
 //! The proved core (this file):
 //!
@@ -16,6 +16,11 @@
 //!   `feed_server` (server) or, with `ClientRead::send`'s acknowledgements interleaved
 //!   (`client-reads-ack`), `feed_mixed` (client) over the admitted chunks. `agree()` exposes the
 //!   invariant.
+//! - **TLS input.** `server_input` and `ClientTls::input` call the actual TLS step and
+//!   annotate the actions returned to the adapter. `Reader::receive` gives each admitted
+//!   payload to the HTTP reader once, in order. A terminal receipt ends admission for
+//!   the batch. `Admission.batch-stream` splits plaintext at the first omitted chunk.
+//!   The unconsumed suffix of the last admitted chunk stays in the HTTP reader.
 //! - **Write direction.** From E's `Dispatched m`, `ServerRead::respond(r)` gives a
 //!   `ServerWrite`, whose invariant `specs.SWrites` is E's `server_writes` with the bytes TLS
 //!   accepted, `sent`, exactly the first |sent| bytes of E's queue q = `respond_queue m r date`
@@ -37,7 +42,9 @@
 //!   preserving both the number and contents of AppData deliveries. It exposes D2's
 //!   `EvAdmits`, consumption, fresh read epoch and application byte counts to callers.
 //!   The count of received bytes over steps satisfying that equation is `Link.received-run`.
-//!   The adapter's ordering of these steps and feeds to HTTP remains tested in `conn`.
+//!   `Link.opened-stream` composes over supplied TLS histories and routing evidence.
+//!   `Exchange.opened-exchange` additionally assumes successful encodings and prefix
+//!   delivery in both directions. The ordering across calls remains tested in `conn`.
 //! - **Handshake gate.** `feed` and the two send functions take a `&HandshakeFacts`, which only
 //!   D2's engines make (its fields are private and it has no public constructor), as they emit
 //!   `HandshakeComplete`: no byte reaches E, and no E byte reaches `AppSend`, without one in
@@ -68,6 +75,7 @@ use tls_engine::{
 };
 
 ghost { use Rattle.rfc9112.specs.Engine as eng };
+ghost { use Rattle.cat_https.specs.Admission as adm };
 ghost { use Rattle.rfc9112theorems.specs.Lemmas.Respond as resp };
 ghost { use Rattle.rfc9112.specs.Encode as enc };
 ghost { use Rattle.rfc9112.specs.Message as msg };
@@ -367,7 +375,12 @@ impl ServerRead {
               × ((self.new.http, st) ≡ eng.server_step self.old.http (eng.SInput (self.old.pending ++ d.now)))
               × (self.new.auth ≡ self.old.auth) × (self.new.date ≡ self.old.date)
         }
+        ensures rest {
+            (st : eng.Step) → result ≡ Some st
+            → self.new.pending ≡ drop st.consumed (self.old.pending ++ d.now)
+        }
         ensures full { result ≡ None → self.new ≡ self.old }
+        ensures limit { result ≡ None → specs.ADMIT_MAX < length self.old.admitted + length d.now }
     {
         let room = ADMIT_MAX - self.admitted.len();
         if room < d.len() {
@@ -473,6 +486,13 @@ impl ServerWrite {
     /// (and stays `take |sent| q`, the invariant). TLS's actions are appended to `acts`.
     #[partial]
     pub fn send(&mut self, tls: &mut TServer, hs: &HandshakeFacts, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures frame {
+            (tlss.appdata acts.new ≡ tlss.appdata acts.old)
+              × (tsp.running tls.old.e.conn ≡ false → tsp.running tls.new.e.conn ≡ false)
+              × (tls.old.e.conn.complete ≡ true → tls.new.e.conn.complete ≡ true)
+              × (tsp.running tls.new.e.conn ≡ true
+                 → (tls.new.e.conn.read ≡ tls.old.e.conn.read) × (tlss.mphase tls.new.e.m ≡ tlss.mphase tls.old.e.m))
+        }
         ensures counted { tls.old.e.tx ≡ length self.old.sent % tlss.WRAP → tls.new.e.tx ≡ length self.new.sent % tlss.WRAP }
         ensures sealed {
             (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st → tsp.running tls.new.e.conn ≡ true
@@ -582,6 +602,13 @@ impl ServerWrite {
 /// For E's own error responses (after a read failure or EOF), outside `ServerWrite`'s loop.
 #[partial]
 pub fn server_send(http: &mut HServer, tls: &mut TServer, hs: &HandshakeFacts, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+    ensures frame {
+        (tlss.appdata acts.new ≡ tlss.appdata acts.old)
+          × (tsp.running tls.old.e.conn ≡ false → tsp.running tls.new.e.conn ≡ false)
+          × (tls.old.e.conn.complete ≡ true → tls.new.e.conn.complete ≡ true)
+          × (tsp.running tls.new.e.conn ≡ true
+             → (tls.new.e.conn.read ≡ tls.old.e.conn.read) × (tlss.mphase tls.new.e.m ≡ tlss.mphase tls.old.e.m))
+    }
     ensures counted { tls.old.e.tx ≡ length sent.old % tlss.WRAP → tls.new.e.tx ≡ length sent.new % tlss.WRAP }
     ensures sealed {
         (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st → tsp.running tls.new.e.conn ≡ true
@@ -738,8 +765,23 @@ impl ClientTls {
     /// (otherwise `Idle`, nothing sent).
     #[partial]
     pub fn send(&mut self, read: &mut ClientRead, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures frame {
+            (tlss.appdata acts.new ≡ tlss.appdata acts.old)
+              × (tsp.running self.old.5 ≡ false → tsp.running self.new.5 ≡ false)
+              × (self.old.5.complete ≡ true → self.new.5.complete ≡ true)
+              × (tsp.running self.new.5 ≡ true
+                 → (self.new.5.read ≡ self.old.5.read) × (tlss.mphase self.new.1 ≡ tlss.mphase self.old.1))
+        }
         ensures extends { tlss.Extends self.old.1 self.new.1 }
         ensures same_log { self.new.4 ≡ self.old.4 }
+        // Acknowledgements never change the request or the admitted response.
+        ensures stable {
+            (read.new.req ≡ read.old.req) × (read.new.admitted ≡ read.old.admitted)
+              × (read.new.pending ≡ read.old.pending)
+        }
+        ensures prefix {
+            sent.old ≡ take read.old.acked read.old.req → sent.new ≡ take read.new.acked read.new.req
+        }
         // The TLS count and the HTTP send witness advance together.
         ensures counted { self.old.7 ≡ length sent.old % tlss.WRAP → self.new.7 ≡ length sent.new % tlss.WRAP }
         ensures sealed {
@@ -842,7 +884,12 @@ impl ClientRead {
               × (self.new.acked ≡ self.old.acked) × (self.new.req ≡ self.old.req)
               × (self.new.auth ≡ self.old.auth) × (self.new.method ≡ self.old.method)
         }
+        ensures rest {
+            (st : eng.Step) → result ≡ Some st
+            → self.new.pending ≡ drop st.consumed (self.old.pending ++ d.now)
+        }
         ensures full { result ≡ None → self.new ≡ self.old }
+        ensures limit { result ≡ None → specs.ADMIT_MAX < length self.old.admitted + length d.now }
     {
         let room = ADMIT_MAX - self.admitted.len();
         if room < d.len() {
@@ -861,6 +908,20 @@ impl ClientRead {
     /// sent), so the concatenation of the accepted offers is always `take acked req`.
     #[partial]
     pub fn send(&mut self, tls: &mut TClient, hs: &HandshakeFacts, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures frame {
+            (tlss.appdata acts.new ≡ tlss.appdata acts.old)
+              × (tsp.running tls.old.e.conn ≡ false → tsp.running tls.new.e.conn ≡ false)
+              × (tls.old.e.conn.complete ≡ true → tls.new.e.conn.complete ≡ true)
+              × (tsp.running tls.new.e.conn ≡ true
+                 → (tls.new.e.conn.read ≡ tls.old.e.conn.read) × (tlss.mphase tls.new.e.m ≡ tlss.mphase tls.old.e.m))
+        }
+        ensures stable {
+            (self.new.req ≡ self.old.req) × (self.new.admitted ≡ self.old.admitted)
+              × (self.new.pending ≡ self.old.pending)
+        }
+        ensures prefix {
+            sent.old ≡ take self.old.acked self.old.req → sent.new ≡ take self.new.acked self.new.req
+        }
         ensures counted { tls.old.e.tx ≡ length sent.old % tlss.WRAP → tls.new.e.tx ≡ length sent.new % tlss.WRAP }
         ensures sealed {
             (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st → tsp.running tls.new.e.conn ≡ true
@@ -982,6 +1043,14 @@ impl ClientRead {
         self.admitted.as_slice()
     }
 
+    /// The unconsumed suffix, including a pipelined rest on delivery.
+    #[total]
+    pub fn pending(&self) -> &[u8]
+        ensures { result.now ≡ self.now.pending }
+    {
+        self.pending.as_slice()
+    }
+
     /// Ends the exchange: E's client, for its EOF.
     #[total]
     pub fn into_client(self) -> HClient
@@ -990,4 +1059,175 @@ impl ClientRead {
         let ClientRead { auth, method, req, acked, http, admitted, pending } = self;
         http
     }
+}
+
+// ---- One batch of TLS deliveries to a live HTTP reader
+
+/// The read side before dispatch, delivery, failure or EOF.
+#[derive(Drop)]
+pub enum Reader {
+    Server(ServerRead),
+    Client(ClientRead),
+}
+
+impl Model for Reader {
+    ghost Value = { adm.Reader };
+    ghost Server = { λ r. adm.SReader r };
+    ghost Client = { λ r. adm.CReader r };
+}
+
+/// One receipt per TLS action. Control actions pass through unchanged.
+/// Input carries the HTTP step made with this particular payload.
+#[derive(Drop)]
+pub enum Receipt {
+    Signal,
+    Input(HStep),
+    Tail,
+    Full,
+    Unconfirmed,
+}
+
+impl Model for Receipt {
+    ghost Value = { adm.Receipt };
+    ghost Signal = { adm.Signal };
+    ghost Input = { λ st. adm.Input st };
+    ghost Tail = { adm.Tail };
+    ghost Full = { adm.Full };
+    ghost Unconfirmed = { adm.Unconfirmed };
+}
+
+impl Reader {
+    #[total]
+    fn reading(&self) -> bool
+        ensures { result ≡ adm.reading self.now }
+    {
+        match self {
+            Reader::Server(r) => match r.http.phase() {
+                SPhase::Read(_) => true,
+                SPhase::Body(_, _, _, _, _) => true,
+                SPhase::Dispatched(_) => false,
+                SPhase::Responding => false,
+                SPhase::Failed(_) => false,
+                SPhase::Closed => false,
+            },
+            Reader::Client(c) => match c.http.phase() {
+                CPhase::Idle => false,
+                CPhase::Read(_, _) => true,
+                CPhase::Body(_, _, _, _, _, _) => true,
+                CPhase::Done => false,
+                CPhase::Failed(_) => false,
+                CPhase::Closed => false,
+            },
+        }
+    }
+
+    #[total]
+    fn chunk(&mut self, hs: &HandshakeFacts, d: &[u8]) -> Option<HStep>
+        ensures fed {
+            (st : eng.Step) → result ≡ Some st
+            → (adm.admitted self.new ≡ adm.admitted self.old ++ d.now)
+              × adm.Fed self.old d.now self.new st
+        }
+        ensures full {
+            result ≡ None → (self.new ≡ self.old)
+              × (specs.ADMIT_MAX < length (adm.admitted self.old) + length d.now)
+        }
+    {
+        match self {
+            Reader::Server(r) => r.feed(hs, d),
+            Reader::Client(c) => c.feed(hs, d),
+        }
+    }
+
+    #[total]
+    fn accept(&mut self, hs: &Option<HandshakeFacts>, live: bool, action: &TlsAction) -> (Receipt, bool)
+        ensures { adm.Effect hs.now self.old live action.now result.0 self.new result.1 }
+    {
+        match action {
+            TlsAction::AppData(d) => {
+                if !live {
+                    return (Receipt::Tail, false);
+                }
+                match hs {
+                    None => (Receipt::Unconfirmed, false),
+                    Some(f) => match self.chunk(f, d.as_slice()) {
+                        Some(st) => (Receipt::Input(st), self.reading()),
+                        None => (Receipt::Full, false),
+                    },
+                }
+            }
+            TlsAction::AppEof { close_notify } => (Receipt::Signal, false),
+            TlsAction::NeedInput => (Receipt::Signal, live),
+            TlsAction::NetWrite(_) => (Receipt::Signal, live),
+            TlsAction::HandshakeComplete(_) => (Receipt::Signal, live),
+            TlsAction::Fail(_) => (Receipt::Signal, false),
+            TlsAction::Close => (Receipt::Signal, false),
+        }
+    }
+
+    /// Annotate in delivery order, including all actions after the HTTP read phase.
+    #[total]
+    fn receive(&mut self, hs: &Option<HandshakeFacts>, actions: Vec<TlsAction>) -> (Vec<(TlsAction, Receipt)>, bool)
+        ensures preserved { adm.actions result.0 ≡ actions }
+        ensures folded { adm.Batch hs.now self.old (adm.reading self.old) result.0 self.new result.1 }
+    {
+        let mut out = Vec::new();
+        let mut live = self.reading();
+        'batch: for a in actions {
+            let (tag, next) = self.accept(hs, live, &a);
+            live = next;
+            out.push((a, tag));
+        }
+        (out, live)
+    }
+}
+
+impl ClientTls {
+    /// One NetInput after submission. The client always supplies its own
+    /// completion facts. The returned receipts describe every HTTP input.
+    #[partial]
+    pub fn input(&mut self, reader: &mut Reader, bytes: &[u8], now: u64) -> (usize, Vec<(TlsAction, Receipt)>, bool)
+        ensures consumed { result.0 ≤ length bytes.now }
+        ensures admitted {
+            tlss.Admits self.old.5 self.old.1 self.new.5 self.new.1 [] (adm.actions result.1) result.0 bytes.now
+        }
+        ensures received { self.new.6 ≡ (self.old.6 + length (tlss.appdata (adm.actions result.1))) % tlss.WRAP }
+        ensures dead {
+            tsp.running self.old.5 ≡ false
+            → (tlss.appdata (adm.actions result.1) ≡ []) × (result.0 ≡ 0) × (tsp.running self.new.5 ≡ false)
+        }
+        ensures monotone { self.old.5.complete ≡ true → self.new.5.complete ≡ true }
+        ensures folded {
+            (live : Bool) × adm.Batch self.new.3 reader.old (adm.reading reader.old) result.1 reader.new live
+        }
+    {
+        let (consumed, actions, done) = self.step(TlsEvent::NetInput(bytes), now);
+        let (batch, live) = reader.receive(self.facts(), actions);
+        (consumed, batch, done)
+    }
+}
+
+/// One NetInput while the server reads a request. The connection supplies
+/// the facts retained from the preceding handshake. A step completing the
+/// handshake has no AppData (D2's order clause).
+#[partial]
+pub fn server_input(tls: &mut TServer, hs: &Option<HandshakeFacts>, reader: &mut Reader, bytes: &[u8], now: u64)
+    -> (usize, Vec<(TlsAction, Receipt)>, bool)
+    ensures consumed { result.0 ≤ length bytes.now }
+    ensures admitted {
+        tlss.Admits tls.old.e.conn tls.old.e.m tls.new.e.conn tls.new.e.m [] (adm.actions result.1) result.0 bytes.now
+    }
+    ensures received { tls.new.e.rx ≡ (tls.old.e.rx + length (tlss.appdata (adm.actions result.1))) % tlss.WRAP }
+    ensures dead {
+        tsp.running tls.old.e.conn ≡ false
+        → (tlss.appdata (adm.actions result.1) ≡ []) × (result.0 ≡ 0) × (tsp.running tls.new.e.conn ≡ false)
+    }
+    ensures monotone { tls.old.e.conn.complete ≡ true → tls.new.e.conn.complete ≡ true }
+    ensures folded {
+        (live : Bool) × adm.Batch hs.now reader.old (adm.reading reader.old) result.1 reader.new live
+    }
+{
+    let TStep { consumed, actions } = tls.step(TlsEvent::NetInput(bytes), now);
+    let (out, live) = reader.receive(hs, actions);
+    (consumed, out, false)
 }
