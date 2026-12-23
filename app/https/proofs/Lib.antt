@@ -9,7 +9,7 @@ from Rattle.core.specs.Lemmas.Auto use auto
 from RattleGenerated.Prelude use List, None, Some, drop, length, take, min, ℕ, ◌++◌, ◌≡◌, ◌≤◌, ◌+◌, ◌-◌, ◌∷◌, [], inl, inr
 from std.List use append-nil, append_assoc
 from native.List use length-append, drop-drop, length-drop
-from std.Path use ap, subst, sym, ◌∙◌
+from std.Path use ap, subst, sym, refl, ◌∙◌
 from Rattle.cat_https.crate.needs use
     impl-ServerRead-feed-invariant_of-self-goal, impl-ClientRead-feed-invariant_of-self-goal,
     impl-ClientRead-send-invariant_of-self-goal, impl-ServerRead-respond-invariant_of-result-goal,
@@ -25,6 +25,7 @@ from Rattle.rfc9112theorems.specs.Lemmas.Loop use client-reads-ack, client-reads
 from Rattle.cat_https.specs.Model use SAgree, CAgree, SWrites, HEALTH_BODY
 from Rattle.cat_https.specs.Feed use client_after-out, reads-done-out, writes-ack, writes-closed, writes-respond
 from Rattle.cat_https.crate.needs use filter_actions-acts-preserved-goal, impl-ClientTls-step-invariant_of-self-goal, impl-ClientTls-send-invariant_of-self-goal
+from Rattle.cat_https.specs.Session use begin, extend, offer-reach
 from Rattle.cat_https.specs.History use filtered, filtered-app, present
 from Rattle.cat_https.specs.Run use ClientRun, first_hc, next_hc, first_hc-snoc, head-split, next_hc-keep, first-none, first-some, opt-split, run-step, count_hc, keep_hc, owner-ext
 from Rattle.tls_engine.specs.Lemmas.Run use pm-grow, apps-app
@@ -289,7 +290,18 @@ impl-ClientTls-step-invariant_of-self known =
   record { run =
     subst (λ x. ClientRun known.borrow-step.new.e.conn.complete known.borrow-step.new.e.m x known.if-is_none.self-facts) (sym hn)
       (subst (λ y. ClientRun known.borrow-step.new.e.conn.complete known.borrow-step.new.e.m (known.fields_of-self.hcs + count_hc (first_hc known.step-consumed.result.actions)) y) (sym hf) rs);
-    owner = owner-ext known.fields_of-self.tls.e.m known.borrow-step.new.e.m known.fields_of-self.log_id ens.extends known.invariant_of-self.owner }
+    owner = owner-ext known.fields_of-self.tls.e.m known.borrow-step.new.e.m known.fields_of-self.log_id ens.extends known.invariant_of-self.owner;
+    reach =
+      let old = known.fields_of-self.tls.e in
+      let new = known.borrow-step.new.e in
+      let a = known.step-consumed.result in
+      extend (old.conn, old.m, old.reasm, known.fields_of-self.facts, old.rx, old.tx)
+        (known.args.ev, a.consumed, new.conn, new.m, new.reasm, a.actions)
+        (new.conn, new.m, new.reasm, known.if-is_none.self-facts, new.rx, new.tx)
+        known.invariant_of-self.reach
+        (ens.trace, ens.once, ens.drained, ens.admitted, ens.dead, ens.fresh, ens.sends,
+         ens.consumed, ens.extends, ens.order, ens.history, (known.args.now, ens.validated))
+        (rw (hf, ens.received, ens.sent) refl) }
 
 pub impl-ClientTls-send-invariant_of-self {𝓁} : impl-ClientTls-send-invariant_of-self-goal {𝓁}
 impl-ClientTls-send-invariant_of-self known =
@@ -302,9 +314,16 @@ impl-ClientTls-send-invariant_of-self known =
       | inr h ↦
           record { run = inr (h.0, grind (w.self-tls-is, tr.1 h.1), h.2, h.3,
             rw w.self-tls-is (pm-grow known.fields_of-self.tls.e.m w.borrow-send.new.e.m h.2 tr.0 h.4));
-            owner = rw w.self-tls-is (owner-ext known.fields_of-self.tls.e.m w.borrow-send.new.e.m known.fields_of-self.log_id tr.0 known.invariant_of-self.owner) }
+            owner = rw w.self-tls-is (owner-ext known.fields_of-self.tls.e.m w.borrow-send.new.e.m known.fields_of-self.log_id tr.0 known.invariant_of-self.owner);
+            reach =
+              let old = known.fields_of-self.tls.e in
+              let new = w.borrow-send.new.e in
+              let hs = known.fields_of-self.facts in
+              rw w.self-tls-is (offer-reach (old.conn, old.m, old.reasm, hs, old.rx, old.tx)
+                 (new.conn, new.m, new.reasm, hs, new.rx, new.tx) _ _
+                 known.invariant_of-self.reach (rw (← w.in-Some.is) at w.send.ensures.offer)) }
       ]
-  | inr w ↦ record { run = rw w.self-tls-is inv0; owner = rw w.self-tls-is known.invariant_of-self.owner }
+  | inr w ↦ record { run = rw w.self-tls-is inv0; owner = rw w.self-tls-is known.invariant_of-self.owner; reach = rw w.self-tls-is known.invariant_of-self.reach }
   ]
 
 

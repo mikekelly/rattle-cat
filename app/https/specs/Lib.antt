@@ -11,6 +11,8 @@ pub mod Link
 pub mod Admission
 pub mod Exchange
 pub mod History
+pub mod Session
+pub mod Path
 
 pub from Rattle.cat_https.specs.Model use *
 pub from Rattle.cat_https.specs.Run use ClientRun, ClientOwner, first_hc

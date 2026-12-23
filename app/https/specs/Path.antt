@@ -1,0 +1,124 @@
+-- Recover the adapter's observations, the unique completing prefix, and
+-- D2's record histories from a single sequence of engine calls.
+from native.List use take-length
+from RattleGenerated.Prelude use take
+from Rattle.cat_https.specs.Link use count-append
+from Rattle.tls_engine.specs use Event, EAppSend, ENetInput, ENetEof, ENetWriteCompleted, EAppClose, Consumes, sent_by
+from RattleGenerated.Prelude use Bool, ⊤, List, Option, Some, None, true, false, ℕ, [], length, ◌∷◌, ◌++◌, ◌≡◌, ◌+◌, ◌%◌, ◌⊎◌, inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from std.List use append-nil, append_assoc
+from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Conn, Facts, Fail, HandshakeComplete, NeedInput, NetWrite, running, write_open
+from Rattle.tls_engine.types use Machine
+from Rattle.tls_engine.specs use hcs, apps, appdata, FreshRead, Extends, WRAP, mphase
+from Rattle.tls_engine.specs.Lemmas.Wire use TraceRun, trace-actions, TraceSteps
+from Rattle.tls_engine.specs.Lemmas.Run use extends-refl, extends-trans
+from Rattle.tls_engine.specs.Lemmas.Account use appdata-app
+from Rattle.tls_engine.specs.Lemmas.Hist use Run3, AdmRun, emitted3
+from Rattle.cat_https.specs.Run use first_hc, keep_hc
+from Rattle.cat_https.specs.Session use Snap, Entry, Steps, advance, events, admission
+from Rattle.rfc9112theorems.specs.Lemmas.Stability use bool-cases
+
+join-first : (hs : Option Facts) (xs ys : List Action)
+    → keep_hc (keep_hc hs (first_hc xs)) (first_hc ys) ≡ keep_hc hs (first_hc (xs ++ ys))
+join-first (Some f) xs ys = refl
+join-first None [] ys = refl
+join-first None (HandshakeComplete f ∷ xs) ys = refl
+join-first None (NeedInput ∷ xs) ys = join-first None xs ys
+join-first None (NetWrite n ∷ xs) ys = join-first None xs ys
+join-first None (AppData d ∷ xs) ys = join-first None xs ys
+join-first None (AppEof x ∷ xs) ys = join-first None xs ys
+join-first None (Fail n ∷ xs) ys = join-first None xs ys
+join-first None (Close ∷ xs) ys = join-first None xs ys
+
+pub held : (s : Snap) (ts : TraceRun) (d : Snap) → Steps s ts d
+    → d.3 ≡ keep_hc s.3 (first_hc (trace-actions ts))
+held s [] d h = rw h (elim s.3 [ None ↦ refl | Some f ↦ refl ])
+held s (t ∷ ts) d h = held (advance s t) ts d h.1 ∙ join-first s.3 t.5 (trace-actions ts)
+
+pub same-engine : (s : Snap) (ts : TraceRun) (d : Snap) → Steps s ts d → Extends s.1 d.1
+same-engine s [] d h = rw h (extends-refl s.1)
+same-engine s (t ∷ ts) d h = extends-trans s.1 t.3 d.1 h.0.8 (same-engine (advance s t) ts d h.1)
+
+pub original-actions : (ts : TraceRun) → emitted3 (events ts) ≡ trace-actions ts
+original-actions [] = refl
+original-actions (t ∷ ts) = ap (λ a. t.5 ++ a) (original-actions ts)
+
+no-bytes : (a : List Action) → apps a ≡ 0 → appdata a ≡ []
+no-bytes [] h = refl
+no-bytes (HandshakeComplete f ∷ xs) h = no-bytes xs h
+no-bytes (NeedInput ∷ xs) h = no-bytes xs h
+no-bytes (NetWrite n ∷ xs) h = no-bytes xs h
+no-bytes (AppData d ∷ xs) h = absurd (omega h)
+no-bytes (AppEof x ∷ xs) h = no-bytes xs h
+no-bytes (Fail n ∷ xs) h = no-bytes xs h
+no-bytes (Close ∷ xs) h = no-bytes xs h
+
+-- Every step starts incomplete up to and including the completing one.
+abbrev pub Before : Snap → TraceRun → Type 0
+Before s [] = ⊤
+Before s (t ∷ ts) = (s.0.complete ≡ false) × Before (advance s t) ts
+
+pub silent : (s : Snap) (ts : TraceRun) (d : Snap) → Steps s ts d → Before s ts
+    → appdata (trace-actions ts) ≡ []
+silent s [] d h pre = refl
+silent s (t ∷ ts) d h pre =
+    let empty : appdata t.5 ≡ [] =
+        elim h.0.9 [ inl e ↦ no-bytes t.5 e | inr e ↦ absurd (cc (sym pre.0 ∙ e)) ] in
+    grind only (appdata-app t.5 (trace-actions ts), empty, silent (advance s t) ts d h.1 pre.1)
+
+-- Cut at the first (and only) completing call. No successful-path
+-- assumption is needed to extract the remainder, including a later failure.
+abbrev pub Split : Snap → TraceRun → Snap → Type 0
+Split s ts d =
+    (pre post : TraceRun) × (mid : Snap) × (ts ≡ pre ++ post)
+    × Steps s pre mid × Steps mid post d × Before s pre × (mid.0.complete ≡ true)
+    × (running mid.0 ≡ true → FreshRead mid.0 mid.1)
+
+pub split : (s : Snap) (ts : TraceRun) (d : Snap) → Steps s ts d
+    → s.0.complete ≡ false → d.0.complete ≡ true → Split s ts d
+split s [] d h cp done = absurd (cc (sym done ∙ ap (λ z. z.0.complete) h ∙ cp))
+split s (t ∷ ts) d h cp done =
+    elim (bool-cases t.2.complete) [
+      inl end ↦ ([ t ], ts, advance s t, refl, (h.0, refl), h.1, (cp, tt), end, h.0.5 cp end)
+    | inr more ↦
+        let r = split (advance s t) ts d h.1 more done in
+        (t ∷ r.0, r.1, r.2, ap (λ l. t ∷ l) r.3, (h.0, r.4), r.5, (cp, r.6), r.7, r.8)
+    ]
+
+-- What the peer could receive is the concatenation of the accepted
+-- offers only. A blocked send contributes nothing.
+abbrev pub paid : Event → ℕ → List ℕ
+paid (EAppSend b) k = take k b
+paid (ENetInput _) k = []
+paid ENetEof k = []
+paid (ENetWriteCompleted _) k = []
+paid EAppClose k = []
+
+abbrev pub accepted : TraceRun → List ℕ
+accepted [] = []
+accepted (t ∷ ts) = paid t.0 t.1 ++ accepted ts
+
+paid-size : (e : Event) (k : ℕ) → Consumes e k → length (paid e k) ≡ sent_by e k
+paid-size (EAppSend b) k (inl zero) = rw zero refl
+paid-size (EAppSend b) k (inr full) = rw full (ap length (take-length b))
+paid-size (ENetInput _) k h = refl
+paid-size ENetEof k h = refl
+paid-size (ENetWriteCompleted _) k h = refl
+paid-size EAppClose k h = refl
+
+-- Both directions share the same steps. This connects the counters
+-- after the last operation to the whole stream, including ignored data.
+pub totals : (s : Snap) (ts : TraceRun) (d : Snap) (rx tx : List ℕ) → Steps s ts d
+    → s.4 ≡ length rx % WRAP → s.5 ≡ length tx % WRAP
+    → (d.4 ≡ length (rx ++ appdata (trace-actions ts)) % WRAP)
+      × (d.5 ≡ length (tx ++ accepted ts) % WRAP)
+totals s [] d rx tx h r w = (grind only (h, r, append-nil rx), grind only (h, w, append-nil tx))
+totals s (t ∷ ts) d rx tx h r w =
+    let incoming = appdata t.5 in
+    let outgoing = paid t.0 t.1 in
+    let rh : (advance s t).4 ≡ length (rx ++ incoming) % WRAP = count-append s.4 rx incoming r in
+    let wh : (advance s t).5 ≡ length (tx ++ outgoing) % WRAP =
+        ap (λ k. (s.5 + k) % WRAP) (sym (paid-size t.0 t.1 h.0.7)) ∙ count-append s.5 tx outgoing w in
+    let ih = totals (advance s t) ts d (rx ++ incoming) (tx ++ outgoing) h.1 rh wh in
+    (grind only (ih.0, appdata-app t.5 (trace-actions ts), append_assoc rx incoming (appdata (trace-actions ts))),
+     grind only (ih.1, append_assoc tx outgoing (accepted ts)))

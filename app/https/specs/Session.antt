@@ -1,0 +1,91 @@
+-- A history of the TLS engine owned by this adapter. The proof is
+-- erased. Keeping a trace here never allocates a runtime traffic log.
+from RattleGenerated.Prelude use Bool, List, Option, Some, None, true, false, ℕ, [], length, ◌∷◌, ◌++◌, ◌≡◌, ◌+◌, ◌%◌, ◌⊎◌, inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from std.List use append-nil, append_assoc
+from Rattle.tls_engine_spec.specs.Conn use Action, Conn, Facts, running, write_open
+from Rattle.tls_engine.types use Machine
+from Rattle.tls_engine.specs use Event, EAppSend, EvTrace, Once, EvAdmits, Consumes, Extends, AppOrd,
+    EvSends, FreshRead, AllDone, Pm, VTime, sent_by, appdata, WRAP, mphase
+from Rattle.tls_accept_spec.specs.Accept use AwaitServerHello, AwaitClientHello
+from Rattle.tls_engine.specs.Lemmas.Wire use TraceRun, trace-actions
+from Rattle.tls_engine.specs.Lemmas.Hist use Run3, AdmRun
+from Rattle.cat_https.specs.Run use first_hc, keep_hc
+
+-- The two counters cover all deliveries and accepted sends, even when
+-- the HTTP reader is absent. rs is the TLS handshake reassembly buffer.
+abbrev pub Snap : Type 0
+Snap = Conn × Machine × List ℕ × Option Facts × ℕ × ℕ
+
+abbrev pub Entry : Type 0
+Entry = Event × ℕ × Conn × Machine × List ℕ × List Action
+
+abbrev pub advance : Snap → Entry → Snap
+advance s t =
+    (t.2, t.3, t.4, keep_hc s.3 (first_hc t.5),
+      (s.4 + length (appdata t.5)) % WRAP, (s.5 + sent_by t.0 t.1) % WRAP)
+
+-- The raw actions in a step are shared between the handshake, record,
+-- machine history and accounting contracts.
+abbrev pub Call : Snap → Entry → Type 0
+Call s t =
+    EvTrace t.0 s.0 s.1 s.2 t.2 t.3 t.4 t.1 [] t.5
+    × Once s.0.complete t.2.complete [] t.5
+    × (s.0.complete ≡ false → t.2.complete ≡ true → t.4 ≡ [])
+    × EvAdmits t.0 s.0 s.1 t.2 t.3 [] t.5 t.1
+    × (running s.0 ≡ false → (appdata t.5 ≡ []) × (t.1 ≡ 0) × (running t.2 ≡ false))
+    × (s.0.complete ≡ false → t.2.complete ≡ true → running t.2 ≡ true → FreshRead t.2 t.3)
+    × (running t.2 ≡ true → EvSends t.0 s.0 t.2 t.1)
+    × Consumes t.0 t.1 × Extends s.1 t.3 × AppOrd s.0.complete [] t.5
+    × AllDone (Pm t.3) t.5 × ((now : ℕ) × VTime now s.1 t.3)
+
+abbrev pub Steps : Snap → TraceRun → Snap → Type 0
+Steps s [] final = final ≡ s
+Steps s (t ∷ ts) final = Call s t × Steps (advance s t) ts final
+
+pub snoc : (s : Snap) (ts : TraceRun) (d : Snap) (t : Entry) (final : Snap)
+    → Steps s ts d → Call d t → final ≡ advance d t → Steps s (ts ++ [ t ]) final
+snoc s [] d t final pre step eq = rw (← pre) (step, eq)
+snoc s (e ∷ ts) d t final pre step eq =
+    (pre.0, snoc (advance s e) ts d t final pre.1 step eq)
+
+abbrev pub Start : Conn → Machine → Type 0
+Start c m = (c.complete ≡ false) × (c.read ≡ None)
+    × ((mphase m ≡ AwaitServerHello) ⊎ (mphase m ≡ AwaitClientHello))
+
+abbrev pub Reach : Snap → Type 0
+Reach s = (c : Conn) × (m : Machine) × (ts : TraceRun) × Start c m × Steps (c, m, [], None, 0, 0) ts s
+
+pub begin : (c : Conn) (m : Machine) → Start c m → Reach (c, m, [], None, 0, 0)
+begin c m start = (c, m, [], start, refl)
+
+pub extend : (s : Snap) (t : Entry) (final : Snap)
+    → Reach s → Call s t → final ≡ advance s t → Reach final
+extend s t final h step eq =
+    (h.0, h.1, h.2 ++ [ t ], h.3, snoc (h.0, h.1, [], None, 0, 0) h.2 s t final h.4 step eq)
+
+-- A send helper either makes no TLS call at all or appends the actions
+-- of one actual AppSend. Back pressure belongs to the second case.
+abbrev pub Offer : Snap → Snap → List Action → List Action → Type 0
+Offer s d before after =
+    ((d ≡ s) × (after ≡ before))
+    ⊎ ((b : List ℕ) × (k : ℕ) × (raw : List Action) × (after ≡ before ++ raw)
+       × Call s (EAppSend b, k, d.0, d.1, d.2, raw)
+       × (d ≡ advance s (EAppSend b, k, d.0, d.1, d.2, raw)))
+
+pub offer-reach : (s d : Snap) (a b : List Action) → Reach s → Offer s d a b → Reach d
+offer-reach s d a b reach (inl h) = rw h.0 reach
+offer-reach s d a b reach (inr h) =
+    extend s (EAppSend h.0, h.1, d.0, d.1, d.2, h.2) d reach h.4 h.5
+
+-- Forget the extra fields only after validating a step. In particular
+-- every interleaved AppSend has a read-frame proof.
+abbrev pub events : TraceRun → Run3
+events [] = []
+events (t ∷ ts) = (t.0, t.1, t.5, t.2, t.3) ∷ events ts
+
+pub admission : (s : Snap) (ts : TraceRun) (final : Snap) → Steps s ts final
+    → AdmRun s.0 s.1 (events ts)
+admission s [] final h = record {}
+admission s (t ∷ ts) final h =
+    (h.0.3, h.0.4, h.0.1.0, admission (advance s t) ts final h.1)

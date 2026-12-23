@@ -77,6 +77,7 @@ use tls_engine::{
 ghost { use Rattle.rfc9112.specs.Engine as eng };
 ghost { use Rattle.cat_https.specs.Admission as adm };
 ghost { use Rattle.cat_https.specs.History as hist };
+ghost { use Rattle.cat_https.specs.Session as sess };
 ghost { use Rattle.tls_accept_spec.specs.Accept as acc };
 ghost { use Rattle.rfc9112theorems.specs.Lemmas.Respond as resp };
 ghost { use Rattle.rfc9112.specs.Encode as enc };
@@ -488,6 +489,10 @@ impl ServerWrite {
     /// (and stays `take |sent| q`, the invariant). TLS's actions are appended to `acts`.
     #[partial]
     pub fn send(&mut self, tls: &mut TServer, hs: &HandshakeFacts, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures offer {
+            sess.Offer (tls.old.e.conn, tls.old.e.m, tls.old.e.reasm, Some hs.now, tls.old.e.rx, tls.old.e.tx)
+                (tls.new.e.conn, tls.new.e.m, tls.new.e.reasm, Some hs.now, tls.new.e.rx, tls.new.e.tx) acts.old acts.new
+        }
         ensures frame {
             (tlss.appdata acts.new ≡ tlss.appdata acts.old)
               × (tsp.running tls.old.e.conn ≡ false → tsp.running tls.new.e.conn ≡ false)
@@ -604,6 +609,10 @@ impl ServerWrite {
 /// For E's own error responses (after a read failure or EOF), outside `ServerWrite`'s loop.
 #[partial]
 pub fn server_send(http: &mut HServer, tls: &mut TServer, hs: &HandshakeFacts, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+    ensures offer {
+        sess.Offer (tls.old.e.conn, tls.old.e.m, tls.old.e.reasm, Some hs.now, tls.old.e.rx, tls.old.e.tx)
+            (tls.new.e.conn, tls.new.e.m, tls.new.e.reasm, Some hs.now, tls.new.e.rx, tls.new.e.tx) acts.old acts.new
+    }
     ensures frame {
         (tlss.appdata acts.new ≡ tlss.appdata acts.old)
           × (tsp.running tls.old.e.conn ≡ false → tsp.running tls.new.e.conn ≡ false)
@@ -662,6 +671,7 @@ pub struct ClientTls {
     log_id: u64,
     ghost run: { specs.ClientRun tls.e.conn.complete tls.e.m hcs facts },
     ghost owner: { specs.ClientOwner tls.e.m log_id },
+    ghost reach: { sess.Reach (tls.e.conn, tls.e.m, tls.e.reasm, facts, tls.e.rx, tls.e.tx) },
 }
 
 // Keep the first five projections of ClientRun's model stable. The final three
@@ -778,6 +788,7 @@ impl ClientTls {
     #[total]
     pub fn run(&self)
         ensures run { specs.ClientRun self.now.0 self.now.1 self.now.2 self.now.3 }
+        ensures history { sess.Reach (self.now.5, self.now.1, self.now.8, self.now.3, self.now.6, self.now.7) }
     {
         let ClientTls { tls, hcs, facts, log_id } = self;
     }
@@ -929,6 +940,10 @@ impl ClientRead {
     /// sent), so the concatenation of the accepted offers is always `take acked req`.
     #[partial]
     pub fn send(&mut self, tls: &mut TClient, hs: &HandshakeFacts, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures offer {
+            sess.Offer (tls.old.e.conn, tls.old.e.m, tls.old.e.reasm, Some hs.now, tls.old.e.rx, tls.old.e.tx)
+                (tls.new.e.conn, tls.new.e.m, tls.new.e.reasm, Some hs.now, tls.new.e.rx, tls.new.e.tx) acts.old acts.new
+        }
         ensures frame {
             (tlss.appdata acts.new ≡ tlss.appdata acts.old)
               × (tsp.running tls.old.e.conn ≡ false → tsp.running tls.new.e.conn ≡ false)
