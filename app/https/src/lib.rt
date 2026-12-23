@@ -254,6 +254,8 @@ pub fn health_body() -> Vec<u8>
 
 // ---- The network input buffer
 
+ghost { use Rattle.cat_https.specs.Buffer as netbuf };
+
 /// The most network bytes kept for TLS (`specs.NET_IN_MAX`): two whole records (5 + 2^14 + 256
 /// each) and slack.
 pub const NET_IN_MAX: usize = 34314;
@@ -299,6 +301,7 @@ impl NetIn {
     #[total]
     pub fn push(&mut self, b: &[u8]) -> bool
         ensures pushed { result ≡ true → self.new ≡ self.old ++ b.now }
+        ensures pushed_chunk { netbuf.Pushed self.old b.now result self.new }
         ensures refused { result ≡ false → self.new ≡ self.old }
     {
         if NET_IN_MAX - self.buf.len() < b.len() {
@@ -313,6 +316,8 @@ impl NetIn {
     #[total]
     pub fn consume(&mut self, k: usize) -> bool
         ensures consumed { result ≡ true → (k ≤ length self.old) × (self.new ≡ drop k self.old) }
+        ensures fits { k ≤ length self.old → result ≡ true }
+        ensures overshoot { result ≡ false → length self.old < k }
         ensures refused { result ≡ false → self.new ≡ self.old }
     {
         if self.buf.len() < k {
@@ -320,6 +325,84 @@ impl NetIn {
         }
         self.buf = dropped(&self.buf, k);
         true
+    }
+
+    // Keep the TLS call and its exact buffer update together, with or
+    // without an HTTP reader. A completion can immediately re-enter here
+    // on just the previous suffix. The driver retains the defensive check.
+
+    #[partial]
+    fn client_input(&mut self, tls: &mut ClientTls, reader: &mut Reader, now: u64) -> (usize, Vec<(TlsAction, Receipt)>, bool, bool)
+        ensures applied { netbuf.Applied self.old (tlss.ENetInput self.old) result.0 self.new }
+        ensures success { result.3 ≡ true }
+        ensures recorded {
+            hist.Recorded (tlss.ENetInput self.old) tls.old.5 tls.old.1 tls.old.8 tls.new.5 tls.new.1 tls.new.8
+                result.0 (adm.actions result.1) tls.old.3 tls.new.3 result.2
+        }
+        ensures delivered {
+            netbuf.Delivery self.old tls.old.5 tls.old.1 tls.old.6 tls.new.5 tls.new.1 tls.new.6 result.0 (adm.actions result.1)
+        }
+        ensures folded {
+            (live : Bool) × adm.Batch tls.new.3 reader.old (adm.reading reader.old) result.1 reader.new live
+        }
+    {
+        let (k, actions, done) = tls.input(reader, self.bytes(), now);
+        let ok = self.consume(k);
+        (k, actions, done, ok)
+    }
+
+    #[partial]
+    fn server_input(&mut self, tls: &mut ServerTls, reader: &mut Reader, now: u64) -> (usize, Vec<(TlsAction, Receipt)>, bool, bool)
+        ensures applied { netbuf.Applied self.old (tlss.ENetInput self.old) result.0 self.new }
+        ensures success { result.3 ≡ true }
+        ensures recorded {
+            hist.Recorded (tlss.ENetInput self.old) tls.old.5 tls.old.1 tls.old.8 tls.new.5 tls.new.1 tls.new.8
+                result.0 (adm.actions result.1) tls.old.3 tls.new.3 result.2
+        }
+        ensures delivered {
+            netbuf.Delivery self.old tls.old.5 tls.old.1 tls.old.6 tls.new.5 tls.new.1 tls.new.6 result.0 (adm.actions result.1)
+        }
+        ensures folded {
+            (live : Bool) × adm.Batch tls.new.3 reader.old (adm.reading reader.old) result.1 reader.new live
+        }
+    {
+        let (k, actions, done) = tls.input(reader, self.bytes(), now);
+        let ok = self.consume(k);
+        (k, actions, done, ok)
+    }
+
+    #[partial]
+    fn client_step(&mut self, tls: &mut ClientTls, now: u64) -> (usize, Vec<TlsAction>, bool, bool)
+        ensures applied { netbuf.Applied self.old (tlss.ENetInput self.old) result.0 self.new }
+        ensures success { result.3 ≡ true }
+        ensures recorded {
+            hist.Recorded (tlss.ENetInput self.old) tls.old.5 tls.old.1 tls.old.8 tls.new.5 tls.new.1 tls.new.8
+                result.0 result.1 tls.old.3 tls.new.3 result.2
+        }
+        ensures delivered {
+            netbuf.Delivery self.old tls.old.5 tls.old.1 tls.old.6 tls.new.5 tls.new.1 tls.new.6 result.0 result.1
+        }
+    {
+        let (k, actions, done) = tls.step(TlsEvent::NetInput(self.bytes()), now);
+        let ok = self.consume(k);
+        (k, actions, done, ok)
+    }
+
+    #[partial]
+    fn server_step(&mut self, tls: &mut ServerTls, now: u64) -> (usize, Vec<TlsAction>, bool, bool)
+        ensures applied { netbuf.Applied self.old (tlss.ENetInput self.old) result.0 self.new }
+        ensures success { result.3 ≡ true }
+        ensures recorded {
+            hist.Recorded (tlss.ENetInput self.old) tls.old.5 tls.old.1 tls.old.8 tls.new.5 tls.new.1 tls.new.8
+                result.0 result.1 tls.old.3 tls.new.3 result.2
+        }
+        ensures delivered {
+            netbuf.Delivery self.old tls.old.5 tls.old.1 tls.old.6 tls.new.5 tls.new.1 tls.new.6 result.0 result.1
+        }
+    {
+        let (k, actions, done) = tls.step(TlsEvent::NetInput(self.bytes()), now);
+        let ok = self.consume(k);
+        (k, actions, done, ok)
     }
 
     /// After `Fail`, `Close` or `AppEof`: TLS consumes no more input; the rest is discarded.

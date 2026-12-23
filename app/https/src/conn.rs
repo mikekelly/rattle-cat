@@ -556,18 +556,22 @@ impl Conn {
                 self.net_in.clear();
                 return;
             }
-            // The proved input functions run the HTTP reader only while it is
-            // live, then preserve all later TLS actions as well as their order.
-            let bytes = self.net_in.bytes();
-            let (consumed, batch, completed) = match (&mut self.tls, &mut self.side) {
-                (Tls::C(t), Side::Reading(r)) => t.input(r, bytes, now),
-                (Tls::S(t), Side::Reading(r)) => t.input(r, bytes, now),
-                _ => {
-                    let (k, actions, done) = self.tls.step(TlsEvent::NetInput(bytes), now);
-                    (k, signals(actions), done)
+            // The checked call offers the whole buffer and keeps exactly
+            // the suffix. Re-enter on that suffix if this step completed TLS.
+            let (_, batch, completed, ok) = match (&mut self.tls, &mut self.side) {
+                (Tls::C(t), Side::Reading(r)) => self.net_in.client_input(t, r, now),
+                (Tls::S(t), Side::Reading(r)) => self.net_in.server_input(t, r, now),
+                (Tls::C(t), _) => {
+                    let (k, actions, done, ok) = self.net_in.client_step(t, now);
+                    (k, signals(actions), done, ok)
                 }
+                (Tls::S(t), _) => {
+                    let (k, actions, done, ok) = self.net_in.server_step(t, now);
+                    (k, signals(actions), done, ok)
+                }
+                (Tls::Retired(_), _) => (0, Vec::new(), false, self.net_in.consume(0)),
             };
-            if !self.net_in.consume(consumed) {
+            if !ok {
                 self.broken = Some(Broken::ConsumedTooMuch);
                 return;
             }
