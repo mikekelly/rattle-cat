@@ -10,7 +10,8 @@ commands. Paths are relative to the repository root. `THEOREM.md`, `ACME.md`, `I
 ## The three cases
 
 The checks are in `acceptance/cases.py`, over schema-v3 evidence (`evidence/SCHEMA-V3.md`).
-They correlate events rather than test for their existence.
+They correlate events across driver records. These checks test a particular execution.
+The [claims table](CLAIMS.md) describes the scope of the proofs.
 
 **Every case.**
 
@@ -81,14 +82,14 @@ They correlate events rather than test for their existence.
   Every connection to the CA is authenticated by the bootstrap leaf.
 - **Observations.** The scenario's exact observation points, once each, all for one DER and the
   generated key. That key is not the account key.
-- **Declarations** (S4). The deviations are exactly PROFILE.md's 27 identifiers (D-J1 from CR-7). The claims
-  include the scenario's theorem and the implications it is assembled from (`success`: T5,
-  I-1–I-9, I-R; `deny`: T5-deny, I-D, I-5, I-8; `lost_reply`: T5-lost, I-L, I-4, I-5, I-6, I-8),
-  each once. In command evidence none of them is `open`, and the theorem is not `proved` but
-  lists at least its premises (A-ENT, A-CLK, A-RES, A-KEY, A-BOOT, A-RUN, H-WRAP-*, H-TAKEONCE,
-  H-MLDSA-*, H-MLKEM). Every emitted claim equals its row of `acceptance/claims-matrix.json`
-  (the table "Claims emitted in integration evidence" in `docs/CLAIMS.md`): no extra, missing or stronger claim
-  (Astra final #13).
+- **Declarations** (S4). The deviations match PROFILE.md's 27 identifiers. Each case requires
+  its theorem and component implications once. For `success` those are T5, I-1–I-9 and I-R,
+  for `deny` T5-deny, I-D, I-5 and I-8, and for `lost_reply` T5-lost, I-L, I-4, I-5, I-6 and
+  I-8. Command evidence must also match **every** row of
+  [the claims matrix](../acceptance/claims-matrix.json) on ID, status, review and hypothesis
+  set. No extra or missing claims are allowed. I-5, I-6 and I-7 remain `tested_only`.
+  Only T5-deny and I-D include R-POLICY. The [claims table](CLAIMS.md#claims-emitted-in-integration-evidence-cas-claims-record)
+  explains why the full implications retain these statuses.
 - **External observations** (S5). Each passed `s_client` record negotiated the profile's
   version, suite, group, CertificateVerify scheme and ALPN, verified its target name, against an
   anchor whose DER and SPKI are the run's root's (the SPKI fingerprint is the SHA-256 of
@@ -144,25 +145,33 @@ says about itself.
   A-TRANS), not from proved code with a functional contract (CR-10 ruling 1(c)). Integration
   needs each required non-adapter item `checked` and each required adapter item
   `tested_adapter`; the summary prints the two counts on separate lines.
-- **The HTTPS items are proved observations** (CR-13 (a); `cases.HTTPS_PROVED_ITEMS`; HANDOFF
-  item 8). CR-10 had narrowed them to adapter items; each is now computed by a proved function of
-  `cat_https` whose contract states what it means, tied to E's delivery and response-completion
-  theorems, and the drivers only transcribe it:
-  - `ca:http_server` and `enroll:http_server_origin`: `ServerWrite::responded`, true only if E's
-    server is `Closed` with TLS having accepted every byte of its queue `respond_queue m r date`
-    (`server-writes-closed`, `sent-all`), that queue being r's own serialization for the
-    dispatched request's method (E's encoder accepted r: `respond-ok`; never E's 500), for the
-    request of method m that the admitted stream completed (`server-reads-dispatched`);
-  - `enroll:http_client`: `ClientRead::answer`, Some only if TLS accepted the whole request (the
-    encoding of the submitted request), E's client is `Done`, and the admitted response stream
-    completes exactly that response (E's parser, proved equal to the twin; `client-reads-done`;
-    after `Done` nothing more is sent, so this is `client-reads-drained`'s delivery after the
-    whole request); the response the ACME client acts on is this answer;
-  - `enroll:health`: `ClientRead::health`, that answer a 200 whose body is exactly the health
-    body (`specs.HEALTH_BODY`); the `health` record's status and body digest are read from it.
+- **Four checked HTTPS observations** (`cases.HTTPS_PROVED_ITEMS`, HANDOFF item 8).
+  This repository calls the split CR-13 (a). The pinned hub theorem at `db9a61c` still
+  describes the previous classification in which all six HTTPS and socket items were
+  adapter observations. The launcher's current split follows these local contracts.
+  - For `ca:http_server` and `enroll:http_server_origin`, a true `ServerWrite::responded`
+    means the server is `Closed`. The bytes acknowledged after TLS consumed them equal
+    both the full response queue and the serialization of the supplied response. The
+    admitted stream completes a request of the dispatched method.
+  - For `enroll:http_client`, `ClientRead::answer` returning a response means the client
+    is `Done`, the submitted request encoding is fully acknowledged and the parser reads
+    that response from the admitted stream.
+  - For `enroll:health`, a true `ClientRead::health` adds status 200 and a body of exactly
+    `rattle-cat ok\n` (including the newline).
 
-  So a successful gate shows 28/28, 19/19 and 22/22 items crossed by checked code and 2/2 observed
-  by tested adapter code (the fixtures: 0/28, 0/19, 0/22 and 0/2).
+  The contracts cover local observations. Selecting the intended request, matching the
+  connection's TLS bytes to HTTP in order and transcribing results through `conn.rs` and
+  the drivers remain tested. In particular, the health predicate alone does not identify
+  a particular `GET /health` or establish peer delivery.
+
+  | Case | Required checked items | Required socket items | Required external checks |
+  |---|---:|---:|---:|
+  | `success` | 28 | 2 | 5 |
+  | `deny` | 19 | 2 | 3 |
+  | `lost_reply` | 22 | 2 | 4 |
+
+  Only `success` requires the origin and health observations. Fixtures earn zero credit
+  for checked items and socket observations.
 - **Who reported what** (B5). Before merging, the launcher checks each record's owner (Driver
   protocol, below). A misattributed record is not merged and the run cannot integrate
   (`fragment_ownership ROLE CATEGORY`). Fragments are closed and bounded first: every record
@@ -180,15 +189,20 @@ says about itself.
 - **What stays trusted.** The launcher, the Bazel output, Python and OpenSSL are trusted test
   code (THEOREM.md A-LAUNCH).
 
-THEOREM.md lists each scenario's required items and external checks.
+The executable definitions are `REQUIRED_ITEMS` and `REQUIRED_EXTERNAL` in
+[`acceptance/cases.py`](../acceptance/cases.py).
 
 ## Build manifest (B4)
 
-The trusted build step writes it with `acceptance/manifest.py`, right after `bazel build` of the
-verdict targets (the command is in `docs/REPRODUCING.md`, "Commands"; the generator refuses to
-run without `RATTLE_SLICE`, which `slice-lock` sets). It goes next to the outputs, at `bazel-bin/cat-build-manifest.json`
-(`manifest` in `command.json`), so a `bazel clean` removes it with them. It is JSON with sorted
-keys and no timestamps, so two builds of the same inputs write the same bytes.
+The trusted build runs `acceptance/manifest.py` with `RATTLE_SLICE` set immediately after
+building the drivers. See [the gate commands](REPRODUCING.md#the-gates-further-inputs).
+Use a real sibling checkout of Rattle at `../rattle`. A symlink pointing elsewhere fails
+the resolved-path check. With a disk cache, build with `--remote_download_outputs=all`
+to materialise the verdict files.
+
+The generator writes `bazel-bin/cat-build-manifest.json` (`manifest` in `command.json`)
+beside the build outputs. A `bazel clean` removes it. It uses sorted JSON keys and no
+timestamps, so the same inputs and output root produce the same bytes.
 
 | Section | What it binds |
 |---|---|
@@ -298,7 +312,7 @@ changed from v2). CR-9 added required fields under version 2; rattle-http CONVEN
 a version bump for that, so v3 replaces v2, which is retired. `evidence/schema-v1.json` stays only so that old records can be read;
 `fixtures/v1-success.json` is its last trace, kept for the version-refusal tests.
 
-- **Records.** `run` (with the profile's revision, 6, and its 27 deviations), `boundaries`
+- **Records.** `run` (with the revision read from the pinned profile, currently 7, and its 27 deviations), `boundaries`
   (`crossed_by`: `fixture`, `checked`, `tested_adapter`, `unattested` or `not_crossed`),
   `handshakes`, `failures`, `closures`, `credentials`, `fingerprint_observations`,
   `enrollment`, `acme` (transitions, orders naming their resources, issuers, injections),

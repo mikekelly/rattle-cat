@@ -10,6 +10,63 @@
 | **CR-1** (rattle-http `6b82fbb`) | 20 Dec, A/F lead | A-CR1 approved: `sign_actions` counts `Invoked(op)`, accepted `SignExecuted` are `executed_acks` (the twin's `acks`); the laws already state exactly this, so A-R2 B1 is resolved. F-CR1 (H-TAKEONCE), F-CR2, F-CR3 recorded; F-CR4 fixed in `slice-lock` (the `9>&-` habit stays harmless). B's I2 changes consumed by A's twin and F's plan: fallible `prepare_*` (B-CR1, the twin's `tbs_window` domain), `CsrError::LogFull` as `500` (B-CR4, twin rev 3), B-CR8's meanings, infallible `assemble` and `issue_by_*` with `IssueRefusal{Binding, Signing}` (B-CR5/B-CR6: F's signer uses `issue_by_intermediate`). E's `error_response e head date`: F passes an IMF-fixdate to `Server::open`. Schema v2: 25 deviation identifiers (`maxItems` 32 fits). A-CR2 and A-CR3 awaited a ruling then; both were approved in CR-2 (`670c0cb`). |
 | **W0-D2-1** (rattle-http `bf56157`) | 20 Dec, A/F lead | Folded into schema v2, an F obligation (PLAN.md §F): deviation identifiers D-T1–D-T9, D-A1–D-A5, D-X1–D-X2, D-H1–D-H3, D-P1 (20; `maxItems` 32); a connection-alert enumeration covering every alert of rattle-tls `docs/PLAN-D2.md` §4 plus "failure with no alert sent"; failed connections record the deciding endpoint and the refusal category; separate observations for failures and for closure (`HandshakeFacts` covers successes only); no transcript hash, secret or signature randomness in I5. `LOG_LIMIT` = 256 per operation is what `rattle_http_shared` already implements. I3 TLS client (3)'s "admitted application_data plaintexts" is D2's and F's adapter's wording from now on. Schema v1 is unchanged until v2 goes through the change procedure. |
 
+## Focused review of the roadmap evidence, 23 December 2026
+
+Astra 6.3 read the dispatcher and adapter contracts at rattle-cat `7bac3af` and compared
+them with the merged library revisions in [the pin table](REPRODUCING.md#library-pins).
+This review covered the scope of the claims. It used the sources and recorded results
+without building the code or issuing a new conformance verdict.
+
+- The four HTTPS observations follow from the success clauses of `ServerWrite::responded`,
+  `ClientRead::answer` and `ClientRead::health`. The admitted stream completes a request
+  of the given method. Identifying that request with a particular peer's exchange and
+  transcribing the observations are separate obligations. Both socket items remain tested.
+- I-5's `certificate_only` takes the authenticated certificate classification as a premise.
+  The raw target and a 200 status alone do not supply it. The `certificate` clause gives
+  the owner and exact chain once the certificate was served.
+- I-6 gives a model history of issuance. Correspondence with the concrete authenticated
+  dispatches remains open. I-7 now has refusal mapping, canonical authenticated targets
+  and the key lookup contract. These local results leave the full I-5 to I-7 implications
+  at `tested_only`.
+- Policy preservation holds within a `Ca`. Reuse of that instance throughout the driver
+  loop rests on inspection. Retain R-POLICY for T5-deny and I-D.
+- At rattle-tls `d92678e`, the client's `Pm` includes `CFacts2` at `validated_at`.
+  The TLS handshake's received records and outbound flights still need a correspondence
+  proof. Retain R-TLS-HIST and R-APP.
+
+The [claims table](CLAIMS.md) now distinguishes these component results from the unchanged
+emitted matrix. The review did not cover subsequent changes to the adapter.
+
+## Item 10 · Independent provider review, 23 December 2026
+
+Astra 6.3 reviewed the committed source, contracts, proof terms and recorded evidence on three local `main` branches. Each matched the corresponding `rattle-cat/MODULE.bazel` override. All three changes meet the reviewed functional claims. The shared I2 description predates a new PKI precondition.
+
+### PKI · B-R4
+
+`rattle-pki@c397699e8e8e5fb0b684b622d5660b69b40fd33e`
+
+**Finding 1 resolved.** Given `same_issuer` (numeric issuer equality), `issue_by_root` admits roles 0 and 1 and `issue_by_intermediate` admits role 2. Both compare the recorded issuer key with the signing key’s public bytes before invoking the wrapper. A key or role mismatch gives `Binding` exactly, even at capacity, and leaves the log unchanged. Both success and signing failure require a match. On a match, `LogFull` preserves the log, other failures append one failed entry, and success records the signature over the prepared TBS at the old length. See `x509/src/issue.rt:187–208`, `pki/src/lib.rt:186–281` and `pki/proofs/Lib.antt:44–76`. Both mismatch mutations at `922d24d` leave `mismatch` and `signing_bound` open. The old root contract accepted the control (`docs/PROOFS.md:156–157,334–336`).
+
+**Documentation discrepancy.** The CR-9 snapshot in rattle-http `docs/INTERFACES.md:272–276,301–304` predates the stronger assembly contract. Current `assemble` also requires the recorded issuer key to equal the supplied public key (`bound`) and preserves it in the result (`keyed`). This is a caller obligation. Role checking stays with `issue_by_*`. See `pki/src/lib.rt:85–103` and `docs/CLAIMS.md:93,114`.
+
+Other B-R4 findings have supporting records for preparation order, shape-based refusal classification, wrapper assumptions, six accessor checks, mutation diagnostics and relative paths. See `docs/REVIEWS.md:133–138`, `docs/CLAIMS.md:32–55,105–114,124`, `tests/validate.py:262–289`, `tests/issue.py:79–86`, `tests/decode.py:88–91`, `docs/PROOFS.md:29–61` and `tools/b:10–18`.
+
+### JOSE · Successful JWS read-back
+
+`rattle-jose@9c8db978c969e6a30785cb92b8c6140b9b7dd19c`
+
+**Conforms for both JWK and kid.** On `Ok b`, one appended Sign/Jws entry and the serialized body share the same 3,309-byte signature. The verifier’s model reads back those raw bytes and the exact message `P || "." || Q`, where P and Q are the base64url header and payload. The proof derives byte bounds from the typed inputs and signature array, then applies both cases of `read-back`. The separate round-trip lemmas also recover header and payload. Verification acceptance still depends on the verifier and its inputs. See `sign/src/lib.rt:61–114`, `sign/proofs/Answers.antt:14–49`, `sign/lemmas/RoundTrip.antt:211–257` and `jws/specs/Jws.antt:272–295`. The three contract mutations are reported as refused in `docs/PROOFS.md:233–249`. The 30 executable round trips are recorded at `218adf9` (`tests/interop.py:169–207`, `docs/HANDOFF.md:3–12`).
+
+### Shared I1 · KeyGen refactor
+
+`rattle-http@db9a61c1eaf11a0dce33649e9496be0790ca571a`, subtree `shared/`
+
+**H-WRAP-KEYGEN holds by source review for all four roles.** With room, each `generate_*_from` calls `generate_key_pair` once, stores the same seed and output public bytes in the role key, and logs a copy of that output with empty message and signature and `ok = true`. Account and TLS leaf use ML-DSA-65 with Jws and TlsServerCv respectively. Root and intermediate both use ML-DSA-87 with CertIssue. At capacity both APIs return `None` before generation. The entropy-taking API checks capacity before drawing and a failed draw leaves the log unchanged. See `shared/rattle_http_shared/src/sig.rt:153–167,465–657` and `keys.rt:140–188` in the same directory.
+
+Only the seeded API’s contract excludes `None` below capacity. The seed relationship and call count follow from reading the bodies. The model exposes only public bytes. This assessment covers the refactor identified in `docs/THEOREM.md:245–247,254`. The six-suite run at `fbe939b` is recorded in `docs/WORKSTREAMS.md:615–618`. `shared/tests/purposes.py` exercises successful generation through all four wrappers. `shared/tests/capacity.py` exercises signing and verification at capacity, leaving KeyGen at capacity and failed draws outside those tests.
+
+**Limits.** This review ran no builds, proof checker, tests or CI. Historical results use earlier dependency pins. Partial contracts cover returning calls. No conclusion here establishes primitive correctness, entropy quality, termination or application composition.
+
 ## A-R1: Astra 6.3 (high), plan review of `docs/PLAN.md` revision 1
 
 **What was reviewed.** `rattle-cat@9efd9e9` (`docs/PLAN.md` revision 1, with A's complete

@@ -1,16 +1,9 @@
--- The concrete fold of D2's client steps (lead's follow-up to CR-6): `ClientTls` is the only owner
--- of the adapter's `tls_engine::Client`, so every `Client::step` the adapter makes is one of its
--- steps, starting from `Client::new`. Its invariant `ClientRun` is what D2's run theorems
--- (`client-history`, `client-at-most-once`, `client-no-early-appdata`; rattle-tls 89d0a3f) say
--- of such a run, folded over the adapter's actual calls: at most one HandshakeComplete so far,
--- and the kept completion's facts satisfy `CFacts` (`Pm`) against the engine's current
--- configuration, log and transcript.
---
--- D2's run lemmas are imported from its exported `Rattle.tls_engine.specs.Lemmas.Run`
--- (rattle-tls 89d0a3f): `pm-grow` here. `Client::new`'s `start` ensures (complete false) makes
--- the fold start from a client that has not completed, so `ClientRun`'s first case carries
--- `complete ≡ false`: a completed engine has kept its facts (the concrete premise of
--- `client-no-early-appdata`).
+-- Every client step goes through ClientTls, starting at Client::new. ClientRun counts
+-- the completions and keeps the first facts. At the pinned rattle-tls revision d92678e,
+-- Pm (C c) includes CFacts, successful validation and CFacts2, with a single transcript
+-- decomposition at c.validated_at. Extends and pm-grow preserve those facts. While no
+-- facts are kept, completion is false, so AppOrd rules out any AppData.
+-- The corresponding handshake record and flight history remains open in D2.
 
 from RattleGenerated.Prelude use Bool, List, None, Option, Some, true, ℕ, [], ◌++◌, ◌≡◌, ◌⊎◌, ◌∷◌, ◌≤◌
 from std.List use append-nil, append_assoc

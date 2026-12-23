@@ -1,20 +1,35 @@
 # Reproducing the results
 
-How to build rattle-cat, run its checks and reproduce the phase-1 gate. The
-[README](../README.md) has the short version. Paths are relative to the repository root; run every
-command from there. The last recorded results (hashes, counts, pins) are in
-[HANDOFF.md](HANDOFF.md#reproduce-the-last-result).
+Run the commands below from the root of a clean checkout named `rattle-cat`. The
+[README](../README.md) has the short version. [HANDOFF.md](HANDOFF.md) records the historical
+gates and executable hashes. To reproduce the 21 December 2026 run, use rattle-cat at
+`4104c40` and sibling rattle-http at `bfbd2d4`. That run used rattle-tls `d565eac`.
+Use the following pins for the current checkout and compare results only within a pin set.
+
+## Library pins
+
+Bazel fetches these libraries from GitHub using the full commits in
+[`MODULE.bazel`](../MODULE.bazel). The root overrides also bind transitive dependencies.
+
+| Module | Commit |
+|---|---|
+| `rattle_http_shared` | `db9a61c1eaf11a0dce33649e9496be0790ca571a` |
+| `rattle_pki` | `c397699e8e8e5fb0b684b622d5660b69b40fd33e` |
+| `rattle_http1` | `035478dda4948a3703af4dfe3f744a85e7e7af43` |
+| `rattle_jose` | `9c8db978c969e6a30785cb92b8c6140b9b7dd19c` |
+| `rattle_tls` | `d92678ebffc75171feda600599b1ddb3b0c05630` |
+| `rattle_x25519mlkem768` | `c8c8d2d246a15495bbecc78ee3558d9aa4800c10` |
+| `rattle_mlkem` | `fbf0383b2637807169bbbc6c19354f45c2ae088e` |
+| `rattle_x25519` | `ea26aec2742b2e7912277d69ffac4de0197cc6a7` |
+| `rattle_mldsa` | `69823756d10ff24c7a8e2e420477f68d9b54f634` |
+| `rattle_sha3` | `745f7592404bb44cf12e1ea9e576c299af7a7482` |
+| `rattle_sha2` | `70a002959287cd83a1b39a1c555673dd54606d7e` |
 
 ## What a build needs
 
-The libraries come from GitHub by `git_override`, each pinned to a full commit in `MODULE.bazel`
-(rattle-http's `shared/` as `rattle_http_shared`, rattle-pki, rattle-jose, rattle-tls,
-rattle-http1, rattle-sha2). Building needs only one sibling checkout, the toolchain:
-`../rattle/rattle`, Rattle at `3237c1496bb7566637d2bacf51c67d8c984d4e56` with its compiler built
-(SHA-256 `f33002fb…47e0`). With it, `bazel build //app/ca:ca //app/enroll:enroll` fetches the pinned
-libraries and reproduces the drivers; their SHA-256s are in `docs/HANDOFF.md`.
-
-To set the toolchain up (Rattle publishes no binaries; its build takes hours):
+The toolchain is the only local override. Use a real sibling checkout at `../rattle`.
+The manifest resolves the path to `../rattle/rattle` and rejects a symlink to a different
+location with `manifest_toolchain_override_not_the_pinned_rattle`.
 
 1. Clone [anthropics/rattle](https://github.com/anthropics/rattle) next to this repository, as
    `../rattle`, and check out commit `3237c1496bb7566637d2bacf51c67d8c984d4e56`.
@@ -48,28 +63,37 @@ use plain `bazel`.
 
 ## The gate's further inputs
 
-The launcher reads the profile's revision from
-`../rattle-http/docs/PROFILE.md`, and only from a rattle-http checkout at exactly the commit pinned
-for `rattle_http_shared`, with `docs/PROFILE.md` unmodified (`profile_not_at_the_pinned_commit`
-otherwise). Its external checks need OpenSSL 3.5.5.
+The launcher reads the profile revision from `../rattle-http/docs/PROFILE.md`. The sibling
+checkout must match the `rattle_http_shared` pin of the revision under test (currently
+`db9a61c`) and have an unmodified `docs/PROFILE.md`. Otherwise the launcher reports
+`profile_not_at_the_pinned_commit`. Its external checks need OpenSSL 3.5.5.
 
-**On a fresh clone,** `bazel-bin/` does not exist until the first build, so the trusted-build
-command below cannot yet redirect its log there. Build the two drivers once first (`bazel build
-//app/ca:ca //app/enroll:enroll`), then run the trusted build as written; its second run reuses the cache and records a completed log. This was checked by
-reproducing the gate from fresh GitHub clones on 21 December 2026 (three passes, the same
-driver hashes as `docs/HANDOFF.md`).
+**Bazel outputs.** On a fresh checkout, first build the drivers to create `bazel-bin/` for the
+trusted build log. With a disk cache, pass `--remote_download_outputs=all` to both builds.
+The manifest needs the `.verdict` files as well as the top-level binaries. A missing verdict
+produces `manifest: not built` even if the corresponding executable exists.
+
+```sh
+export RATTLE_SLICE=0-3   # choose a CPU list valid on this host
+bazel build --remote_download_outputs=all //app/ca:ca //app/enroll:enroll
+bazel build --remote_download_outputs=all //app/ca:ca //app/enroll:enroll > bazel-bin/cat-build.log 2>&1 &&
+  python3 -I acceptance/manifest.py &&
+  python3 -I acceptance/run.py --provider command --require-integration
+```
 
 ## Commands
 
-| Stage | Command (from the repository root) | Expected result now | Remaining trust assumptions |
+| Stage | Command (from the repository root) | Expected result | Remaining trust assumptions |
 |---|---|---|---|
 | Wave 0: trace shapes | `python3 -I acceptance/run.py` | `trace PASS; integration NOT SATISFIED` for `success`, `deny` and `lost_reply`. Two lines each: `required items crossed by checked code: 0/28`, `0/19` and `0/22` (the non-adapter items), and `required items observed by tested adapter code: 0/2`, `0/2` and `0/2` (`cases.ADAPTER_ITEMS`, the socket items; CR-10 1(c) as narrowed by CR-13 (a): the four HTTPS items are proved observations). Exit 0. | Everything: the fixtures are hand-specified traces with placeholder fingerprints |
 | Wave 0: the integration gate on fixtures | `python3 -I acceptance/run.py --require-integration` | exit 1, because the provider is a fixture | — |
-| Harness self-tests | `python3 -I tests/test_harness.py` | 172 tests OK (about 20 s; the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v3 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
+| Harness self-tests | `python3 -I tests/test_harness.py` | 173 tests OK (the S5 tests run OpenSSL against a local `openssl s_server` on 127.0.0.1). They include Astra's seven W0-R1 counterexamples and its W0-R2 examples (each with its schema-v3 counterpart), stand-in drivers run under the launcher that must never integrate, the build-manifest (B4) mismatches and the missing-manifest refusal, the exact lost-reply recovery under resource ids, the ordered transition sequences, orphan orders, response/delivery attribution (B5), connection records, claims (S4), and the OpenSSL checks against a live `openssl s_server` (S5). | The harness is test code, outside every theorem |
+| ACME traces | `bazel build //cli:acmecli && python3 -I tests/acme_traces.py` | 34 traces, 497 checks | Fixture keys and clock |
+| Stage 3 in memory | `bazel build //app/memrun:memrun && python3 -I tests/memrun.py` | 23 scenarios, 545 checks with the JOSE implementation | Test driver without sockets |
 | Validate evidence | `python3 -I evidence/validate.py [--v1 \| --v3] FILE.json` | `valid (schema v3)`, or the first problem. Rejected values are never echoed. `--v3` (the launcher's path) refuses v1 evidence and `--v1` refuses v3. Schema v2 is retired and refused on every path (`--v2` exits 2); the archived CR-9 evidence was validated by the validator at rattle-cat `080745a`. | — |
 | The mixed-chain recipe (S5) | `python3 -I acceptance/mixed_chain.py [--keep DIR]` | `mixed chain: pass`: OpenSSL 3.5.5 builds and verifies a chain of the profile's shape, and refuses another root and the wrong name | A-LAUNCH (OpenSSL is trusted test code) |
-| Trusted build of the drivers, then their build manifest | `bazel build //app/ca:ca //app/enroll:enroll > bazel-bin/cat-build.log 2>&1 && python3 -I acceptance/manifest.py` (with `RATTLE_SLICE` set; see "`RATTLE_SLICE`" above) | exit 0 and `manifest: wrote bazel-bin/cat-build-manifest.json`. Exit 1 lists why the build cannot be attested; exit 3 when a driver is not built. | A-LAUNCH: the manifest is as trustworthy as the build step that writes it |
-| **Phase-1 gate** | `python3 -I acceptance/run.py --provider command --require-integration` (with `RATTLE_SLICE` set) | Three integration passes. Each prints `required items crossed by checked code: 28/28`, `19/19` and `22/22`, and `required items observed by tested adapter code: 2/2`, `2/2` and `2/2`: every required non-adapter item crossed by checked code and every required adapter item (`cases.ADAPTER_ITEMS`, the two socket items) observed by tested adapter code, never counted as checked (their flags come from the tested socket loop, CR-10 ruling 1(c); the four HTTPS items are proved observations of `cat_https`, CR-13 (a)). (The published gate, before CR-13, printed 24/24, 17/17, 20/20 and 6/6, 4/4, 4/4; on this branch the gate's result at the `roadmap` pins is in `docs/HANDOFF.md`.) Each has every claim matching the claims matrix (none `open`), and every external check passed; the result is archived with the merged evidence, the manifest and the build log (`docs/HANDOFF.md`). Without `RATTLE_SLICE` or a matching build manifest it refuses before launch, and no driver starts. Every invocation archives its result (below). | THEOREM.md's ledger: H-WRAP-*, H-TAKEONCE, H-MLDSA-*, H-MLKEM, A-ENT, A-CLK, A-TRANS, A-RES, A-KEY, A-BOOT, A-RUN, A-LAUNCH and Rattle's trusted base |
+| Trusted build and manifest | Run the two builds and `python3 -I acceptance/manifest.py` as above | Exit 0 and a manifest at `bazel-bin/cat-build-manifest.json`. Exit 1 lists attestation failures. Exit 3 means a driver verdict is missing. | A-LAUNCH covers the trusted build and manifest generator |
+| **Phase-1 gate** | `python3 -I acceptance/run.py --provider command --require-integration` with `RATTLE_SLICE` set | Three integration passes, with 28/28, 19/19 and 22/22 checked items respectively, 2/2 socket observations each and 5/5, 3/3 and 4/4 external checks. Every claim matches the matrix. Missing slice or manifest prevents launch. | THEOREM.md's ledger, including the assumptions in the [emitted claims](CLAIMS.md#claims-emitted-in-integration-evidence-cas-claims-record), A-TRANS, A-LAUNCH and Rattle's trusted base |
 
 **Gate archive (Astra final #16).** Each `--provider command` invocation writes
 `acceptance/archive/<started_utc>/` (ignored by git): every case's validated merged evidence
