@@ -12,6 +12,7 @@ pub mod Server
 pub mod Link
 pub mod Admission
 pub mod Exchange
+pub mod Peer
 pub mod History
 pub mod Session
 pub mod Path
