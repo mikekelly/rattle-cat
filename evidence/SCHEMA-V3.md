@@ -1,4 +1,8 @@
-# Evidence schema v3 (F-CR6, CR-9, CR-10, CR-11)
+# Evidence schema v3 (F-CR6, CR-9, CR-10, CR-11, CR-13)
+
+**CR-13 (a) and (b), 23 December 2026.** The HTTPS observations and TLS failure
+origins below use existing v3 values. The [schema](schema-v3.json),
+[validator](validate.py), required items per case and claim statuses are unchanged.
 
 `evidence/schema-v3.json` is current; `evidence/validate.py` accepts schema v1 (old records) and
 v3, and refuses v2. Schema v2 is retired: CR-9 added required fields without changing the version,
@@ -6,7 +10,49 @@ which rattle-http docs/CONVENTIONS.md, "Changing a frozen document" item 3, does
 change to I5, including any change to its required fields, bumps `schema_version`").
 The archived CR-9 evidence was validated by the validator at rattle-cat `080745a`.
 
-## v3 (CR-9 and CR-10)
+## Current observations (CR-13)
+
+**(a) HTTPS.** An item leaves `ADAPTER_ITEMS` only when a proved function computes
+the observation and its contract states what it means. [The case definitions](../acceptance/cases.py)
+list four such items in `HTTPS_PROVED_ITEMS`. [The adapter contracts](../app/https/src/lib.rt)
+give these implications on success.
+
+| Item | Function | What success establishes |
+|---|---|---|
+| `ca:http_server`, `enroll:http_server_origin` | `ServerWrite::responded` | The admitted bytes complete a request of the dispatched method. The HTTP server is closed and TLS accepted the complete response queue, exactly the intended serialization. |
+| `enroll:http_client` | `ClientRead::answer` | TLS accepted the whole submitted request. The HTTP client is done and the parser reads the returned response from the admitted stream. |
+| `enroll:health` | `ClientRead::health` | The same client guarantees hold and the response has status 200 and body `specs.HEALTH_BODY`. |
+
+For items reported by an attested owner, [the launcher](../acceptance/run.py) sets
+`boundaries[].crossed_by` to `tested_adapter` for `ca:socket` and `enroll:socket` alone
+and to `checked` for the rest. Only `success` requires the origin server and health
+observations. Transcription by `conn.rs` and the drivers, event order and the link to
+that connection's authenticated bytes still rely on tests.
+
+**(b) TLS failure origin.** The proved `failure_view` maps D2's `Client::failure` or
+`Server::failure` and the presence of a validation error to the following values.
+Observer and peer each denote the corresponding `client` or `server`. An alert number
+alone cannot identify the origin.
+
+| Origin | `failures[].decided_by` | `failures[].category` |
+|---|---|---|
+| `RefusedRecord` | observer | `record` |
+| `RefusedHandshake` | observer | `handshake_message` |
+| `RefusedMessage` with `validation_error` | observer | `certificate` |
+| Other `RefusedMessage` or `Local` | observer | `unknown` |
+| `PeerAlert` | peer | `unknown` |
+| `TransportEof` | `unknown` | `unknown` |
+
+The cases allow a known side with an unknown category. Only the observer's own
+refusal can have a known category. A certificate refusal requires the validation
+error and its mapped alert. A peer decision requires a received alert and an unknown
+side requires `no_alert_sent`. When both observers identify the deciding side, the
+cases check agreement on side and alert. D2 supplies a message's phase only, so the
+cases reject the finer refusal stages in the v3 enum. [String encoding and record
+assembly](../app/https/net/src/lib.rs) remain tested. New categories for local failures,
+peer alerts or transport EOF would require a new schema version.
+
+## v3 change history (CR-9 through CR-11)
 
 What changed from v2 as approved (`d4e4335`), exactly:
 
@@ -26,19 +72,11 @@ What changed from v2 as approved (`d4e4335`), exactly:
 - `run.profile.revision` was the constant `6`; CR-11 replaced it (below). The launcher reads the
   revision from rattle-http `docs/PROFILE.md` and refuses the run (`profile_revision_unreadable`)
   when it cannot; there is no literal fallback.
-- `boundaries[].crossed_by` adds `tested_adapter` (ruling 1(c)). The items of
-  `acceptance/cases.py` `ADAPTER_ITEMS` (`ca:socket`, `enroll:socket`, `ca:http_server`,
-  `enroll:http_client`, `enroll:http_server_origin`, `enroll:health`) are flagged by the tested
-  Rust adapter (conn.rs, the net adapter, the driver), not by proved code with functional
-  contracts tied to E's results. When attested they are `tested_adapter` ("observed by tested
-  adapter code"), never `checked`; an integration pass needs each required non-adapter item
-  `checked` and each required adapter item `tested_adapter`.
+- `boundaries[].crossed_by` adds `tested_adapter` (ruling 1(c)). CR-10 initially applied
+  this to all six HTTPS and socket items. CR-13 (a) narrows it to the two socket items.
 - `failures[].decided_by` adds `unknown`; `failures[].category` adds `unknown` and drops `local`,
-  `peer_alert` and `transport_eof`. A driver writes `(decided_by: observer, category:
-  certificate)` only when the engine reports a certificate validation error at its endpoint;
-  otherwise `(unknown, unknown)` with the alert it saw (D2's alert name, or `no_alert_sent`).
-  The cases require `decided_by` `unknown` exactly when `category` is `unknown`, and compare the
-  two observers' side and alert only where both records know the side.
+  `peer_alert` and `transport_eof`. CR-13 (b) supersedes the initial case check that
+  required side and category to be known together.
 
 **CR-11: amended in place before first release** (the coordinator's CR-11 rulings; OR-50: v3 has
 never been released, so there is no compatibility shim and no new version). No field is added or

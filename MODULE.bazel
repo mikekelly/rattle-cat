@@ -15,8 +15,9 @@ local_path_override(
     path = "../rattle/rattle",
 )
 
-# Published main commits from the 21 December roadmap merge. Only the toolchain is
-# local. Restate transitive overrides here so the launcher binds the whole graph.
+# Published main commits from 21 December, with the TLS handshake input and ML-DSA
+# Verify proofs from 23 December. Only the toolchain is local. The root overrides
+# bind the transitive dependencies for the launcher.
 bazel_dep(name = "rattle_http_shared")
 git_override(
     module_name = "rattle_http_shared",
@@ -49,7 +50,7 @@ git_override(
 bazel_dep(name = "rattle_tls")
 git_override(
     module_name = "rattle_tls",
-    commit = "d92678ebffc75171feda600599b1ddb3b0c05630",
+    commit = "54279850c72e94258abe7ea7dd01ac2d3475ceb2",
     remote = "https://github.com/mikekelly/rattle-tls.git",
 )
 
@@ -77,7 +78,7 @@ git_override(
 bazel_dep(name = "rattle_mldsa")
 git_override(
     module_name = "rattle_mldsa",
-    commit = "69823756d10ff24c7a8e2e420477f68d9b54f634",
+    commit = "eac8947830fab2b43ca2c3da35cb9355e585bef8",
     remote = "https://github.com/mikekelly/rattle-mldsa.git",
 )
 

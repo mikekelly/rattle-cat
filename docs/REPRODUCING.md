@@ -2,7 +2,7 @@
 
 Run the commands below from the root of a clean checkout named `rattle-cat`. The
 [README](../README.md) has the short version. [HANDOFF.md](HANDOFF.md) records the gates
-and executable hashes. For the 23 December gate use rattle-cat at `aa21c53` and sibling
+and executable hashes. For the earlier 23 December gate use rattle-cat at `aa21c53` and sibling
 rattle-http at `db9a61c`. To reproduce the 21 December 2026 run, use rattle-cat at
 `4104c40` and sibling rattle-http at `bfbd2d4`. That run used rattle-tls `d565eac`.
 Use the following pins for the current checkout and compare results only within a pin set.
@@ -18,11 +18,11 @@ Bazel fetches these libraries from GitHub using the full commits in
 | `rattle_pki` | `c397699e8e8e5fb0b684b622d5660b69b40fd33e` |
 | `rattle_http1` | `035478dda4948a3703af4dfe3f744a85e7e7af43` |
 | `rattle_jose` | `9c8db978c969e6a30785cb92b8c6140b9b7dd19c` |
-| `rattle_tls` | `d92678ebffc75171feda600599b1ddb3b0c05630` |
+| `rattle_tls` | `54279850c72e94258abe7ea7dd01ac2d3475ceb2` |
 | `rattle_x25519mlkem768` | `c8c8d2d246a15495bbecc78ee3558d9aa4800c10` |
 | `rattle_mlkem` | `fbf0383b2637807169bbbc6c19354f45c2ae088e` |
 | `rattle_x25519` | `ea26aec2742b2e7912277d69ffac4de0197cc6a7` |
-| `rattle_mldsa` | `69823756d10ff24c7a8e2e420477f68d9b54f634` |
+| `rattle_mldsa` | `eac8947830fab2b43ca2c3da35cb9355e585bef8` |
 | `rattle_sha3` | `745f7592404bb44cf12e1ea9e576c299af7a7482` |
 | `rattle_sha2` | `70a002959287cd83a1b39a1c555673dd54606d7e` |
 

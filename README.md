@@ -32,7 +32,8 @@ three scenarios and checks their schema-v3 evidence. Each emitted claim must mat
 [claims matrix](acceptance/claims-matrix.json) in status, review and hypotheses.
 
 **Recorded gate on 23 December 2026.** All three scenarios passed at `aa21c53` with
-the [merged library pins](docs/REPRODUCING.md#library-pins), including rattle-tls `d92678e`.
+rattle-tls `d92678e` and rattle-mldsa `6982375`. The [current pins](docs/REPRODUCING.md#library-pins)
+advance those libraries to `5427985` and `eac8947` respectively.
 [HANDOFF.md](docs/HANDOFF.md) records the inputs and executable hashes for each run.
 
 | Case | Checked items | Tested socket observations | External checks |

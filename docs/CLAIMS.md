@@ -12,7 +12,7 @@ hypotheses, **Reviewed**, **Tested only** and **Open**.
 **Scope of the evidence.** The component results below include the dispatcher and HTTPS
 proofs recorded in [PROOFS.md](PROOFS.md) §F.1, rounds six to nine. The 21 December 2026
 gate at `4104c40` used rattle-http1 `035478d` and rattle-tls `d565eac`. The 23 December gate
-at `aa21c53` passed with the [current pins](REPRODUCING.md#library-pins), including rattle-tls `d92678e`.
+at `aa21c53` passed with rattle-tls `d92678e` and rattle-mldsa `6982375`.
 The [emitted claims](#claims-emitted-in-integration-evidence-cas-claims-record) retain the
 matrix statuses even where later proofs cover additional steps.
 
@@ -100,10 +100,17 @@ ID, status, review and hypothesis set against [the matrix](../acceptance/claims-
 The review ID identifies the historical paper review. A checked boundary observation alone
 cannot change the status of an implication.
 
-At the current TLS pin `d92678e`, D2's `Pm` includes a single transcript decomposition and a
+The [current pins](REPRODUCING.md#library-pins) include two further results.
+At rattle-mldsa `eac8947`, both public verifiers terminate and match the FIPS 204
+twin with its bounded samplers. The wrapper's call behaviour and the twin's
+agreement with the standard are separate review obligations. Key generation
+and signing remain tested at the top level. The emitted assumptions are unchanged.
+
+At rattle-tls `5427985`, `wire-run` accounts for handshake input through completion
+while the connection is running with writes open. D2's `Pm` includes a single transcript decomposition and a
 named validation time for client facts (`CFacts2`). D2 also supplies contracts for admitted
-application data and accepted sends. **R-TLS-HIST** still requires the correspondence between
-consumed handshake records and the transcript. **R-APP** still requires the adapter and
+application data and accepted sends. **R-TLS-HIST** still requires the identification of the received
+segments with the completion witness and the outbound handshake flights. **R-APP** still requires the adapter and
 drivers to associate the ordered bytes and HTTP exchange with the same connection.
 **R-POLICY** remains a hypothesis of T5-deny and I-D because the driver's reuse of the
 bootstrapped CA is established by inspection. These qualifications refine the explanations in

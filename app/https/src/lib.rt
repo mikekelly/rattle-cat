@@ -1,5 +1,5 @@
 //! F's HTTPS adapter (rattle-cat docs/PLAN-F.md §2.7 and revision 2's B8; rattle-http
-//! INTERFACES.md I3 "The HTTPS adapter"): D2's TLS engines (rattle-tls at d92678e)
+//! INTERFACES.md I3 "The HTTPS adapter"): D2's TLS engines (rattle-tls at 5427985)
 //! joined to E's HTTP/1.1 engines (rattle-http1 at 035478d), sans IO, in both roles.
 //!
 //! The proved core (this file):

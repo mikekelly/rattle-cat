@@ -1,6 +1,6 @@
 # Handoff (workstreams A and F, rattle-cat)
 
-23 December 2026. The current build uses the 21 December roadmap merge commits
+23 December 2026. The current build uses the published revisions
 listed in [REPRODUCING.md](REPRODUCING.md#library-pins). The original publication and
 the later gate on `roadmap` used different pins. Their results appear below for comparison.
 
@@ -16,7 +16,7 @@ Where a record below names "the README's" claims table or rows, that content is 
 
 ## Reproduce the last result
 
-The root pins all eleven libraries to the 21 December merge commits in `MODULE.bazel`.
+The root pins all eleven libraries in `MODULE.bazel`, including the 23 December TLS and ML-DSA proofs.
 Use real sibling checkouts for the pinned Rattle toolchain and the profile. For this build
 the profile checkout is rattle-http `db9a61c`, with PROFILE revision 7 unchanged. Historical
 gates below used their own dependency sets. A disk cache requires
@@ -49,7 +49,7 @@ python3 -I app/https/check/run.py       # the HTTPS adapter's checks
 ### Gate with the merged libraries, 23 December 2026
 
 At `aa21c53`, the CA and enrolment client passed all three cases on the
-[merged library pins](REPRODUCING.md#library-pins). The clean worktree used Rattle
+[pins at that revision](https://github.com/mikekelly/rattle-cat/blob/aa21c530e3e43cceb6520a11eec62739812b1056/MODULE.bazel). The clean worktree used Rattle
 `3237c14`, the compiler with SHA-256 `f33002fb…47e0`, and the sibling rattle-http
 `db9a61c` for the revision 7 profile. All libraries came from the root's
 `git_override` declarations. The shared disk cache was enabled with
@@ -501,9 +501,10 @@ them is listed under item 2.
      authenticated application bytes with HTTP on that connection.
    - **What waits on them:** I-1, I-2 and I-4 are tested only because of them, and I-8, I-9, I-D,
      I-L and T5 are conditional on them.
-   - **D and F.** With rattle-tls `d92678e`, `ClientRun` carries D2's `Pm` including
-     `CFacts2` and the validation time. D2's step contract still leaves the correspondence of
-     the handshake input records and output flights with this history open. For R-APP, F
+   - **D and F.** With rattle-tls `5427985`, `ClientRun` carries D2's `Pm` including
+     `CFacts2` and the validation time. D2 accounts for consumed handshake records through
+     completion while running with writes open. Matching the received segments to this
+     witness and accounting for outbound flights remain open. For R-APP, F
      now preserves the client step's application plaintexts when filtering its actions.
      Each send has a TLS counter equation and, on acceptance while still running, a
      sealing equation for the exact HTTP prefix. See [the ninth round](PROOFS.md).
