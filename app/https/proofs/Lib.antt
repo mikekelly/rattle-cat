@@ -1,6 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+from Rattle.cat_https.crate.needs use impl-ClientTls-step-returns-clause-recorded-goal
 from Rattle.cat_https.crate.needs use impl-Reader-receive-batch-preserved-goal, impl-ClientRead-send-returns-clause-prefix-goal
 from Rattle.cat_https.specs.Admission use actions, reading, actions-snoc, batch-snoc
 from Rattle.rfc9112theorems.specs.Lemmas.Respond use sent-grow
@@ -282,8 +283,8 @@ impl-ClientTls-step-invariant_of-self known =
     ] in
   let hf : known.if-is_none.self-facts ≡ keep_hc known.fields_of-self.facts (first_hc known.step-consumed.result.actions) =
     elim known.if-is_none.branch [
-      inl w ↦ grind (w.if-is_none-2.is, w.self-facts-is, known.is_none-2.ensures.value, gotf, of)
-    | inr w ↦ grind (w.if-is_none-2.is, w.self-facts-is, known.is_none-2.ensures.value, gotf, of)
+      inl w ↦ grind (w.if-is_none.is, w.self-facts-is, known.is_none.ensures.value, gotf, of)
+    | inr w ↦ grind (w.if-is_none.is, w.self-facts-is, known.is_none.ensures.value, gotf, of)
     ] in
   record { run =
     subst (λ x. ClientRun known.borrow-step.new.e.conn.complete known.borrow-step.new.e.m x known.if-is_none.self-facts) (sym hn)
@@ -333,3 +334,19 @@ impl-ClientRead-send-returns-clause-prefix known prefix =
                                     known.output.ensures.value, known.len-n.ensures.value)))
         ] in
     grind only (prefix, s.is, known.end-self, accepted, out, sent-grow s.req s.acked k)
+
+pub impl-ClientTls-step-returns-clause-recorded {𝓁} : impl-ClientTls-step-returns-clause-recorded-goal {𝓁}
+impl-ClientTls-step-returns-clause-recorded known =
+  let raw = known.step-consumed.result.actions in
+  let ens = known.step-consumed.ensures in
+  let eq = known.filter_actions-out.ensures.value in
+  let of = opt-split known.fields_of-self.facts in
+  let hf : known.if-is_none.self-facts ≡ keep_hc known.fields_of-self.facts (first_hc raw) =
+    elim known.if-is_none.branch [
+      inl w ↦ grind (w.if-is_none.is, w.self-facts-is, known.is_none.ensures.value, eq.3, of)
+    | inr w ↦ grind (w.if-is_none.is, w.self-facts-is, known.is_none.ensures.value, eq.3, of)
+    ] in
+  let done : known.is_some-done.result ≡ present (first_hc raw) =
+    grind only (known.is_some-done.ensures.value, eq.3, opt-split (first_hc raw)) in
+  rw (known.fields_of-self.is, known.end-self)
+    (raw, ens.trace, ens.once, ens.drained, eq.0, hf, done)
