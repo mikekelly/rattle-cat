@@ -1,0 +1,138 @@
+-- The actual history contains raw TLS actions, including the completion.
+-- After that step the filtered and raw lists coincide. The HTTP read
+-- interval can start later on the client (after submit).
+from RattleGenerated.Prelude use Bool, List, Option, Some, None, true, false, ℕ, [], length, take, drop,
+    ◌∷◌, ◌++◌, ◌≡◌, ◌<◌, ◌+◌, ◌⊎◌, inl, inr, ⊤
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from std.List use append-nil, append_assoc
+from native.List use take-length
+from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Conn, Facts, Fail, HandshakeComplete, NeedInput, NetWrite, running
+from Rattle.tls_engine.specs use Event, EAppSend, ENetEof, ENetInput, ENetWriteCompleted, EAppClose,
+    appdata, hcs, EvAdmits, EvSends, Consumes, Sealed, mphase
+from Rattle.tls_engine.specs.Lemmas.Wire use TraceRun, trace-actions
+from Rattle.tls_engine.specs.Lemmas.Hist use emitted3
+from Rattle.tls_engine.specs.Lemmas.Account use appdata-app
+from Rattle.tls_accept_spec.specs.Accept use Connected
+from Rattle.rfc9112.specs.Engine use Step, CWritten, client_step
+from Rattle.cat_https.specs.Admission use Reader, CReader, SReader, Pair, Batch, admitted, actions, omitted, reading
+from Rattle.cat_https.specs.History use filtered
+from Rattle.cat_https.specs.Link use Routed, Opened, opened-stream
+from Rattle.cat_https.specs.Exchange use Interval
+from Rattle.cat_https.specs.Session use Snap, Entry, Call, Steps, advance, events, admission
+from Rattle.cat_https.specs.Path use original-actions, accepted, paid
+from Rattle.cat_https.specs.Peer use Offer, Offers, offered
+
+unchanged : (xs : List Action) → hcs xs ≡ 0 → filtered xs ≡ xs
+unchanged [] h = refl
+unchanged (HandshakeComplete f ∷ xs) h = absurd (omega h)
+unchanged (NeedInput ∷ xs) h = ap (λ r. NeedInput ∷ r) (unchanged xs h)
+unchanged (NetWrite n ∷ xs) h = ap (λ r. NetWrite n ∷ r) (unchanged xs h)
+unchanged (AppData d ∷ xs) h = ap (λ r. AppData d ∷ r) (unchanged xs h)
+unchanged (AppEof x ∷ xs) h = ap (λ r. AppEof x ∷ r) (unchanged xs h)
+unchanged (Fail n ∷ xs) h = ap (λ r. Fail n ∷ r) (unchanged xs h)
+unchanged (Close ∷ xs) h = ap (λ r. Close ∷ r) (unchanged xs h)
+
+abbrev pub Other : Event → Type 0
+Other (ENetInput _) = ⊥
+Other ENetEof = ⊤
+Other (ENetWriteCompleted _) = ⊤
+Other (EAppSend _) = ⊤
+Other EAppClose = ⊤
+
+quiet : (s : Snap) (t : Entry) → Call s t → Other t.0 → appdata t.5 ≡ []
+quiet s (ENetInput b, k, c, m, rs, a) h o = absurd o
+quiet s (ENetEof, k, c, m, rs, a) h o = h.3.0
+quiet s (ENetWriteCompleted i, k, c, m, rs, a) h o = h.3.0
+quiet s (EAppSend b, k, c, m, rs, a) h o = h.3.0
+quiet s (EAppClose, k, c, m, rs, a) h o = h.3.0
+
+-- Only a client acknowledgement may change the reader between input
+-- batches. It must be the same request, method, authority and response
+-- buffer, and the HTTP step must acknowledge exactly the consumed count.
+abbrev pub Ack : Reader → Entry → Reader → Type 0
+Ack (CReader r) t (CReader q) =
+    (b : List ℕ) × (st : Step) × (t.0 ≡ EAppSend b) × (t.1 ≡ length b)
+    × (q.acked ≡ r.acked + t.1) × (q.admitted ≡ r.admitted) × (q.pending ≡ r.pending)
+    × (q.auth ≡ r.auth) × (q.req ≡ r.req) × (q.method ≡ r.method)
+    × ((q.http, st) ≡ client_step r.http (CWritten t.1))
+Ack (SReader _) t q = ⊥
+Ack (CReader _) t (SReader _) = ⊥
+
+ack-keeps : (r : Reader) (t : Entry) (q : Reader) → Ack r t q → admitted q ≡ admitted r
+ack-keeps (CReader r) t (CReader q) h = h.5
+ack-keeps (SReader r) t q h = absurd h
+ack-keeps (CReader r) t (SReader q) h = absurd h
+
+-- A sequence of the actual per-call relations. Thread the whole reader,
+-- including pending bytes and the HTTP state. Include later plaintext in
+-- the skipped tail once the first batch closes admission.
+abbrev pub Reading : Snap → TraceRun → Reader → Reader → List ℕ → Type 0
+Reading s [] r final tail = (final ≡ r) × (tail ≡ [])
+Reading s (t ∷ ts) r final tail =
+    let next = advance s t in
+    ((q : Reader) × Other t.0 × ((q ≡ r) ⊎ Ack r t q) × Reading next ts q final tail)
+    ⊎ ((bytes : List ℕ) × (t.0 ≡ ENetInput bytes)
+       × (ps : List Pair) × (q : Reader) × (live : Bool) × (actions ps ≡ filtered t.5)
+       × Batch next.3 r (reading r) ps q live
+       × (live ≡ true → Reading next ts q final tail)
+       × (live ≡ false → (final ≡ q) × (tail ≡ omitted ps ++ appdata (trace-actions ts))))
+
+pub routing : (s : Snap) (ts : TraceRun) (d : Snap) (r final : Reader) (tail : List ℕ)
+    → Steps s ts d → s.0.complete ≡ true → Reading s ts r final tail
+    → Routed (admitted r) (events ts) (admitted final) tail
+routing s [] d r final tail run cp h = (ap admitted h.0, h.1)
+routing s (t ∷ ts) d r final tail run cp (inl h) =
+    let eq : admitted h.0 ≡ admitted r = elim h.2 [
+        inl z ↦ ap admitted z | inr z ↦ ack-keeps r t h.0 z ] in
+    inl (quiet s t run.0 h.1,
+         rw (← eq) (routing (advance s t) ts d h.0 final tail run.1 (run.0.1.0 cp) h.3))
+routing s (t ∷ ts) d r final tail run cp (inr h) =
+    let z : hcs t.5 ≡ 0 = grind only (run.0.1.1, cp) in
+    inr ((advance s t).3, r, h.3, h.2, h.4, refl, h.5 ∙ unchanged t.5 z, h.6,
+         λ live. routing (advance s t) ts d h.3 final tail run.1 (run.0.1.0 cp) (h.7 live),
+         λ stop. (ap admitted (h.8 stop).0, rw (original-actions ts) (h.8 stop).1))
+
+pub interval : (s : Snap) (ts : TraceRun) (d : Snap) (r final : Reader) (tail : List ℕ)
+    → Steps s ts d → running s.0 ≡ true → mphase s.1 ≡ Connected → s.0.complete ≡ true
+    → admitted r ≡ [] → Reading s ts r final tail
+    → Interval s.0 s.1 (events ts) (admitted final) tail
+interval s ts d r final tail run live phase cp empty h =
+    (admission s ts d run, live, phase, cp, rw (← empty) (routing s ts d r final tail run cp h))
+
+-- Restrict this interval to application records. Between accepted offers
+-- the write epoch must stay fixed. A close or alert may change that epoch
+-- and belongs outside this interval.
+abbrev pub Continuity : Snap → TraceRun → Type 0
+Continuity s [] = ⊤
+Continuity s (t ∷ ts) =
+    (paid t.0 t.1 ≡ [] → t.2.write ≡ s.0.write)
+    × Continuity (advance s t) ts
+
+sent : (e : Event) (k : ℕ) (c d : Conn) → Consumes e k → EvSends e c d k
+    → (paid e k ≡ []) ⊎ Sealed c (paid e k) d
+sent (ENetInput _) k c d h ok = inl refl
+sent (ENetWriteCompleted _) k c d h ok = inl refl
+sent ENetEof k c d h ok = inl refl
+sent EAppClose k c d h ok = inl refl
+sent (EAppSend []) k c d h ok = inl (grind only (h))
+sent (EAppSend (x ∷ xs)) k c d (inl z) ok = inl (rw z refl)
+sent (EAppSend (x ∷ xs)) k c d (inr full) ok =
+    inr (rw (full, take-length (x ∷ xs)) (ok full omega))
+
+-- No separate premise that successful offers were sealed. Read the
+-- exact records and plaintext from the engine calls in the common trace.
+pub offers : (s : Snap) (ts : TraceRun) (d : Snap) → Steps s ts d
+    → running d.0 ≡ true → Continuity s ts
+    → (running s.0 ≡ true) × (os : List Offer) × Offers s.0.write os d.0.write × (offered os ≡ accepted ts)
+offers s [] d run live cont = (rw (← run) live, [], rw run refl, refl)
+offers s (t ∷ ts) d run live cont =
+    let ih = offers (advance s t) ts d run.1 live cont.1 in
+    let r : running s.0 ≡ true = elim (bool-cases (running s.0)) [
+          inl y ↦ y
+        | inr z ↦ absurd (cc (sym ih.0 ∙ (run.0.4 z).2))
+        ] in
+    let b = paid t.0 t.1 in
+    elim (sent t.0 t.1 s.0 t.2 run.0.7 (run.0.6 ih.0)) [
+      inl z ↦ (r, ih.1, rw (← cont.0 z) ih.2, rw z ih.3)
+    | inr seal ↦ (r, (s.0, b, t.2) ∷ ih.1, (refl, seal, ih.2), ap (λ rest. b ++ rest) ih.3)
+    ]

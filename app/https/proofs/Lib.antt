@@ -307,7 +307,8 @@ impl-ClientTls-step-invariant_of-self known =
         (new.conn, new.m, new.reasm, known.if-is_none.self-facts, new.rx, new.tx)
         known.invariant_of-self.reach
         (ens.trace, ens.once, ens.drained, ens.admitted, ens.dead, ens.fresh, ens.sends,
-         ens.consumed, ens.extends, ens.order, ens.history, (known.args.now, ens.validated))
+         ens.consumed, ens.extends, ens.order, ens.history, (known.args.now, ens.validated),
+         ens.outbound, ens.wmono, ens.ack)
         (rw (hf, ens.received, ens.sent) refl) }
 
 pub impl-ClientTls-send-invariant_of-self {𝓁} : impl-ClientTls-send-invariant_of-self-goal {𝓁}
@@ -369,7 +370,8 @@ impl-ServerTls-step-invariant_of-self known =
         (new.conn, new.m, new.reasm, known.if-is_none.self-facts, new.rx, new.tx)
         known.invariant_of-self.reach
         (ens.trace, ens.once, ens.drained, ens.admitted, ens.dead, ens.fresh, ens.sends,
-         ens.consumed, ens.extends, ens.order, ens.history, (known.args.now, ens.validated))
+         ens.consumed, ens.extends, ens.order, ens.history, (known.args.now, ens.validated),
+         ens.outbound, ens.wmono, ens.ack)
         (rw (hf, ens.received, ens.sent) refl) }
 
 pub impl-ServerTls-step-returns-clause-recorded {𝓁} : impl-ServerTls-step-returns-clause-recorded-goal {𝓁}
@@ -486,7 +488,7 @@ impl-ClientTls-new-invariant_of-result known =
         run = inl (refl, refl, h.start.0);
         owner = grind (h.config, h.start.1, known.id-log_id.ensures.value);
         reach = rw (h.wire_start.1, h.fresh.1, h.fresh.2)
-            (begin e.conn e.m (h.start.0, h.wire_start.2, init))
+            (begin e.conn e.m (h.start.0, h.wire_start.2, init, h.outbound))
     }
 
 pub impl-ServerTls-new-invariant_of-result {𝓁} : impl-ServerTls-new-invariant_of-result-goal {𝓁}
@@ -498,5 +500,5 @@ impl-ServerTls-new-invariant_of-result known =
         run = inl (refl, refl, h.start.0);
         owner = grind (h.config, h.start.1, known.id-log_id.ensures.value);
         reach = rw (h.wire_start.1, h.fresh.1, h.fresh.2)
-            (begin e.conn e.m (h.start.0, h.wire_start.2, init))
+            (begin e.conn e.m (h.start.0, h.wire_start.2, init, h.outbound))
     }

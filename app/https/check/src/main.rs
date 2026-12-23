@@ -18,6 +18,8 @@
 // - `request-tail`, `response-tail`: a real TLS peer sends a complete message and a byte
 //   in one record, then two bytes in another. Only the first chunk reaches HTTP.
 //   The three unconsumed bytes include the last byte of that chunk.
+// - `pre-submit`: the TLS server delivers a complete response before the
+//   client submits its request. That response stays outside the HTTP interval.
 // - `garbage-to-server`: a whole record of a content type TLS 1.3 never uses: TLS fails with an
 //   alert, nothing reaches E, and the connection finishes once the alert is written.
 // - `exchange-large`: a 60,000-byte response over 4,096-byte writes: the server's offers meet
@@ -378,7 +380,7 @@ fn request_tail(w: &mut World) -> Result<(), String> {
     check_counts("server", &srv)
 }
 
-fn response_tail(w: &mut World) -> Result<(), String> {
+fn response_tail(w: &mut World, early: bool) -> Result<(), String> {
     let se = server_entropy(w).ok_or("server entropy")?;
     let cfg = w.cred.for_connection().ok_or("server config")?;
     let mut peer = tls_engine::Server::new(cfg, new_log(&mut w.ids), se);
@@ -392,6 +394,37 @@ fn response_tail(w: &mut World) -> Result<(), String> {
     let flight = peer.output().to_vec();
     client.net_input(&flight, NOW);
     let _ = peer.step(TlsEvent::NetWriteCompleted(flight.len()), NOW);
+    let mut skipped = 0;
+    if early {
+        // Finish the handshake before opening the HTTP reader. Deliver the
+        // earlier message on this same connection and advance its read epoch.
+        let finished = client.net_output().to_vec();
+        if finished.is_empty() || peer.step(TlsEvent::NetInput(&finished), NOW).consumed != finished.len() {
+            return Err(String::from("incomplete Finished"));
+        }
+        client.net_written(finished.len(), NOW);
+        let prior = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nold";
+        if peer.step(TlsEvent::AppSend(prior), NOW).consumed != prior.len() {
+            return Err(String::from("earlier send failed"));
+        }
+        let wire = peer.output().to_vec();
+        // One byte short of the end of the record must not produce plaintext.
+        if wire.len() < 2 {
+            return Err(String::from("missing earlier record"));
+        }
+        client.net_input(&wire[..wire.len() - 1], NOW);
+        if client.appdata_bytes() != 0 {
+            return Err(String::from("incomplete record released plaintext"));
+        }
+        client.net_input(&wire[wire.len() - 1..], NOW);
+        let _ = peer.step(TlsEvent::NetWriteCompleted(wire.len()), NOW);
+        skipped = prior.len();
+        if !client.ready_to_submit() || client.appdata_bytes() != skipped || client.ignored() != skipped
+            || !client.admitted().is_empty() || client.take_response().is_some() {
+            return Err(String::from("earlier response reached HTTP"));
+        }
+        check_counts("pre-submit", &client)?;
+    }
     if !client.submit(&request(b"/check"), NOW) {
         return Err(String::from("client not ready"));
     }
@@ -410,7 +443,7 @@ fn response_tail(w: &mut World) -> Result<(), String> {
     let _ = peer.step(TlsEvent::AppClose, NOW);
     client.net_input(peer.output(), NOW);
     let reply = client.take_response().ok_or("no delivery")?;
-    if reply.body.as_slice() != b"ok" || client.admitted() != first || client.ignored() != 3
+    if reply.body.as_slice() != b"ok" || client.admitted() != first || client.ignored() != skipped + 3
         || client.app_eof() != Some(true) || client.take_response().is_some() || client.broken().is_some() {
         return Err(format!("response split: admitted {}, ignored {}", client.admitted().len(), client.ignored()));
     }
@@ -462,8 +495,8 @@ fn main() -> u8 {
         report(n, v, &mut failures);
     } else if n == "request-tail" {
         report(n, request_tail(&mut w), &mut failures);
-    } else if n == "response-tail" {
-        report(n, response_tail(&mut w), &mut failures);
+    } else if n == "response-tail" || n == "pre-submit" {
+        report(n, response_tail(&mut w, n == "pre-submit"), &mut failures);
     } else if n == "request-truncated" {
         // The first record of the request (16,384 bytes of E's encoding, plus TLS's overhead)
         // reaches the server, then EOF: E's server fails Truncated, dispatches nothing, and the

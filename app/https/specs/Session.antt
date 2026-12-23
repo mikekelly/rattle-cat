@@ -5,7 +5,7 @@ from std.Path use ap, refl, subst, sym, ◌∙◌
 from std.List use append-nil, append_assoc
 from Rattle.tls_engine_spec.specs.Conn use Action, Conn, Facts, running, write_open
 from Rattle.tls_engine.types use Machine, ClientConfig, ServerConfig, C, S
-from Rattle.tls_engine.specs use CfgIs, CCfgIs, Event, EAppSend, EvTrace, Once, EvAdmits, Consumes, Extends, AppOrd,
+from Rattle.tls_engine.specs use Acks, EvFlight, OutStart, output, CfgIs, CCfgIs, Event, EAppSend, EvTrace, Once, EvAdmits, Consumes, Extends, AppOrd,
     EvSends, FreshRead, AllDone, Pm, VTime, sent_by, appdata, WRAP, mphase
 from Rattle.tls_accept_spec.specs.Accept use AwaitServerHello, AwaitClientHello
 from Rattle.tls_engine.specs.Lemmas.Wire use TraceRun, trace-actions, Initial
@@ -38,6 +38,9 @@ Call s t =
     × (running t.2 ≡ true → EvSends t.0 s.0 t.2 t.1)
     × Consumes t.0 t.1 × Extends s.1 t.3 × AppOrd s.0.complete [] t.5
     × AllDone (Pm t.3) t.5 × ((now : ℕ) × VTime now s.1 t.3)
+    × EvFlight t.0 s.0 s.1 s.2 t.2 t.3 t.4 t.1 [] t.5
+    × (running t.2 ≡ true → write_open t.2 ≡ true → write_open s.0 ≡ true)
+    × (running s.0 ≡ true → running t.2 ≡ true → Acks t.0 s.0 (output t.2))
 
 abbrev pub Steps : Snap → TraceRun → Snap → Type 0
 Steps s [] final = final ≡ s
@@ -51,7 +54,7 @@ snoc s (e ∷ ts) d t final pre step eq =
 
 abbrev pub Start : Conn → Machine → Type 0
 Start c m = (c.complete ≡ false) × (c.read ≡ None)
-    × Initial m
+    × Initial m × OutStart c m
 
 pub client-start : (m : Machine) (k : ClientConfig) → CCfgIs m k → mphase m ≡ AwaitServerHello → Initial m
 client-start (C c) k cfg ph = ph
