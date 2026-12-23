@@ -31,6 +31,11 @@ from Rattle.tls_engine.specs.Lemmas.Run use pm-grow, apps-app
 from Rattle.tls_engine.specs use apps, appdata
 from Rattle.tls_engine.specs.Lemmas.Account use appdata-app
 
+from Rattle.cat_https.specs.Server use ServerRun, server-owner-ext
+from Rattle.cat_https.crate.needs use
+    impl-ServerTls-step-invariant_of-self-goal, impl-ServerTls-step-returns-clause-recorded-goal,
+    impl-ServerTls-send-invariant_of-self-goal, impl-ServerTls-send_error-invariant_of-self-goal
+
 pub ruleset default_tactic = (auto, append-nil, append_assoc, appdata-app)
 
 -- The server's read loop: one `input(pending ++ d)` keeps E's `server_reads` (`server-reads-input`).
@@ -307,6 +312,81 @@ impl-ClientTls-send-invariant_of-self known =
   | inr w ↦ record { run = rw w.self-tls-is inv0; owner = rw w.self-tls-is known.invariant_of-self.owner }
   ]
 
+
+-- The server owns its engine until retirement. Its two HTTP send paths
+-- preserve the same completion facts under D2's server Extends clause.
+pub impl-ServerTls-step-invariant_of-self {𝓁} : impl-ServerTls-step-invariant_of-self-goal {𝓁}
+impl-ServerTls-step-invariant_of-self known =
+  let inv0 = known.invariant_of-self.run in
+  let gotf = known.filter_actions-out.ensures.value.3 in
+  let ens = known.step-consumed.ensures in
+  let rs = run-step known.fields_of-self.tls.e.conn.complete known.borrow-step.new.e.conn.complete
+             known.fields_of-self.tls.e.m known.borrow-step.new.e.m known.fields_of-self.hcs known.fields_of-self.facts
+             known.step-consumed.result.actions inv0 ens.extends ens.history ens.once in
+  let og = opt-split known.filter_actions-out.result.1 in
+  let of = opt-split known.fields_of-self.facts in
+  let hn : known.if-completed.self-hcs ≡ known.fields_of-self.hcs + count_hc (first_hc known.step-consumed.result.actions) =
+    elim known.if-completed.branch [
+      inl w ↦ grind (w.if-completed.is, w.self-hcs-is, known.is_some-completed.ensures.value, gotf, og)
+    | inr w ↦ grind (w.if-completed.is, w.self-hcs-is, known.is_some-completed.ensures.value, gotf, og)
+    ] in
+  let hf : known.if-is_none.self-facts ≡ keep_hc known.fields_of-self.facts (first_hc known.step-consumed.result.actions) =
+    elim known.if-is_none.branch [
+      inl w ↦ grind (w.if-is_none.is, w.self-facts-is, known.is_none.ensures.value, gotf, of)
+    | inr w ↦ grind (w.if-is_none.is, w.self-facts-is, known.is_none.ensures.value, gotf, of)
+    ] in
+  record { run =
+    subst (λ x. ServerRun known.borrow-step.new.e.conn.complete known.borrow-step.new.e.m x known.if-is_none.self-facts) (sym hn)
+      (subst (λ y. ServerRun known.borrow-step.new.e.conn.complete known.borrow-step.new.e.m (known.fields_of-self.hcs + count_hc (first_hc known.step-consumed.result.actions)) y) (sym hf) rs);
+    owner = server-owner-ext known.fields_of-self.tls.e.m known.borrow-step.new.e.m known.fields_of-self.log_id ens.extends known.invariant_of-self.owner }
+
+pub impl-ServerTls-step-returns-clause-recorded {𝓁} : impl-ServerTls-step-returns-clause-recorded-goal {𝓁}
+impl-ServerTls-step-returns-clause-recorded known =
+  let raw = known.step-consumed.result.actions in
+  let ens = known.step-consumed.ensures in
+  let eq = known.filter_actions-out.ensures.value in
+  let of = opt-split known.fields_of-self.facts in
+  let hf : known.if-is_none.self-facts ≡ keep_hc known.fields_of-self.facts (first_hc raw) =
+    elim known.if-is_none.branch [
+      inl w ↦ grind (w.if-is_none.is, w.self-facts-is, known.is_none.ensures.value, eq.3, of)
+    | inr w ↦ grind (w.if-is_none.is, w.self-facts-is, known.is_none.ensures.value, eq.3, of)
+    ] in
+  let done : known.is_some-completed.result ≡ present (first_hc raw) =
+    grind only (known.is_some-completed.ensures.value, eq.3, opt-split (first_hc raw)) in
+  rw (known.fields_of-self.is, known.end-self)
+    (raw, ens.trace, ens.once, ens.drained, eq.0, hf, done)
+
+pub impl-ServerTls-send-invariant_of-self {𝓁} : impl-ServerTls-send-invariant_of-self-goal {𝓁}
+impl-ServerTls-send-invariant_of-self known =
+  let inv0 = known.invariant_of-self.run in
+  elim known.match-facts.branch [
+    inl w ↦
+      let tr = w.send.ensures.tls_run in
+      elim inv0 [
+        inl h ↦ absurd (cc (sym h.1 ∙ w.in-Some.is))
+      | inr h ↦
+          record { run = inr (h.0, grind (w.self-tls-is, tr.1 h.1), h.2, h.3,
+            rw w.self-tls-is (pm-grow known.fields_of-self.tls.e.m w.borrow-send.new.e.m h.2 tr.0 h.4));
+            owner = rw w.self-tls-is (server-owner-ext known.fields_of-self.tls.e.m w.borrow-send.new.e.m known.fields_of-self.log_id tr.0 known.invariant_of-self.owner) }
+      ]
+  | inr w ↦ record { run = rw w.self-tls-is inv0; owner = rw w.self-tls-is known.invariant_of-self.owner }
+  ]
+
+pub impl-ServerTls-send_error-invariant_of-self {𝓁} : impl-ServerTls-send_error-invariant_of-self-goal {𝓁}
+impl-ServerTls-send_error-invariant_of-self known =
+  let inv0 = known.invariant_of-self.run in
+  elim known.match-facts.branch [
+    inl w ↦
+      let tr = w.server_send.ensures.tls_run in
+      elim inv0 [
+        inl h ↦ absurd (cc (sym h.1 ∙ w.in-Some.is))
+      | inr h ↦
+          record { run = inr (h.0, grind (w.self-tls-is, tr.1 h.1), h.2, h.3,
+            rw w.self-tls-is (pm-grow known.fields_of-self.tls.e.m w.borrow-server_send.new.e.m h.2 tr.0 h.4));
+            owner = rw w.self-tls-is (server-owner-ext known.fields_of-self.tls.e.m w.borrow-server_send.new.e.m known.fields_of-self.log_id tr.0 known.invariant_of-self.owner) }
+      ]
+  | inr w ↦ record { run = rw w.self-tls-is inv0; owner = rw w.self-tls-is known.invariant_of-self.owner }
+  ]
 
 pub impl-Reader-receive-batch-preserved {𝓁} : impl-Reader-receive-batch-preserved-goal {𝓁}
 impl-Reader-receive-batch-preserved known =
