@@ -48,15 +48,16 @@ python3 -I app/https/check/run.py       # the HTTPS adapter's checks
 
 ### Gate with the merged libraries, 23 December 2026
 
-At `e400506`, the CA and enrolment client passed all three cases on the
+At `aa21c53`, the CA and enrolment client passed all three cases on the
 [merged library pins](REPRODUCING.md#library-pins). The clean worktree used Rattle
 `3237c14`, the compiler with SHA-256 `f33002fb…47e0`, and the sibling rattle-http
 `db9a61c` for the revision 7 profile. All libraries came from the root's
 `git_override` declarations. The shared disk cache was enabled with
 `--remote_download_outputs=all`. Both executables matched their verdicts. The
 manifest, including confinement, passed. The launcher used the command provider,
-required integration and archived the result at `acceptance/archive/2026-12-23T053750Z`
-(local, git-ignored).
+required integration and archived the result at `acceptance/archive/2026-12-23T055242Z`
+(local, git-ignored). An earlier run at `e400506` (`2026-12-23T053750Z`), before the
+stopped-engine and monotone completion clauses, had the same counts and hashes.
 
 | Case | Trace | Integration | Checked | Tested socket observations | OpenSSL checks |
 |---|---|---|---|---|---|
@@ -77,12 +78,12 @@ required integration and archived the result at `acceptance/archive/2026-12-23T0
 The supporting checks passed on the same sources. Stage 3 with C ran 23 scenarios
 and 545 checks. With the fixture it ran 22 scenarios and 529 checks. ACME ran 34
 traces and 497 checks. The harness passed 173 tests, HTTPS passed all 13 checks and
-the mixed-chain recipe passed. All 79 mutation patches matched once. The three
+the mixed-chain recipe passed. All 80 mutation patches matched once. The three
 fixture cases passed trace checks and correctly lacked integration evidence.
 
 ### Compatibility with the local TLS and ML-DSA branches
 
-A second build at `e400506` used the same root pins with two command-line overrides.
+Separate builds at `e400506` and `aa21c53` used the same root pins with two command-line overrides.
 The local TLS branch at `5427985` includes the handshake input theorem. ML-DSA at
 `eac8947` proves both public verification functions against its bounded twin.
 To repeat this check with those revisions in real sibling checkouts, run

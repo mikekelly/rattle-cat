@@ -12,7 +12,7 @@ hypotheses, **Reviewed**, **Tested only** and **Open**.
 **Scope of the evidence.** The component results below include the dispatcher and HTTPS
 proofs recorded in [PROOFS.md](PROOFS.md) §F.1, rounds six to nine. The 21 December 2026
 gate at `4104c40` used rattle-http1 `035478d` and rattle-tls `d565eac`. The 23 December gate
-at `e400506` passed with the [current pins](REPRODUCING.md#library-pins), including rattle-tls `d92678e`.
+at `aa21c53` passed with the [current pins](REPRODUCING.md#library-pins), including rattle-tls `d92678e`.
 The [emitted claims](#claims-emitted-in-integration-evidence-cas-claims-record) retain the
 matrix statuses even where later proofs cover additional steps.
 

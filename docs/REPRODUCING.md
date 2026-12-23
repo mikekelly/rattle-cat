@@ -2,7 +2,7 @@
 
 Run the commands below from the root of a clean checkout named `rattle-cat`. The
 [README](../README.md) has the short version. [HANDOFF.md](HANDOFF.md) records the gates
-and executable hashes. For the 23 December gate use rattle-cat at `e400506` and sibling
+and executable hashes. For the 23 December gate use rattle-cat at `aa21c53` and sibling
 rattle-http at `db9a61c`. To reproduce the 21 December 2026 run, use rattle-cat at
 `4104c40` and sibling rattle-http at `bfbd2d4`. That run used rattle-tls `d565eac`.
 Use the following pins for the current checkout and compare results only within a pin set.
