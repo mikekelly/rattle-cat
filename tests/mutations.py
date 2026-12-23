@@ -519,6 +519,8 @@ F_BUGS_HTTPS = {
     "f53": ("The receive history forgets the earlier payloads on every step",
             [("app/https/specs/Link.antt", "delivered (prefix ++ appdata st.0) rest",
               "delivered (appdata st.0) rest")]),
+    "f54": ("The client reports a byte consumed even on a stopped engine",
+            [(F_HTTPS, "        (consumed, out, done)\n", "        (1, out, done)\n")]),
 }
 
 BUGS.update(F_BUGS_HTTPS)

@@ -446,6 +446,10 @@ predicate through `run-step` and `pm-grow`.
   `Consumes`, `EvAdmits`, `VTime`, fresh read epoch and count equations. On network input
   `EvAdmits` relates consumed records to plaintexts for a running, connected, completed
   engine.
+- The client step also exports `dead` (a stopped engine delivers no application bytes,
+  consumes zero and stays stopped) and `monotone` (a completed engine remains complete).
+  Together with `admitted` these give the step premises in D2's `AdmRun`. The driver
+  still needs a proof of the complete event list, including sends.
 - `Link.received-run` composes the receive equation over lists of returned actions paired
   with post-step counts. If the starting count matches a prefix, the final count is the
   length of that prefix followed by all delivered payloads, modulo 2^64. This is a lemma
@@ -470,3 +474,4 @@ file between trials.
 | f51 | Return empty AppData payloads while keeping the actions | `impl-ClientTls-step-acts-preserved`, including the `appdata` equality in the AppData arm |
 | f52 | Offer a hidden byte before sending a response | `impl-ServerWrite-send` at `returns-then-consumed-eq0-clause-counted`, `returns-clause-counted` and `returns-clause-sealed` |
 | f53 | Drop the previous prefix when collecting deliveries | `Link.received-run` at the recursive call |
+| f54 | Report one byte consumed on every client step, even after stopping | `impl-ClientTls-step` at `returns-clause-dead`, `returns-clause-consumed`, `returns-clause-sent` and `returns-clause-admitted` |

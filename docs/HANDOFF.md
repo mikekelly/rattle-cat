@@ -80,6 +80,27 @@ traces and 497 checks. The harness passed 173 tests, HTTPS passed all 13 checks 
 the mixed-chain recipe passed. All 79 mutation patches matched once. The three
 fixture cases passed trace checks and correctly lacked integration evidence.
 
+### Compatibility with the local TLS and ML-DSA branches
+
+A second build at `e400506` used the same root pins with two command-line overrides.
+The local TLS branch at `5427985` includes the handshake input theorem. ML-DSA at
+`eac8947` proves both public verification functions against its bounded twin.
+To repeat this check with those revisions in real sibling checkouts, run
+
+```sh
+bazel build --lockfile_mode=error --remote_download_outputs=all \
+  --override_module=rattle_tls="$PWD/../rattle-tls-roadmap" \
+  --override_module=rattle_mldsa="$PWD/../rattle-mldsa-roadmap" \
+  //app/ca:ca //app/enroll:enroll //app/https/check:https_check //app/memrun:memrun
+python3 -I app/https/check/run.py
+python3 -I tests/memrun.py
+```
+
+All four executable hashes matched the table above. The 13 HTTPS checks and all
+545 checks in 23 in-memory scenarios passed. This separate worktree was used for
+compatibility only. The attested gate above used neither override. Do a fresh
+trusted build with the published pins for the gate.
+
 ### Historical gate at `4104c40` with the M6 pins (21 Dec, 13:32 UTC)
 
 This gate preceded the merge to `main` at `7bac3af` by two documentation commits. The gate ran at rattle-cat `4104c4095fab7d7ac1a542871b537671d584ccee`, in a fresh

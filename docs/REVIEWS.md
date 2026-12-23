@@ -80,6 +80,10 @@ From a running, completed, Connected engine, `lemmas/Hist.antt`’s `admits-run`
 
 The local TLS branch adds `lemmas/Wire.antt`’s `wire-run` for consumed handshake prefixes through completion while running with writes open. It leaves segment identity with completion witnesses, handshake flight queue correspondence and an exact functional step twin open (`docs/REVIEWS.md` §22, `docs/plants/WIRE.md`).
 
+**Follow-up in CAT.** `ClientTls::step` now carries `dead` and the monotone completion
+premise from D2. See [the ninth round](PROOFS.md) and mutation f54. This addresses
+the missing step premises. A proof of the event sequence in the driver is still open.
+
 ## A-R1: Astra 6.3 (high), plan review of `docs/PLAN.md` revision 1
 
 **What was reviewed.** `rattle-cat@9efd9e9` (`docs/PLAN.md` revision 1, with A's complete

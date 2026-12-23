@@ -668,6 +668,12 @@ impl ClientTls {
         ensures received { self.new.6 ≡ (self.old.6 + length (tlss.appdata result.1)) % tlss.WRAP }
         ensures sent { self.new.7 ≡ (self.old.7 + tlss.sent_by ev result.0) % tlss.WRAP }
         ensures admitted { tlss.EvAdmits ev self.old.5 self.old.1 self.new.5 self.new.1 [] result.1 result.0 }
+        // Together with admitted, these are the step premises of D2's AdmRun.
+        ensures dead {
+            tsp.running self.old.5 ≡ false
+            → (tlss.appdata result.1 ≡ []) × (result.0 ≡ 0) × (tsp.running self.new.5 ≡ false)
+        }
+        ensures monotone { self.old.5.complete ≡ true → self.new.5.complete ≡ true }
         ensures validated { tlss.VTime now self.old.1 self.new.1 }
         ensures fresh {
             self.old.0 ≡ false → self.new.0 ≡ true → tsp.running self.new.5 ≡ true
