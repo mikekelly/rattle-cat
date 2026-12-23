@@ -1,5 +1,5 @@
 //! F's HTTPS adapter (rattle-cat docs/PLAN-F.md §2.7 and revision 2's B8; rattle-http
-//! INTERFACES.md I3 "The HTTPS adapter"): D2's TLS engines (rattle-tls at c80d9e9)
+//! INTERFACES.md I3 "The HTTPS adapter"): D2's TLS engines (rattle-tls at 567e629)
 //! joined to E's HTTP/1.1 engines (rattle-http1 at 4f92740), sans IO, in both roles.
 //!
 //! The proved core (this file):
@@ -589,6 +589,12 @@ impl ServerWrite {
     /// (and stays `take |sent| q`, the invariant). TLS's actions are appended to `acts`.
     #[partial]
     pub fn send(&mut self, tls: &mut TServer, hs: &HandshakeFacts, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures acknowledged {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
+            → sess.Acknowledged (tls.old.e.conn, tls.old.e.m, tls.old.e.reasm, Some hs.now, tls.old.e.rx, tls.old.e.tx)
+                (tls.new.e.conn, tls.new.e.m, tls.new.e.reasm, Some hs.now, tls.new.e.rx, tls.new.e.tx)
+                acts.old acts.new (take k self.old.http.out) k
+        }
         ensures offer {
             sess.Offer (tls.old.e.conn, tls.old.e.m, tls.old.e.reasm, Some hs.now, tls.old.e.rx, tls.old.e.tx)
                 (tls.new.e.conn, tls.new.e.m, tls.new.e.reasm, Some hs.now, tls.new.e.rx, tls.new.e.tx) acts.old acts.new
@@ -713,6 +719,12 @@ impl ServerWrite {
 /// For E's own error responses (after a read failure or EOF), outside `ServerWrite`'s loop.
 #[partial]
 pub fn server_send(http: &mut HServer, tls: &mut TServer, hs: &HandshakeFacts, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+    ensures acknowledged {
+        (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
+        → sess.Acknowledged (tls.old.e.conn, tls.old.e.m, tls.old.e.reasm, Some hs.now, tls.old.e.rx, tls.old.e.tx)
+            (tls.new.e.conn, tls.new.e.m, tls.new.e.reasm, Some hs.now, tls.new.e.rx, tls.new.e.tx)
+            acts.old acts.new (take k http.old.out) k
+    }
     ensures offer {
         sess.Offer (tls.old.e.conn, tls.old.e.m, tls.old.e.reasm, Some hs.now, tls.old.e.rx, tls.old.e.tx)
             (tls.new.e.conn, tls.new.e.m, tls.new.e.reasm, Some hs.now, tls.new.e.rx, tls.new.e.tx) acts.old acts.new
@@ -869,6 +881,11 @@ impl ServerTls {
     /// Offer the next response chunk only after this server has completed.
     #[partial]
     pub fn send(&mut self, write: &mut ServerWrite, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures acknowledged {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
+            → sess.Acknowledged (sess.snapshot self.old) (sess.snapshot self.new)
+                acts.old acts.new (take k write.old.http.out) k
+        }
         ensures offer { sess.Offer (sess.snapshot self.old) (sess.snapshot self.new) acts.old acts.new }
         ensures frame {
             (tlss.appdata acts.new ≡ tlss.appdata acts.old)
@@ -907,6 +924,11 @@ impl ServerTls {
     /// E's own error responses pass through the same completion gate.
     #[partial]
     pub fn send_error(&mut self, http: &mut HServer, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures acknowledged {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
+            → sess.Acknowledged (sess.snapshot self.old) (sess.snapshot self.new)
+                acts.old acts.new (take k http.old.out) k
+        }
         ensures offer { sess.Offer (sess.snapshot self.old) (sess.snapshot self.new) acts.old acts.new }
         ensures frame {
             (tlss.appdata acts.new ≡ tlss.appdata acts.old)
@@ -1120,6 +1142,18 @@ impl ClientTls {
     /// (otherwise `Idle`, nothing sent).
     #[partial]
     pub fn send(&mut self, read: &mut ClientRead, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures acknowledged {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
+            → sess.Acknowledged (sess.snapshot self.old) (sess.snapshot self.new)
+                acts.old acts.new (take k read.old.http.out) k
+        }
+        ensures reader {
+            (read.new.auth ≡ read.old.auth) × (read.new.method ≡ read.old.method)
+            × ((k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st → read.new.acked ≡ read.old.acked + k)
+            × (result ≡ specs.Idle → read.new ≡ read.old)
+            × (result ≡ specs.Blocked → read.new ≡ read.old)
+            × (result ≡ specs.Broken → read.new ≡ read.old)
+        }
         ensures offer { sess.Offer (sess.snapshot self.old) (sess.snapshot self.new) acts.old acts.new }
         ensures frame {
             (tlss.appdata acts.new ≡ tlss.appdata acts.old)
@@ -1264,6 +1298,19 @@ impl ClientRead {
     /// sent), so the concatenation of the accepted offers is always `take acked req`.
     #[partial]
     pub fn send(&mut self, tls: &mut TClient, hs: &HandshakeFacts, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures acknowledged {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
+            → sess.Acknowledged (tls.old.e.conn, tls.old.e.m, tls.old.e.reasm, Some hs.now, tls.old.e.rx, tls.old.e.tx)
+                (tls.new.e.conn, tls.new.e.m, tls.new.e.reasm, Some hs.now, tls.new.e.rx, tls.new.e.tx)
+                acts.old acts.new (take k self.old.http.out) k
+        }
+        ensures reader {
+            (self.new.auth ≡ self.old.auth) × (self.new.method ≡ self.old.method)
+            × ((k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st → self.new.acked ≡ self.old.acked + k)
+            × (result ≡ specs.Idle → self.new ≡ self.old)
+            × (result ≡ specs.Blocked → self.new ≡ self.old)
+            × (result ≡ specs.Broken → self.new ≡ self.old)
+        }
         ensures offer {
             sess.Offer (tls.old.e.conn, tls.old.e.m, tls.old.e.reasm, Some hs.now, tls.old.e.rx, tls.old.e.tx)
                 (tls.new.e.conn, tls.new.e.m, tls.new.e.reasm, Some hs.now, tls.new.e.rx, tls.new.e.tx) acts.old acts.new

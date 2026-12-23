@@ -1,6 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+from Rattle.cat_https.crate.needs use impl-ClientTls-send-returns-clause-acknowledged-goal
+from Rattle.cat_https.crate.needs use impl-ServerTls-send_error-returns-clause-acknowledged-goal
+from Rattle.cat_https.crate.needs use impl-ServerTls-send-returns-clause-acknowledged-goal
 from Rattle.cat_https.crate.needs use impl-ServerTls-retire-returns-clause-phases-goal
 from Rattle.cat_https.crate.needs use impl-ServerTls-run-returns-clause-phases-goal
 from Rattle.cat_https.crate.needs use impl-ServerTls-step-returns-clause-transition-goal
@@ -558,3 +561,27 @@ impl-ServerTls-run-returns-clause-phases known =
 pub impl-ServerTls-retire-returns-clause-phases {𝓁} : impl-ServerTls-retire-returns-clause-phases-goal {𝓁}
 impl-ServerTls-retire-returns-clause-phases known =
     rw known.fields_of-self.is (history _ known.invariant_of-self.reach)
+
+pub impl-ServerTls-send-returns-clause-acknowledged {𝓁} : impl-ServerTls-send-returns-clause-acknowledged-goal {𝓁}
+impl-ServerTls-send-returns-clause-acknowledged known k st accepted =
+    elim known.match-facts.branch [
+      inl w ↦ rw (known.fields_of-self.is, known.end-self, w.self-tls-is, w.in-Some.is)
+                  (w.send.ensures.acknowledged k st (sym w.value-is ∙ accepted))
+    | inr w ↦ absurd (cc (sym w.value-is ∙ accepted))
+    ]
+
+pub impl-ServerTls-send_error-returns-clause-acknowledged {𝓁} : impl-ServerTls-send_error-returns-clause-acknowledged-goal {𝓁}
+impl-ServerTls-send_error-returns-clause-acknowledged known k st accepted =
+    elim known.match-facts.branch [
+      inl w ↦ rw (known.fields_of-self.is, known.end-self, w.self-tls-is, w.in-Some.is)
+                  (w.server_send.ensures.acknowledged k st (sym w.value-is ∙ accepted))
+    | inr w ↦ absurd (cc (sym w.value-is ∙ accepted))
+    ]
+
+pub impl-ClientTls-send-returns-clause-acknowledged {𝓁} : impl-ClientTls-send-returns-clause-acknowledged-goal {𝓁}
+impl-ClientTls-send-returns-clause-acknowledged known k st accepted =
+    elim known.match-facts.branch [
+      inl w ↦ rw (known.fields_of-self.is, known.end-self, w.self-tls-is, w.in-Some.is)
+                  (w.send.ensures.acknowledged k st (sym w.value-is ∙ accepted))
+    | inr w ↦ absurd (cc (sym w.value-is ∙ accepted))
+    ]

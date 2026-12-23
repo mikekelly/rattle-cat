@@ -1,5 +1,5 @@
 -- Every client step goes through ClientTls, starting at Client::new. ClientRun counts
--- the completions and keeps the first facts. At the pinned rattle-tls revision c80d9e9,
+-- the completions and keeps the first facts. At the pinned rattle-tls revision 567e629,
 -- Pm (C c) includes CFacts, successful validation and CFacts2, with a single transcript
 -- decomposition at c.validated_at. Extends and pm-grow preserve those facts. While no
 -- facts are kept, completion is false, so AppOrd rules out any AppData.

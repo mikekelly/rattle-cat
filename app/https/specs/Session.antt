@@ -121,3 +121,11 @@ pub returned-snoc : (start : Snap) (ts : TraceRun) (s : Snap) (ev : Event) (d : 
       × (out ≡ filtered raw) × (done ≡ present (first_hc raw))
 returned-snoc start ts s ev d k out done pre h =
     (h.0, snoc start ts s (ev, k, d.0, d.1, d.2, h.0) d pre h.1 h.2, h.3, h.4)
+
+-- On acceptance the event in the trace must carry the very HTTP bytes
+-- acknowledged by the adapter. A count alone would allow substitution.
+abbrev pub Acknowledged : Snap → Snap → List Action → List Action → List ℕ → ℕ → Type 0
+Acknowledged s d before after b k =
+    (raw : List Action) × (after ≡ before ++ raw) × (k ≡ length b)
+    × Call s (EAppSend b, k, d.0, d.1, d.2, raw)
+    × (d ≡ advance s (EAppSend b, k, d.0, d.1, d.2, raw))

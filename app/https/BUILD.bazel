@@ -1,7 +1,7 @@
 load("@rattle//bazel:rules.bzl", "rattle_library")
 
 # F's HTTPS adapter (rattle-cat docs/PLAN-F.md §2.7, revision 2's B8; INTERFACES.md I3 "The HTTPS
-# adapter"): D2's TLS engines (rattle-tls c80d9e9) joined to E's HTTP/1.1 engines (rattle-http1
+# adapter"): D2's TLS engines (rattle-tls 567e629) joined to E's HTTP/1.1 engines (rattle-http1
 # roadmap 4f92740), sans IO, in both roles. The read and write loops are proved on E's loop
 # lemmas, and the HTTPS observations are proved functions of E's results; the connection ordering
 # (`conn`, Rust dialect) is tested.

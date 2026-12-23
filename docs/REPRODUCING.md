@@ -20,11 +20,11 @@ Bazel fetches these libraries from GitHub using the full commits in
 | `rattle_pki` | `c397699e8e8e5fb0b684b622d5660b69b40fd33e` |
 | `rattle_http1` | `4f9274000793f3510a10e2b1c306f7c9340f4b89` |
 | `rattle_jose` | `9c8db978c969e6a30785cb92b8c6140b9b7dd19c` |
-| `rattle_tls` | `c80d9e96d3d69cb56cf21a2c9b17c34d8b5b81f1` |
+| `rattle_tls` | `567e6298e11c144d9b6435052f9f78b94fbc1026` |
 | `rattle_x25519mlkem768` | `c8c8d2d246a15495bbecc78ee3558d9aa4800c10` |
 | `rattle_mlkem` | `fbf0383b2637807169bbbc6c19354f45c2ae088e` |
 | `rattle_x25519` | `ea26aec2742b2e7912277d69ffac4de0197cc6a7` |
-| `rattle_mldsa` | `77090fabb5f802b8620b78996882753040fd51d3` |
+| `rattle_mldsa` | `5e0d88b5c39bbae434aeb791908c11a0920e0ad0` |
 | `rattle_sha3` | `745f7592404bb44cf12e1ea9e576c299af7a7482` |
 | `rattle_sha2` | `70a002959287cd83a1b39a1c555673dd54606d7e` |
 
