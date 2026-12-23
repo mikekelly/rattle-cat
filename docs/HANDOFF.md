@@ -46,6 +46,44 @@ python3 -I app/https/check/run.py       # the HTTPS adapter's checks
   - a rattle-http checkout at exactly the `rattle_http_shared` pin, for `docs/PROFILE.md`;
   - OpenSSL 3.5.5.
 
+### Gate with TLS message history, HTTP streams and ML-DSA KeyGen
+
+At [`99b1144`](https://github.com/mikekelly/rattle-cat/commit/99b114483035a9befa37219cd295e7624d93c6e8)
+the command provider passed all three scenarios on 23 December at 09:32 UTC.
+The [root pins](REPRODUCING.md#library-pins) include TLS `0d2f9d0`, HTTP/1.1
+`4f92740` and ML-DSA `4bba3e0`. The build used Rattle `3237c14` and the PROFILE
+checkout `db9a61c`. Confinement passed. The manifest attested both drivers.
+All three evidence records in the local archive
+`acceptance/archive/2026-12-23T093223Z` passed `evidence/validate.py --v3`.
+
+| Case | Checked items | Tested sockets | External checks |
+|---|---:|---:|---:|
+| `success` | 28/28 | 2/2 | 5/5 |
+| `deny` | 19/19 | 2/2 | 3/3 |
+| `lost_reply` | 22/22 | 2/2 | 4/4 |
+
+| Input or executable | SHA-256 |
+|---|---|
+| `MODULE.bazel` | `46f98fb55cb3a2fcb2c5923ab4b980629e59cccdcfca3c70ae6420f7150ed28a` |
+| `MODULE.bazel.lock` | `19909a5786d984c335ad6d85d2fe8187a48a448b393d48d9d2b7579761d03770` |
+| `ca` | `5eccb5a8e50f05eed6cca1bccee3d1af036982ca673eb9cd926ccef4395bb85c` |
+| `enroll` | `bfd529a311125938171c6fbd51e7c9affe0ed2ffb3d51bb52c5f98e1a33c43f2` |
+| `memrun` | `d6296aa782d292e6ee49f411bde17f572ad444253745244d7a1b636ea29beb4c` |
+| `acmecli` | `82d6c895738ae5da1f016d74f862f4371403f028248b877c210fecf41345c3b9` |
+| `https_check` | `204c429e14567864854b894e60268f9247ed7e87e8f2ea703dbbe46bd069a7dc` |
+
+The six listed targets built successfully. The live JOSE in-memory suite
+passed 545 checks in 23 scenarios, its fixture version 529 in 22 scenarios
+and the ACME suite 497 in 34 traces. The 173 harness tests, 15 HTTPS checks
+and OpenSSL mixed-chain check passed. All 89 mutation patches matched once.
+The three fixture cases passed their traces without integration credit.
+
+The [adapter proofs](PROOFS.md#f1-tenth-round-tls-plaintext-and-http-streams)
+and nine rejected mutations were first checked with the new TLS and HTTP pins
+and ML-DSA `eac8947`. All 15 HTTPS checks also passed on that build. The gate
+above uses the integrated ML-DSA update. The evidence classifications and
+the open run-level assumptions remain unchanged.
+
 ### Gate with the published TLS and ML-DSA proofs, 23 December 2026
 
 At [`7a95078`](https://github.com/mikekelly/rattle-cat/commit/7a950787720672963852f5cff30d10b5f2831150),

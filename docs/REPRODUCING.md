@@ -2,7 +2,8 @@
 
 Run the commands below from the root of a clean checkout named `rattle-cat`. The
 [README](../README.md) has the short version. [HANDOFF.md](HANDOFF.md) records the gates
-and executable hashes. For the 23 December gate at `7a95078`, use [its pins](https://github.com/mikekelly/rattle-cat/blob/7a950787720672963852f5cff30d10b5f2831150/MODULE.bazel)
+and executable hashes. For the 23 December gate at `99b1144`, use the pins below
+and sibling rattle-http at `db9a61c`. For the earlier gate at `7a95078`, use [its pins](https://github.com/mikekelly/rattle-cat/blob/7a950787720672963852f5cff30d10b5f2831150/MODULE.bazel)
 and sibling rattle-http at `db9a61c`. The earlier gate at `aa21c53` used that same
 profile checkout with earlier TLS and ML-DSA commits. To reproduce the 21 December 2026 run, use rattle-cat at
 `4104c40` and sibling rattle-http at `bfbd2d4`. That run used rattle-tls `d565eac`.
