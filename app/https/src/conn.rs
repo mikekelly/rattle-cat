@@ -35,8 +35,8 @@
 // when that connection is over (one connection at a time).
 
 use crate::{
-    failure_view, server_input, server_send, Category, ClientRead, ClientTls, Decider, NetIn,
-    Reader, Receipt, Sent, ServerRead, ServerWrite,
+    failure_view, Category, ClientRead, ClientTls, Decider, NetIn,
+    Reader, Receipt, Sent, ServerRead, ServerTls, ServerWrite,
 };
 pub use crate::NET_IN_MAX;
 use http1_engine::{Action as HAction, Client as HClient, Reason, Server as HServer, Step as HStep};
@@ -45,8 +45,7 @@ use rattle_http_shared::sig::CryptoLog;
 use pki_validate::ValidationError;
 use tls_engine::conn::{ReadSide, Status, WriteSide};
 use tls_engine::{
-    ClientConfig, ClientEntropy, Failure, HandshakeFacts, Server as TServer, ServerConfig, ServerEntropy,
-    Step as TStep, TlsAction, TlsEvent,
+    ClientConfig, ClientEntropy, Failure, HandshakeFacts, ServerConfig, ServerEntropy, TlsAction, TlsEvent,
 };
 
 /// Why the adapter stopped a connection that TLS had not ended.
@@ -68,8 +67,6 @@ pub enum Broken {
     Unencodable,
 }
 
-/// The client's engine is the core's `ClientTls` (every client step goes through its proved fold,
-/// which keeps the completion's facts); the server's is D2's `Server` itself.
 /// D2's public observations of a connection (F-CR9: write side, read side, status, the client's
 /// validation refusal; M6: the failure and who decided it), kept when the server engine is retired.
 #[derive(Clone, Copy)]
@@ -116,24 +113,21 @@ fn discard(ev: TlsEvent) {
     }
 }
 
+/// Each live TLS owner retains the facts from its own engine's completion.
 enum Tls {
     C(ClientTls),
-    S(TServer),
-    /// The server engine after `Server::retire` gave its configuration back (F-CR7).
-    Retired,
+    S(ServerTls),
+    /// The facts survive returning the server configuration to the driver (F-CR7).
+    Retired(Option<HandshakeFacts>),
 }
 
 impl Tls {
-    /// One step: what TLS consumed, its actions (the client's without its completion), and
-    /// whether the client completed in it.
+    /// What TLS consumed, the other actions in order, and whether it completed.
     fn step(&mut self, ev: TlsEvent, now: u64) -> (usize, Vec<TlsAction>, bool) {
         match self {
             Tls::C(c) => c.step(ev, now),
-            Tls::S(s) => {
-                let TStep { consumed, actions } = s.step(ev, now);
-                (consumed, actions, false)
-            }
-            Tls::Retired => {
+            Tls::S(s) => s.step(ev, now),
+            Tls::Retired(_) => {
                 discard(ev);
                 (0, Vec::new(), false)
             }
@@ -143,7 +137,7 @@ impl Tls {
         match self {
             Tls::C(c) => c.output(),
             Tls::S(s) => s.output(),
-            Tls::Retired => &[],
+            Tls::Retired(_) => &[],
         }
     }
     fn observed(&self) -> Option<Observed> {
@@ -152,15 +146,18 @@ impl Tls {
                 let e = c.engine();
                 Some(observe(&e.write_side(), &e.read_side(), &e.status(), e.validation_error(), e.failure()))
             }
-            Tls::S(s) => Some(observe(&s.write_side(), &s.read_side(), &s.status(), None, s.failure())),
-            Tls::Retired => None,
+            Tls::S(s) => {
+                let e = s.engine();
+                Some(observe(&e.write_side(), &e.read_side(), &e.status(), None, e.failure()))
+            }
+            Tls::Retired(_) => None,
         }
     }
     fn log(&self) -> Option<&CryptoLog> {
         match self {
             Tls::C(c) => Some(c.log()),
             Tls::S(s) => Some(s.log()),
-            Tls::Retired => None,
+            Tls::Retired(_) => None,
         }
     }
 }
@@ -191,7 +188,6 @@ pub struct Conn {
     tls: Tls,
     side: Side,
     auth: Vec<u8>,
-    facts: Option<HandshakeFacts>,
     net_in: NetIn,
     exposed: usize,
     sent: Vec<u8>,
@@ -256,7 +252,6 @@ fn new_conn(tls: Tls, side: Side, auth: &[u8]) -> Conn {
         tls,
         side,
         auth: auth.to_vec(),
-        facts: None,
         net_in: NetIn::new(),
         exposed: 0,
         sent: Vec::new(),
@@ -295,7 +290,7 @@ impl Conn {
     /// `auth` and connection date `date`. None if E refuses `auth` or `date`.
     pub fn server(cfg: ServerConfig, log: CryptoLog, e: ServerEntropy, auth: &[u8], date: &[u8], now: u64) -> Option<Conn> {
         let read = ServerRead::open(auth, date)?;
-        let tls = Tls::S(TServer::new(cfg, log, e));
+        let tls = Tls::S(ServerTls::new(cfg, log, e));
         let mut c = new_conn(tls, Side::Reading(Reader::Server(read)), auth);
         c.start(now);
         Some(c)
@@ -373,13 +368,12 @@ impl Conn {
     pub fn read_closed(&self) -> bool {
         self.tls_closed || self.alert.is_some() || self.app_eof.is_some() || self.broken.is_some()
     }
-    /// The completion's facts: for the client, those `ClientTls` kept from its own engine's step
-    /// (proved to satisfy D2's `CFacts` against the engine's current state).
+    /// The completion facts retained by this connection's TLS owner, including after retirement.
     pub fn facts(&self) -> Option<&HandshakeFacts> {
         match &self.tls {
             Tls::C(c) => c.facts().as_ref(),
-            Tls::S(_) => self.facts.as_ref(),
-            Tls::Retired => self.facts.as_ref(),
+            Tls::S(s) => s.facts().as_ref(),
+            Tls::Retired(facts) => facts.as_ref(),
         }
     }
     pub fn alert(&self) -> Option<u8> {
@@ -504,8 +498,8 @@ impl Conn {
     pub fn tls_counts(&self) -> Option<(u64, u64)> {
         match &self.tls {
             Tls::C(c) => Some((c.engine().app_received(), c.engine().app_sent())),
-            Tls::S(s) => Some((s.app_received(), s.app_sent())),
-            Tls::Retired => None,
+            Tls::S(s) => Some((s.engine().app_received(), s.engine().app_sent())),
+            Tls::Retired(_) => None,
         }
     }
     /// Application data that E never consumed (after its read phase, or a pipelined rest).
@@ -523,11 +517,13 @@ impl Conn {
         if self.kept.is_none() {
             self.kept = self.tls.observed();
         }
-        let t = core::mem::replace(&mut self.tls, Tls::Retired);
+        let t = core::mem::replace(&mut self.tls, Tls::Retired(None));
         match t {
             Tls::S(s) => {
+                let (cfg, facts) = s.retire();
+                self.tls = Tls::Retired(facts);
                 self.tls_closed = true;
-                Some(s.retire())
+                Some(cfg)
             }
             other => {
                 self.tls = other;
@@ -563,9 +559,9 @@ impl Conn {
             // The proved input functions run the HTTP reader only while it is
             // live, then preserve all later TLS actions as well as their order.
             let bytes = self.net_in.bytes();
-            let (consumed, batch, client_done) = match (&mut self.tls, &mut self.side) {
+            let (consumed, batch, completed) = match (&mut self.tls, &mut self.side) {
                 (Tls::C(t), Side::Reading(r)) => t.input(r, bytes, now),
-                (Tls::S(t), Side::Reading(r)) => server_input(t, &self.facts, r, bytes, now),
+                (Tls::S(t), Side::Reading(r)) => t.input(r, bytes, now),
                 _ => {
                     let (k, actions, done) = self.tls.step(TlsEvent::NetInput(bytes), now);
                     (k, signals(actions), done)
@@ -575,7 +571,7 @@ impl Conn {
                 self.broken = Some(Broken::ConsumedTooMuch);
                 return;
             }
-            let completed = self.apply_batch(batch, now) || client_done;
+            self.apply_batch(batch, now);
             self.pump(now);
             if !completed || self.net_in.bytes().is_empty() {
                 break;
@@ -631,13 +627,12 @@ impl Conn {
 
     // ---- Internals
 
-    /// TLS's actions, in order; true if one was `HandshakeComplete`.
-    fn apply(&mut self, actions: Vec<TlsAction>, now: u64) -> bool {
+    /// TLS's remaining actions, in order. The TLS owner handles completion.
+    fn apply(&mut self, actions: Vec<TlsAction>, now: u64) {
         self.apply_batch(signals(actions), now)
     }
 
-    fn apply_batch(&mut self, batch: Vec<(TlsAction, Receipt)>, now: u64) -> bool {
-        let mut completed = false;
+    fn apply_batch(&mut self, batch: Vec<(TlsAction, Receipt)>, now: u64) {
         let mut failed_here = false;
         for (a, receipt) in batch {
             match a {
@@ -648,10 +643,7 @@ impl Conn {
                         self.alert_sent = true;
                     }
                 }
-                TlsAction::HandshakeComplete(f) => {
-                    self.facts = Some(f);
-                    completed = true;
-                }
+                TlsAction::HandshakeComplete(_) => {}
                 TlsAction::AppData(d) => {
                     self.appdata_bytes += d.len();
                     match receipt {
@@ -679,7 +671,6 @@ impl Conn {
                 }
             }
         }
-        completed
     }
 
     fn on_app_eof(&mut self, now: u64) {
@@ -821,15 +812,15 @@ impl Conn {
             let mut acts: Vec<TlsAction> = Vec::new();
             let (side, sent) = match side {
                 Side::SWriting(mut w) => {
-                    let r = match (&mut self.tls, &self.facts) {
-                        (Tls::S(t), Some(f)) => w.send(t, f, &mut acts, now),
+                    let r = match &mut self.tls {
+                        Tls::S(t) => t.send(&mut w, &mut acts, now),
                         _ => Sent::Idle,
                     };
                     (Side::SWriting(w), r)
                 }
                 Side::SOther(mut http) => {
-                    let r = match (&mut self.tls, &self.facts) {
-                        (Tls::S(t), Some(f)) => server_send(&mut http, t, f, &mut self.sent, &mut acts, now),
+                    let r = match &mut self.tls {
+                        Tls::S(t) => t.send_error(&mut http, &mut self.sent, &mut acts, now),
                         _ => Sent::Idle,
                     };
                     (Side::SOther(http), r)
@@ -838,7 +829,7 @@ impl Conn {
                     let r = match &mut self.tls {
                         Tls::C(t) => t.send(&mut c, &mut self.sent, &mut acts, now),
                         Tls::S(_) => Sent::Idle,
-                        Tls::Retired => Sent::Idle,
+                        Tls::Retired(_) => Sent::Idle,
                     };
                     (Side::Reading(Reader::Client(c)), r)
                 }

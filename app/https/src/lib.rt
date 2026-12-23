@@ -16,7 +16,7 @@
 //!   `feed_server` (server) or, with `ClientRead::send`'s acknowledgements interleaved
 //!   (`client-reads-ack`), `feed_mixed` (client) over the admitted chunks. `agree()` exposes the
 //!   invariant.
-//! - **TLS input.** `server_input` and `ClientTls::input` call the actual TLS step and
+//! - **TLS input.** `ServerTls::input` and `ClientTls::input` call the actual TLS step and
 //!   annotate the actions returned to the adapter. `Reader::receive` gives each admitted
 //!   payload to the HTTP reader once, in order. A terminal receipt ends admission for
 //!   the batch. `Admission.batch-stream` splits plaintext at the first omitted chunk.
@@ -45,10 +45,10 @@
 //!   `Link.opened-stream` composes over supplied TLS histories and routing evidence.
 //!   `Exchange.opened-exchange` additionally assumes successful encodings and prefix
 //!   delivery in both directions. The ordering across calls remains tested in `conn`.
-//! - **Handshake gate.** `feed` and the two send functions take a `&HandshakeFacts`, which only
-//!   D2's engines make (its fields are private and it has no public constructor), as they emit
-//!   `HandshakeComplete`: no byte reaches E, and no E byte reaches `AppSend`, without one in
-//!   hand. That it is this connection's own is `conn`'s (tested).
+//! - **Server history.** `ServerTls` owns the TLS server through retirement. `ServerRun`
+//!   counts at most one completion and keeps D2's `SFacts2` against the server's own
+//!   configuration, log and transcript. Both owners supply their own completion facts to
+//!   `Reader::receive` and to every HTTP send, including the server's error responses.
 //! - **Bounded buffers.** At most `ADMIT_MAX` bytes are ever admitted to one E engine (the
 //!   pending bytes are a suffix of them); at most `NET_IN_MAX` network bytes wait for TLS
 //!   (`NetIn`: TLS's consumption is applied only if it is at most what was presented); at most
@@ -70,8 +70,8 @@ use http1_types::{Method, Request, RespOutcome, Response};
 use http1_wire::{parse_response, same};
 use rattle_http_shared::sig::CryptoLog;
 use tls_engine::{
-    Client as TClient, ClientConfig, ClientEntropy, FailOrigin, Failure, HandshakeFacts, Server as TServer, Step as TStep, TlsAction,
-    TlsEvent,
+    Client as TClient, ClientConfig, ClientEntropy, FailOrigin, Failure, HandshakeFacts, Server as TServer,
+    ServerConfig, ServerEntropy, Step as TStep, TlsAction, TlsEvent,
 };
 
 ghost { use Rattle.rfc9112.specs.Engine as eng };
@@ -516,6 +516,10 @@ impl ServerWrite {
         ensures idle { result ≡ specs.Idle → (self.old.http.out ≡ []) × (self.new ≡ self.old) }
         ensures blocked { result ≡ specs.Blocked → self.new ≡ self.old }
         ensures broken { result ≡ specs.Broken → self.new ≡ self.old }
+        ensures tls_run {
+            tlss.Extends tls.old.e.m tls.new.e.m
+            × (tls.old.e.conn.complete ≡ true → tls.new.e.conn.complete ≡ true)
+        }
     {
         let n = self.http.output().len();
         if n == 0 {
@@ -634,6 +638,10 @@ pub fn server_send(http: &mut HServer, tls: &mut TServer, hs: &HandshakeFacts, s
     ensures idle { result ≡ specs.Idle → (http.old.out ≡ []) × (http.new ≡ http.old) × (sent.new ≡ sent.old) }
     ensures blocked { result ≡ specs.Blocked → (http.new ≡ http.old) × (sent.new ≡ sent.old) }
     ensures broken { result ≡ specs.Broken → (http.new ≡ http.old) × (sent.new ≡ sent.old) }
+    ensures tls_run {
+        tlss.Extends tls.old.e.m tls.new.e.m
+        × (tls.old.e.conn.complete ≡ true → tls.new.e.conn.complete ≡ true)
+    }
 {
     let n = http.output().len();
     if n == 0 {
@@ -654,6 +662,208 @@ pub fn server_send(http: &mut HServer, tls: &mut TServer, hs: &HandshakeFacts, s
     put(sent, &chunk);
     let st = http.written(k);
     Sent::Accepted(k, st)
+}
+
+// ---- D2's server engine, folded
+
+/// Every server TLS operation in `conn` passes through this owner. After its
+/// single completion, `Pm` gives D2's `SFacts2` for the retained facts.
+#[derive(Drop)]
+pub struct ServerTls {
+    tls: TServer,
+    hcs: usize,
+    facts: Option<HandshakeFacts>,
+    log_id: u64,
+    ghost run: { specs.ServerRun tls.e.conn.complete tls.e.m hcs facts },
+    ghost owner: { specs.ServerOwner tls.e.m log_id },
+    ghost reach: { sess.Reach (tls.e.conn, tls.e.m, tls.e.reasm, facts, tls.e.rx, tls.e.tx) },
+}
+
+impl Model for ServerTls {
+    ghost Value = { Bool × tlstypes.Machine × ℕ × Option tsp.Facts × ℕ × tsp.Conn × ℕ × ℕ × List ℕ };
+    ghost ServerTls = { λ tls hcs facts log_id. (tls.e.conn.complete, tls.e.m, hcs, facts, log_id, tls.e.conn, tls.e.rx, tls.e.tx, tls.e.reasm) };
+}
+
+impl ServerTls {
+    /// Start a server under `cfg` with its own log and no completion.
+    #[partial]
+    pub fn new(cfg: ServerConfig, log: CryptoLog, e: ServerEntropy) -> ServerTls
+        ensures { (result.2 ≡ 0) × (result.3 ≡ None) }
+        ensures config { tlss.CfgIs result.1 cfg }
+        ensures wire_start {
+            (tlss.mphase result.1 ≡ acc.AwaitClientHello) × (result.8 ≡ []) × (result.5.read ≡ None)
+        }
+        ensures fresh { (result.6 ≡ 0) × (result.7 ≡ 0) }
+        ensures log { (result.4 ≡ log.id) × (result.0 ≡ false) }
+    {
+        let log_id = log.id();
+        ServerTls { tls: TServer::new(cfg, log, e), hcs: 0, facts: None, log_id }
+    }
+
+    /// Keep the completion, report whether this step saw it, and return the
+    /// other actions in order. `Recorded` witnesses the original D2 actions.
+    #[partial]
+    pub fn step(&mut self, ev: TlsEvent, now: u64) -> (usize, Vec<TlsAction>, bool)
+        // Filtering HandshakeComplete preserves every AppData byte and the TLS read epoch.
+        ensures consumed { tlss.Consumes ev result.0 }
+        ensures recorded {
+            hist.Recorded ev self.old.5 self.old.1 self.old.8 self.new.5 self.new.1 self.new.8
+                result.0 result.1 self.old.3 self.new.3 result.2
+        }
+        ensures received { self.new.6 ≡ (self.old.6 + length (tlss.appdata result.1)) % tlss.WRAP }
+        ensures sent { self.new.7 ≡ (self.old.7 + tlss.sent_by ev result.0) % tlss.WRAP }
+        ensures admitted { tlss.EvAdmits ev self.old.5 self.old.1 self.new.5 self.new.1 [] result.1 result.0 }
+        // Together with admitted, these are the step premises of D2's AdmRun.
+        ensures dead {
+            tsp.running self.old.5 ≡ false
+            → (tlss.appdata result.1 ≡ []) × (result.0 ≡ 0) × (tsp.running self.new.5 ≡ false)
+        }
+        ensures monotone { self.old.5.complete ≡ true → self.new.5.complete ≡ true }
+        ensures validated { tlss.VTime now self.old.1 self.new.1 }
+        ensures fresh {
+            self.old.0 ≡ false → self.new.0 ≡ true → tsp.running self.new.5 ≡ true
+            → tlss.FreshRead self.new.5 self.new.1
+        }
+        ensures kept { (f : tsp.Facts) → self.old.3 ≡ Some f → self.new.3 ≡ Some f }
+        // A step can deliver AppData only when we already held this server's facts.
+        ensures order { (tlss.apps result.1 ≡ 0) ⊎ ((f : tsp.Facts) × (self.old.3 ≡ Some f)) }
+        ensures extends { tlss.Extends self.old.1 self.new.1 }
+        ensures same_log { self.new.4 ≡ self.old.4 }
+    {
+        let TStep { consumed, actions } = self.tls.step(ev, now);
+        let (out, got) = filter_actions(actions);
+        let completed = got.is_some();
+        if completed {
+            self.hcs = self.hcs + 1;
+        }
+        if self.facts.is_none() {
+            self.facts = got;
+        }
+        (consumed, out, completed)
+    }
+
+    /// The kept facts of this engine's completion, if it completed.
+    #[total]
+    pub fn facts(&self) -> &Option<HandshakeFacts>
+        ensures { result.now ≡ self.now.3 }
+        ensures history { (f : tsp.Facts) → result.now ≡ Some f → tlss.Pm self.now.1 f }
+    {
+        &self.facts
+    }
+
+    /// The invariant, for callers' proofs.
+    #[total]
+    pub fn run(&self)
+        ensures run { specs.ServerRun self.now.0 self.now.1 self.now.2 self.now.3 }
+        ensures owner { specs.ServerOwner self.now.1 self.now.4 }
+        ensures history { sess.Reach (self.now.5, self.now.1, self.now.8, self.now.3, self.now.6, self.now.7) }
+    {
+        let ServerTls { tls, hcs, facts, log_id } = self;
+    }
+
+    /// Offer the next response chunk only after this server has completed.
+    #[partial]
+    pub fn send(&mut self, write: &mut ServerWrite, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures frame {
+            (tlss.appdata acts.new ≡ tlss.appdata acts.old)
+              × (tsp.running self.old.5 ≡ false → tsp.running self.new.5 ≡ false)
+              × (self.old.5.complete ≡ true → self.new.5.complete ≡ true)
+              × (tsp.running self.new.5 ≡ true
+                 → (self.new.5.read ≡ self.old.5.read) × (tlss.mphase self.new.1 ≡ tlss.mphase self.old.1))
+        }
+        ensures extends { tlss.Extends self.old.1 self.new.1 }
+        ensures same_log { self.new.4 ≡ self.old.4 }
+        ensures kept { self.new.3 ≡ self.old.3 }
+        ensures waiting {
+            self.old.3 ≡ None → (result ≡ specs.Idle) × (self.new ≡ self.old)
+              × (write.new ≡ write.old) × (acts.new ≡ acts.old)
+        }
+        ensures counted { self.old.7 ≡ length write.old.sent % tlss.WRAP → self.new.7 ≡ length write.new.sent % tlss.WRAP }
+        ensures sealed {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st → tsp.running self.new.5 ≡ true
+            → tlss.Sealed self.old.5 (take k write.old.http.out) self.new.5
+        }
+        ensures accepted {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
+            → (0 < k) × (k ≡ min (length write.old.http.out) specs.SEND_CHUNK)
+              × (write.new.sent ≡ write.old.sent ++ take k write.old.http.out)
+              × ((write.new.http, st) ≡ eng.server_step write.old.http (eng.SWritten k))
+              × (write.new.auth ≡ write.old.auth) × (write.new.date ≡ write.old.date) × (write.new.method ≡ write.old.method)
+              × (write.new.resp ≡ write.old.resp) × (write.new.admitted ≡ write.old.admitted)
+        }
+    {
+        match &self.facts {
+            Some(f) => write.send(&mut self.tls, f, acts, now),
+            None => Sent::Idle,
+        }
+    }
+
+    /// E's own error responses pass through the same completion gate.
+    #[partial]
+    pub fn send_error(&mut self, http: &mut HServer, sent: &mut Vec<u8>, acts: &mut Vec<TlsAction>, now: u64) -> Sent
+        ensures frame {
+            (tlss.appdata acts.new ≡ tlss.appdata acts.old)
+              × (tsp.running self.old.5 ≡ false → tsp.running self.new.5 ≡ false)
+              × (self.old.5.complete ≡ true → self.new.5.complete ≡ true)
+              × (tsp.running self.new.5 ≡ true
+                 → (self.new.5.read ≡ self.old.5.read) × (tlss.mphase self.new.1 ≡ tlss.mphase self.old.1))
+        }
+        ensures extends { tlss.Extends self.old.1 self.new.1 }
+        ensures same_log { self.new.4 ≡ self.old.4 }
+        ensures kept { self.new.3 ≡ self.old.3 }
+        ensures waiting {
+            self.old.3 ≡ None → (result ≡ specs.Idle) × (self.new ≡ self.old)
+              × (http.new ≡ http.old) × (sent.new ≡ sent.old) × (acts.new ≡ acts.old)
+        }
+        ensures counted { self.old.7 ≡ length sent.old % tlss.WRAP → self.new.7 ≡ length sent.new % tlss.WRAP }
+        ensures sealed {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st → tsp.running self.new.5 ≡ true
+            → tlss.Sealed self.old.5 (take k http.old.out) self.new.5
+        }
+        ensures accepted {
+            (k : ℕ) (st : eng.Step) → result ≡ specs.Accepted k st
+            → (0 < k) × (k ≡ min (length http.old.out) specs.SEND_CHUNK)
+              × (sent.new ≡ sent.old ++ take k http.old.out)
+              × ((http.new, st) ≡ eng.server_step http.old (eng.SWritten k))
+        }
+    {
+        match &self.facts {
+            Some(f) => server_send(http, &mut self.tls, f, sent, acts, now),
+            None => Sent::Idle,
+        }
+    }
+
+    /// Finish the engine, returning its configuration and exactly the facts
+    /// observable on this connection before retirement.
+    #[partial]
+    pub fn retire(self) -> (ServerConfig, Option<HandshakeFacts>)
+        ensures config { tlss.CfgIs self.1 result.0 }
+        ensures kept { result.1 ≡ self.3 }
+        ensures history { (f : tsp.Facts) → result.1 ≡ Some f → tlss.Pm self.1 f }
+    {
+        let ServerTls { tls, hcs, facts, log_id } = self;
+        (tls.retire(), facts)
+    }
+
+    #[total]
+    pub fn output(&self) -> &[u8]
+        ensures { result.now ≡ self.now.5.queue }
+    {
+        self.tls.output()
+    }
+
+    /// Read-only access for the driver's public observations.
+    #[total]
+    pub fn engine(&self) -> &TServer {
+        &self.tls
+    }
+
+    #[total]
+    pub fn log(&self) -> &CryptoLog
+        ensures { result.now ≡ tlss.mlog self.now.1 }
+    {
+        self.tls.log()
+    }
 }
 
 // ---- D2's client engine, folded
@@ -1247,9 +1457,45 @@ impl ClientTls {
     }
 }
 
-/// One NetInput while the server reads a request. The connection supplies
-/// the facts retained from the preceding handshake. A step completing the
-/// handshake has no AppData (D2's order clause).
+impl ServerTls {
+    /// One NetInput while reading a request. Supply only this server's
+    /// retained facts to the reader, and return the completion flag to the driver.
+    #[partial]
+    pub fn input(&mut self, reader: &mut Reader, bytes: &[u8], now: u64) -> (usize, Vec<(TlsAction, Receipt)>, bool)
+        ensures recorded {
+            hist.Recorded (tlss.ENetInput bytes.now) self.old.5 self.old.1 self.old.8 self.new.5 self.new.1 self.new.8
+                result.0 (adm.actions result.1) self.old.3 self.new.3 result.2
+        }
+        ensures consumed { result.0 ≤ length bytes.now }
+        ensures admitted {
+            tlss.Admits self.old.5 self.old.1 self.new.5 self.new.1 [] (adm.actions result.1) result.0 bytes.now
+        }
+        ensures received { self.new.6 ≡ (self.old.6 + length (tlss.appdata (adm.actions result.1))) % tlss.WRAP }
+        ensures dead {
+            tsp.running self.old.5 ≡ false
+            → (tlss.appdata (adm.actions result.1) ≡ []) × (result.0 ≡ 0) × (tsp.running self.new.5 ≡ false)
+        }
+        ensures monotone { self.old.5.complete ≡ true → self.new.5.complete ≡ true }
+        ensures extends { tlss.Extends self.old.1 self.new.1 }
+        ensures same_log { self.new.4 ≡ self.old.4 }
+        ensures kept { (f : tsp.Facts) → self.old.3 ≡ Some f → self.new.3 ≡ Some f }
+        ensures order { (tlss.apps (adm.actions result.1) ≡ 0) ⊎ ((f : tsp.Facts) × (self.old.3 ≡ Some f)) }
+        ensures fresh {
+            self.old.0 ≡ false → self.new.0 ≡ true → tsp.running self.new.5 ≡ true
+            → tlss.FreshRead self.new.5 self.new.1
+        }
+        ensures folded {
+            (live : Bool) × adm.Batch self.new.3 reader.old (adm.reading reader.old) result.1 reader.new live
+        }
+    {
+        let (consumed, actions, done) = self.step(TlsEvent::NetInput(bytes), now);
+        let (batch, live) = reader.receive(self.facts(), actions);
+        (consumed, batch, done)
+    }
+}
+
+/// Low-level input for callers supplying a raw server and its facts.
+/// `Conn` uses `ServerTls::input` to bind these facts to the owned engine.
 #[partial]
 pub fn server_input(tls: &mut TServer, hs: &Option<HandshakeFacts>, reader: &mut Reader, bytes: &[u8], now: u64)
     -> (usize, Vec<(TlsAction, Receipt)>, bool)

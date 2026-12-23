@@ -1,0 +1,18 @@
+-- The completion fold in Run works for either role. For S, Pm gives
+-- SFacts2 over the server's configuration, log and transcript.
+from RattleGenerated.Prelude use Bool, Option, ℕ, ◌≡◌
+from Rattle.tls_engine.types use C, Machine, S
+from Rattle.tls_engine.specs use Extends
+from Rattle.tls_engine_spec.specs.Conn use Facts
+from Rattle.cat_https.specs.Run use ClientRun
+
+abbrev pub ServerRun : Bool → Machine → ℕ → Option Facts → Type 0
+ServerRun complete m n fo = ClientRun complete m n fo
+
+abbrev pub ServerOwner : Machine → ℕ → Type 0
+ServerOwner m id = elim m [ C c ↦ ⊥ | S s ↦ s.log.id ≡ id ]
+
+pub server-owner-ext : (m m' : Machine) (id : ℕ) → Extends m m' → ServerOwner m id → ServerOwner m' id
+server-owner-ext (S s) (S t) id e h = grind (e.1, h)
+server-owner-ext (S s) (C c) id e h = absurd e
+server-owner-ext (C c) m' id e h = absurd h

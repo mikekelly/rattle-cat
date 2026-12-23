@@ -4,11 +4,11 @@ from RattleGenerated.Prelude use Bool, List, Option, Some, None, true, false, �
 from std.Path use ap, refl, subst, sym, ◌∙◌
 from std.List use append-nil, append_assoc
 from Rattle.tls_engine_spec.specs.Conn use Action, Conn, Facts, running, write_open
-from Rattle.tls_engine.types use Machine
-from Rattle.tls_engine.specs use Event, EAppSend, EvTrace, Once, EvAdmits, Consumes, Extends, AppOrd,
+from Rattle.tls_engine.types use Machine, ClientConfig, ServerConfig, C, S
+from Rattle.tls_engine.specs use CfgIs, CCfgIs, Event, EAppSend, EvTrace, Once, EvAdmits, Consumes, Extends, AppOrd,
     EvSends, FreshRead, AllDone, Pm, VTime, sent_by, appdata, WRAP, mphase
 from Rattle.tls_accept_spec.specs.Accept use AwaitServerHello, AwaitClientHello
-from Rattle.tls_engine.specs.Lemmas.Wire use TraceRun, trace-actions
+from Rattle.tls_engine.specs.Lemmas.Wire use TraceRun, trace-actions, Initial
 from Rattle.tls_engine.specs.Lemmas.Hist use Run3, AdmRun
 from Rattle.cat_https.specs.Run use first_hc, keep_hc
 
@@ -51,7 +51,15 @@ snoc s (e ∷ ts) d t final pre step eq =
 
 abbrev pub Start : Conn → Machine → Type 0
 Start c m = (c.complete ≡ false) × (c.read ≡ None)
-    × ((mphase m ≡ AwaitServerHello) ⊎ (mphase m ≡ AwaitClientHello))
+    × Initial m
+
+pub client-start : (m : Machine) (k : ClientConfig) → CCfgIs m k → mphase m ≡ AwaitServerHello → Initial m
+client-start (C c) k cfg ph = ph
+client-start (S s) k cfg ph = absurd cfg
+
+pub server-start : (m : Machine) (k : ServerConfig) → CfgIs m k → mphase m ≡ AwaitClientHello → Initial m
+server-start (C c) k cfg ph = absurd cfg
+server-start (S s) k cfg ph = ph
 
 abbrev pub Reach : Snap → Type 0
 Reach s = (c : Conn) × (m : Machine) × (ts : TraceRun) × Start c m × Steps (c, m, [], None, 0, 0) ts s

@@ -30,9 +30,13 @@ join-first None (AppEof x ∷ xs) ys = join-first None xs ys
 join-first None (Fail n ∷ xs) ys = join-first None xs ys
 join-first None (Close ∷ xs) ys = join-first None xs ys
 
+keep-empty : (f : Option Facts) → f ≡ keep_hc f None
+keep-empty None = refl
+keep-empty (Some f) = refl
+
 pub held : (s : Snap) (ts : TraceRun) (d : Snap) → Steps s ts d
     → d.3 ≡ keep_hc s.3 (first_hc (trace-actions ts))
-held s [] d h = rw h (elim s.3 [ None ↦ refl | Some f ↦ refl ])
+held s [] d h = rw h (keep-empty s.3)
 held s (t ∷ ts) d h = held (advance s t) ts d h.1 ∙ join-first s.3 t.5 (trace-actions ts)
 
 pub same-engine : (s : Snap) (ts : TraceRun) (d : Snap) → Steps s ts d → Extends s.1 d.1
