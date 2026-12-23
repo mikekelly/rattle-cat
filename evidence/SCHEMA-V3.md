@@ -20,7 +20,7 @@ give these implications on success.
 | Item | Function | What success establishes |
 |---|---|---|
 | `ca:http_server`, `enroll:http_server_origin` | `ServerWrite::responded` | The admitted bytes complete a request of the dispatched method. The HTTP server is closed and TLS accepted the complete response queue, exactly the intended serialization. |
-| `enroll:http_client` | `ClientRead::answer` | TLS accepted the whole submitted request. The HTTP client is done and the parser reads the returned response from the admitted stream. |
+| `enroll:http_client` | `ClientRead::answer` | TLS accepted the complete encoding of a submitted request of the given method. The HTTP client is done and the parser reads the returned response from the admitted stream. |
 | `enroll:health` | `ClientRead::health` | The same client guarantees hold and the response has status 200 and body `specs.HEALTH_BODY`. |
 
 For items reported by an attested owner, [the launcher](../acceptance/run.py) sets

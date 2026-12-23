@@ -13,6 +13,7 @@ hypotheses, **Reviewed**, **Tested only** and **Open**.
 proofs recorded in [PROOFS.md](PROOFS.md) §F.1, rounds six to nine. The 21 December 2026
 gate at `4104c40` used rattle-http1 `035478d` and rattle-tls `d565eac`. The 23 December gate
 at `aa21c53` passed with rattle-tls `d92678e` and rattle-mldsa `6982375`.
+The later gate at `7a95078` passed again at the current pins.
 The [emitted claims](#claims-emitted-in-integration-evidence-cas-claims-record) retain the
 matrix statuses even where later proofs cover additional steps.
 
@@ -113,9 +114,8 @@ application data and accepted sends. **R-TLS-HIST** still requires the identific
 segments with the completion witness and the outbound handshake flights. **R-APP** still requires the adapter and
 drivers to associate the ordered bytes and HTTP exchange with the same connection.
 **R-POLICY** remains a hypothesis of T5-deny and I-D because the driver's reuse of the
-bootstrapped CA is established by inspection. These qualifications refine the explanations in
-the [pinned theorem](https://github.com/mikekelly/rattle-http/blob/db9a61c/docs/THEOREM.md)
-while preserving the emitted statuses and assumptions.
+bootstrapped CA is established by inspection. The [CR-13 evidence ledger](https://github.com/mikekelly/rattle-http/blob/935ce40cd5472c8e1a3879c0a9a06ccf738dc525/docs/THEOREM.md)
+records the component results while preserving the emitted statuses and assumptions.
 
 | Id | Status | Review | Hypotheses | Weakest link |
 |---|---|---|---|---|

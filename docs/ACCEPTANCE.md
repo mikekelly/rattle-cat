@@ -146,9 +146,9 @@ says about itself.
   needs each required non-adapter item `checked` and each required adapter item
   `tested_adapter`; the summary prints the two counts on separate lines.
 - **Four checked HTTPS observations** (`cases.HTTPS_PROVED_ITEMS`, HANDOFF item 8).
-  This repository calls the split CR-13 (a). The pinned hub theorem at `db9a61c` still
-  describes the previous classification in which all six HTTPS and socket items were
-  adapter observations. The launcher's current split follows these local contracts.
+  [CR-13 (a)](https://github.com/mikekelly/rattle-http/blob/935ce40cd5472c8e1a3879c0a9a06ccf738dc525/docs/WORKSTREAMS.md)
+  records the current split. The shared crate and PROFILE checkout at `db9a61c` predates
+  this documentation change. The observations have these local contracts.
   - For `ca:http_server` and `enroll:http_server_origin`, a true `ServerWrite::responded`
     means the server is `Closed`. The bytes acknowledged after TLS consumed them equal
     both the full response queue and the serialization of the supplied response. The

@@ -46,6 +46,21 @@ python3 -I app/https/check/run.py       # the HTTPS adapter's checks
   - a rattle-http checkout at exactly the `rattle_http_shared` pin, for `docs/PROFILE.md`;
   - OpenSSL 3.5.5.
 
+### Gate with the published TLS and ML-DSA proofs, 23 December 2026
+
+At [`7a95078`](https://github.com/mikekelly/rattle-cat/commit/7a950787720672963852f5cff30d10b5f2831150),
+the command gate passed all three scenarios using the [current pins](REPRODUCING.md#library-pins).
+This run took both rattle-tls `5427985` and rattle-mldsa `eac8947` from their
+published Git commits. The shared crate and PROFILE revision 7 remained at `db9a61c`.
+The manifest attested both drivers and confinement passed. All executable hashes and
+case counts match the tables immediately below. The module file now has SHA-256
+`187d11fe277fa0b1f9d97e9d93e47bfea2c7aed2c9205bd06afbd4fefea45545`.
+The lockfile is unchanged. The local archive is `acceptance/archive/2026-12-23T061253Z`.
+
+The same supporting suites passed again, including the 173 harness tests, 13 HTTPS
+checks, 80 matching mutation patches and the OpenSSL mixed-chain check. The three
+fixture cases passed their traces and were refused integration credit as expected.
+
 ### Gate with the merged libraries, 23 December 2026
 
 At `aa21c53`, the CA and enrolment client passed all three cases on the

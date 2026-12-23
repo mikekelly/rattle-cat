@@ -31,9 +31,9 @@ The launcher checks the `ca` and `enroll` executables against the trusted build 
 three scenarios and checks their schema-v3 evidence. Each emitted claim must match the
 [claims matrix](acceptance/claims-matrix.json) in status, review and hypotheses.
 
-**Recorded gate on 23 December 2026.** All three scenarios passed at `aa21c53` with
-rattle-tls `d92678e` and rattle-mldsa `6982375`. The [current pins](docs/REPRODUCING.md#library-pins)
-advance those libraries to `5427985` and `eac8947` respectively.
+**Recorded gate on 23 December 2026.** All three scenarios passed at `7a95078` with
+the [published library pins](docs/REPRODUCING.md#library-pins), including rattle-tls
+`5427985` and rattle-mldsa `eac8947`.
 [HANDOFF.md](docs/HANDOFF.md) records the inputs and executable hashes for each run.
 
 | Case | Checked items | Tested socket observations | External checks |
@@ -71,7 +71,7 @@ the origin on success and the downloaded chain whenever one was issued.
   [REVIEWS.md](docs/REVIEWS.md) and [HANDOFF.md](docs/HANDOFF.md) record the responses.
   The review identifier in evidence refers to that historical review.
 
-The [assumption ledger](https://github.com/mikekelly/rattle-http/blob/db9a61c/docs/THEOREM.md)
+The [assumption ledger](https://github.com/mikekelly/rattle-http/blob/935ce40cd5472c8e1a3879c0a9a06ccf738dc525/docs/THEOREM.md)
 retains three implementation refinements. **R-TLS-HIST** includes the link between consumed
 handshake records and the transcript. **R-APP** requires the connection's authenticated bytes
 and HTTP exchanges to correspond in order. **R-POLICY** conditions T5-deny and I-D. Policy
