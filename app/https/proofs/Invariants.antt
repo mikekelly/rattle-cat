@@ -2,20 +2,21 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.cat_https.crate.given use impl-ClientRead-send-given, impl-ServerWrite-send-given, server_send-given
-from Rattle.cat_https.crate.given use impl-ClientTls-step-given, impl-Reader-receive-given
+from Rattle.cat_https.crate.given use filter_actions-given, impl-Reader-receive-given
 from Rattle.cat_https.specs.Admission use Batch, actions, reading
 from Rattle.cat_https.specs.Run use first_hc
+from Rattle.cat_https.specs.History use filtered
 from Rattle.tls_engine_spec.specs.Conn use Action
 from Rattle.tls_engine.specs use apps, appdata
 from RattleGenerated.Prelude use List, ◌++◌, ◌≡◌
 
--- `ClientTls::step`'s loop: the actions taken so far, p, are a prefix of the step's actions, and
+-- `filter_actions`'s loop: the actions taken so far, p, are a prefix of the step's actions, and
 -- `got` is the first completion among them, and `out` holds exactly their AppData (only the
 -- completion is taken out).
-abbrev pub impl-ClientTls-step {𝓁} : impl-ClientTls-step-given {𝓁, _}
-impl-ClientTls-step = record {
+abbrev pub filter_actions {𝓁} : filter_actions-given {𝓁, _}
+filter_actions = record {
   acts = λ now. (p : List Action) × (now.rest-initial ≡ p ++ now.rest) × (now.got ≡ first_hc p)
-      × (apps now.out ≡ apps p) × (appdata now.out ≡ appdata p);
+      × (apps now.out ≡ apps p) × (appdata now.out ≡ appdata p) × (now.out ≡ filtered p);
 }
 
 abbrev pub impl-Reader-receive {𝓁} : impl-Reader-receive-given {𝓁, _}

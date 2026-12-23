@@ -23,7 +23,8 @@ from Rattle.rfc9112theorems.specs.Lemmas.RoundTrip use same-eq
 from Rattle.rfc9112theorems.specs.Lemmas.Loop use client-reads-ack, client-reads-input, server-reads-input
 from Rattle.cat_https.specs.Model use SAgree, CAgree, SWrites, HEALTH_BODY
 from Rattle.cat_https.specs.Feed use client_after-out, reads-done-out, writes-ack, writes-closed, writes-respond
-from Rattle.cat_https.crate.needs use impl-ClientTls-step-acts-preserved-goal, impl-ClientTls-step-invariant_of-self-goal, impl-ClientTls-send-invariant_of-self-goal
+from Rattle.cat_https.crate.needs use filter_actions-acts-preserved-goal, impl-ClientTls-step-invariant_of-self-goal, impl-ClientTls-send-invariant_of-self-goal
+from Rattle.cat_https.specs.History use filtered, filtered-app, present
 from Rattle.cat_https.specs.Run use ClientRun, first_hc, next_hc, first_hc-snoc, head-split, next_hc-keep, first-none, first-some, opt-split, run-step, count_hc, keep_hc, owner-ext
 from Rattle.tls_engine.specs.Lemmas.Run use pm-grow, apps-app
 from Rattle.tls_engine.specs use apps, appdata
@@ -203,15 +204,15 @@ impl-ClientRead-health-returns-clause-health known e =
   | inr way ↦ absurd (cc (sym way.value-is ∙ e))
   ]
 
-pub impl-ClientTls-step-acts-preserved {𝓁} : impl-ClientTls-step-acts-preserved-goal {𝓁}
-impl-ClientTls-step-acts-preserved known =
+pub filter_actions-acts-preserved {𝓁} : filter_actions-acts-preserved-goal {𝓁}
+filter_actions-acts-preserved known =
   let inv = known.acts.invariant in
   let p = inv.0 in
   let a = known.remove-a.result in
   let hd = head-split known.acts.rest a known.remove-a.ensures.value in
   let rn : known.borrow-remove.new ≡ drop 1 known.acts.rest = grind (known.remove-a.ensures.rest) in
   let sp : known.acts.rest ≡ a ∷ known.borrow-remove.new = grind (hd, rn) in
-  let e1 : known.step-consumed.result.actions ≡ (p ++ [ a ]) ++ known.borrow-remove.new =
+  let e1 : known.args.actions ≡ (p ++ [ a ]) ++ known.borrow-remove.new =
     grind (inv.1, sp, append_assoc p [ a ] known.borrow-remove.new) in
   let snoc = first_hc-snoc p a in
   let og = opt-split known.acts.got in
@@ -251,33 +252,41 @@ impl-ClientTls-step-acts-preserved known =
     | inr (inr (inr (inr (inr (inl w))))) ↦ grind (ap2, inv.4, w.out-is, w.push-in-Close.ensures.value, appdata-app known.acts.out [ a ], w.in-Close.is)
     | inr (inr (inr (inr (inr (inr w))))) ↦ grind (ap2, inv.4, w.out-is, w.push-in-Fail.ensures.value, appdata-app known.acts.out [ a ], w.in-Fail.is)
     ] in
-  (p ++ [ a ], e1, e2, e3, e4)
+  let ap3 = filtered-app p [ a ] in
+  let e5 : known.match-a.out ≡ filtered (p ++ [ a ]) =
+    elim known.match-a.branch [
+      inl w ↦ grind (ap3, inv.5, w.out-is, w.in-HandshakeComplete.is, append-nil)
+    | inr (inl w) ↦ grind (ap3, inv.5, w.out-is, w.push.ensures.value, w.in-NeedInput.is)
+    | inr (inr (inl w)) ↦ grind (ap3, inv.5, w.out-is, w.push-in-NetWrite.ensures.value, w.in-NetWrite.is)
+    | inr (inr (inr (inl w))) ↦ grind (ap3, inv.5, w.out-is, w.push-in-AppData.ensures.value, w.in-AppData.is)
+    | inr (inr (inr (inr (inl w)))) ↦ grind (ap3, inv.5, w.out-is, w.push-in-AppEof.ensures.value, w.in-AppEof.is)
+    | inr (inr (inr (inr (inr (inl w))))) ↦ grind (ap3, inv.5, w.out-is, w.push-in-Close.ensures.value, w.in-Close.is)
+    | inr (inr (inr (inr (inr (inr w))))) ↦ grind (ap3, inv.5, w.out-is, w.push-in-Fail.ensures.value, w.in-Fail.is)
+    ] in
+  (p ++ [ a ], e1, e2, e3, e4, e5)
 
 pub impl-ClientTls-step-invariant_of-self {𝓁} : impl-ClientTls-step-invariant_of-self-goal {𝓁}
 impl-ClientTls-step-invariant_of-self known =
   let inv0 = known.invariant_of-self.run in
-  let li = known.acts.invariant in
-  let empty : known.acts.rest ≡ [] = grind (known.acts-test.is, known.len.ensures.value) in
-  let pall : known.step-consumed.result.actions ≡ li.0 = grind (li.1, empty, append-nil li.0) in
-  let gotf : known.acts.got ≡ first_hc known.step-consumed.result.actions = grind (li.2, pall) in
+  let gotf = known.filter_actions-out.ensures.value.3 in
   let ens = known.step-consumed.ensures in
   let rs = run-step known.fields_of-self.tls.e.conn.complete known.borrow-step.new.e.conn.complete
              known.fields_of-self.tls.e.m known.borrow-step.new.e.m known.fields_of-self.hcs known.fields_of-self.facts
              known.step-consumed.result.actions inv0 ens.extends ens.history ens.once in
-  let og = opt-split known.acts.got in
+  let og = opt-split known.filter_actions-out.result.1 in
   let of = opt-split known.fields_of-self.facts in
   let hn : known.if-done.self-hcs ≡ known.fields_of-self.hcs + count_hc (first_hc known.step-consumed.result.actions) =
     elim known.if-done.branch [
       inl w ↦ grind (w.if-done.is, w.self-hcs-is, known.is_some-done.ensures.value, gotf, og)
     | inr w ↦ grind (w.if-done.is, w.self-hcs-is, known.is_some-done.ensures.value, gotf, og)
     ] in
-  let hf : known.if-is_none-2.self-facts ≡ keep_hc known.fields_of-self.facts (first_hc known.step-consumed.result.actions) =
-    elim known.if-is_none-2.branch [
+  let hf : known.if-is_none.self-facts ≡ keep_hc known.fields_of-self.facts (first_hc known.step-consumed.result.actions) =
+    elim known.if-is_none.branch [
       inl w ↦ grind (w.if-is_none-2.is, w.self-facts-is, known.is_none-2.ensures.value, gotf, of)
     | inr w ↦ grind (w.if-is_none-2.is, w.self-facts-is, known.is_none-2.ensures.value, gotf, of)
     ] in
   record { run =
-    subst (λ x. ClientRun known.borrow-step.new.e.conn.complete known.borrow-step.new.e.m x known.if-is_none-2.self-facts) (sym hn)
+    subst (λ x. ClientRun known.borrow-step.new.e.conn.complete known.borrow-step.new.e.m x known.if-is_none.self-facts) (sym hn)
       (subst (λ y. ClientRun known.borrow-step.new.e.conn.complete known.borrow-step.new.e.m (known.fields_of-self.hcs + count_hc (first_hc known.step-consumed.result.actions)) y) (sym hf) rs);
     owner = owner-ext known.fields_of-self.tls.e.m known.borrow-step.new.e.m known.fields_of-self.log_id ens.extends known.invariant_of-self.owner }
 

@@ -76,6 +76,8 @@ use tls_engine::{
 
 ghost { use Rattle.rfc9112.specs.Engine as eng };
 ghost { use Rattle.cat_https.specs.Admission as adm };
+ghost { use Rattle.cat_https.specs.History as hist };
+ghost { use Rattle.tls_accept_spec.specs.Accept as acc };
 ghost { use Rattle.rfc9112theorems.specs.Lemmas.Respond as resp };
 ghost { use Rattle.rfc9112.specs.Encode as enc };
 ghost { use Rattle.rfc9112.specs.Message as msg };
@@ -665,8 +667,38 @@ pub struct ClientTls {
 // Keep the first five projections of ClientRun's model stable. The final three
 // expose the underlying connection, received byte count and accepted byte count.
 impl Model for ClientTls {
-    ghost Value = { Bool × tlstypes.Machine × ℕ × Option tsp.Facts × ℕ × tsp.Conn × ℕ × ℕ };
-    ghost ClientTls = { λ tls hcs facts log_id. (tls.e.conn.complete, tls.e.m, hcs, facts, log_id, tls.e.conn, tls.e.rx, tls.e.tx) };
+    ghost Value = { Bool × tlstypes.Machine × ℕ × Option tsp.Facts × ℕ × tsp.Conn × ℕ × ℕ × List ℕ };
+    ghost ClientTls = { λ tls hcs facts log_id. (tls.e.conn.complete, tls.e.m, hcs, facts, log_id, tls.e.conn, tls.e.rx, tls.e.tx, tls.e.reasm) };
+}
+
+/// Take the first completion for the TLS owner, keeping every other
+/// kind of action in the exact order in which the engine returned it.
+fn filter_actions(actions: Vec<TlsAction>) -> (Vec<TlsAction>, Option<HandshakeFacts>)
+    ensures {
+        (result.0 ≡ hist.filtered actions) × (tlss.apps result.0 ≡ tlss.apps actions)
+          × (tlss.appdata result.0 ≡ tlss.appdata actions) × (result.1 ≡ specs.first_hc actions)
+    }
+{
+    let mut rest = actions;
+    let mut out: Vec<TlsAction> = Vec::new();
+    let mut got: Option<HandshakeFacts> = None;
+    'acts: while rest.len() > 0 {
+        let a = rest.remove(0);
+        match a {
+            TlsAction::HandshakeComplete(f) => {
+                if got.is_none() {
+                    got = Some(f);
+                }
+            }
+            TlsAction::NeedInput => out.push(TlsAction::NeedInput),
+            TlsAction::NetWrite(n) => out.push(TlsAction::NetWrite(n)),
+            TlsAction::AppData(d) => out.push(TlsAction::AppData(d)),
+            TlsAction::AppEof { close_notify } => out.push(TlsAction::AppEof { close_notify }),
+            TlsAction::Close => out.push(TlsAction::Close),
+            TlsAction::Fail(x) => out.push(TlsAction::Fail(x)),
+        }
+    }
+    (out, got)
 }
 
 impl ClientTls {
@@ -678,6 +710,9 @@ impl ClientTls {
         // log's identity; with every later step's `extends`, the configuration and log identity
         // of every later state.
         ensures config { tlss.CCfgIs result.1 cfg }
+        ensures wire_start {
+            (tlss.mphase result.1 ≡ acc.AwaitServerHello) × (result.8 ≡ []) × (result.5.read ≡ None)
+        }
         ensures fresh { (result.6 ≡ 0) × (result.7 ≡ 0) }
         ensures log { (result.4 ≡ log.id) × (result.0 ≡ false) }
     {
@@ -692,6 +727,10 @@ impl ClientTls {
     pub fn step(&mut self, ev: TlsEvent, now: u64) -> (usize, Vec<TlsAction>, bool)
         // Filtering HandshakeComplete preserves every AppData byte and the TLS read epoch.
         ensures consumed { tlss.Consumes ev result.0 }
+        ensures recorded {
+            hist.Recorded ev self.old.5 self.old.1 self.old.8 self.new.5 self.new.1 self.new.8
+                result.0 result.1 self.old.3 self.new.3 result.2
+        }
         ensures received { self.new.6 ≡ (self.old.6 + length (tlss.appdata result.1)) % tlss.WRAP }
         ensures sent { self.new.7 ≡ (self.old.7 + tlss.sent_by ev result.0) % tlss.WRAP }
         ensures admitted { tlss.EvAdmits ev self.old.5 self.old.1 self.new.5 self.new.1 [] result.1 result.0 }
@@ -716,25 +755,7 @@ impl ClientTls {
         ensures same_log { self.new.4 ≡ self.old.4 }
     {
         let TStep { consumed, actions } = self.tls.step(ev, now);
-        let mut rest = actions;
-        let mut out: Vec<TlsAction> = Vec::new();
-        let mut got: Option<HandshakeFacts> = None;
-        'acts: while rest.len() > 0 {
-            let a = rest.remove(0);
-            match a {
-                TlsAction::HandshakeComplete(f) => {
-                    if got.is_none() {
-                        got = Some(f);
-                    }
-                }
-                TlsAction::NeedInput => out.push(TlsAction::NeedInput),
-                TlsAction::NetWrite(n) => out.push(TlsAction::NetWrite(n)),
-                TlsAction::AppData(d) => out.push(TlsAction::AppData(d)),
-                TlsAction::AppEof { close_notify } => out.push(TlsAction::AppEof { close_notify }),
-                TlsAction::Close => out.push(TlsAction::Close),
-                TlsAction::Fail(x) => out.push(TlsAction::Fail(x)),
-            }
-        }
+        let (out, got) = filter_actions(actions);
         let done = got.is_some();
         if done {
             self.hcs = self.hcs + 1;
@@ -1187,6 +1208,10 @@ impl ClientTls {
     /// completion facts. The returned receipts describe every HTTP input.
     #[partial]
     pub fn input(&mut self, reader: &mut Reader, bytes: &[u8], now: u64) -> (usize, Vec<(TlsAction, Receipt)>, bool)
+        ensures recorded {
+            hist.Recorded (tlss.ENetInput bytes.now) self.old.5 self.old.1 self.old.8 self.new.5 self.new.1 self.new.8
+                result.0 (adm.actions result.1) self.old.3 self.new.3 result.2
+        }
         ensures consumed { result.0 ≤ length bytes.now }
         ensures admitted {
             tlss.Admits self.old.5 self.old.1 self.new.5 self.new.1 [] (adm.actions result.1) result.0 bytes.now

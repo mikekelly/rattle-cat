@@ -1,0 +1,41 @@
+-- Remove only the TLS completion. Keep the unfiltered actions for D2's
+-- handshake run theorems.
+from RattleGenerated.Prelude use Bool, List, Option, Some, None, true, false, ℕ, [], ◌∷◌, ◌++◌, ◌≡◌
+from std.Path use ap, refl
+from Rattle.tls_engine_spec.specs.Conn use Action, AppData, AppEof, Close, Conn, Facts, Fail, HandshakeComplete, NeedInput, NetWrite
+from Rattle.tls_engine.types use Machine
+from Rattle.tls_engine.specs use Event, EvTrace, Once
+from Rattle.cat_https.specs.Run use first_hc, keep_hc
+
+abbrev pub filtered : List Action → List Action
+filtered [] = []
+filtered (HandshakeComplete f ∷ rest) = filtered rest
+filtered (NeedInput ∷ rest) = NeedInput ∷ filtered rest
+filtered (NetWrite n ∷ rest) = NetWrite n ∷ filtered rest
+filtered (AppData d ∷ rest) = AppData d ∷ filtered rest
+filtered (AppEof x ∷ rest) = AppEof x ∷ filtered rest
+filtered (Fail n ∷ rest) = Fail n ∷ filtered rest
+filtered (Close ∷ rest) = Close ∷ filtered rest
+
+pub filtered-app : (a b : List Action) → filtered (a ++ b) ≡ filtered a ++ filtered b
+filtered-app [] b = refl
+filtered-app (HandshakeComplete f ∷ rest) b = filtered-app rest b
+filtered-app (NeedInput ∷ rest) b = ap (λ r. NeedInput ∷ r) (filtered-app rest b)
+filtered-app (NetWrite n ∷ rest) b = ap (λ r. NetWrite n ∷ r) (filtered-app rest b)
+filtered-app (AppData d ∷ rest) b = ap (λ r. AppData d ∷ r) (filtered-app rest b)
+filtered-app (AppEof x ∷ rest) b = ap (λ r. AppEof x ∷ r) (filtered-app rest b)
+filtered-app (Fail n ∷ rest) b = ap (λ r. Fail n ∷ r) (filtered-app rest b)
+filtered-app (Close ∷ rest) b = ap (λ r. Close ∷ r) (filtered-app rest b)
+
+abbrev pub present : Option Facts → Bool
+present None = false
+present (Some _) = true
+
+abbrev pub Recorded : Event → Conn → Machine → List ℕ → Conn → Machine → List ℕ
+    → ℕ → List Action → Option Facts → Option Facts → Bool → Type 0
+Recorded ev c m rs d n us k out hs after done =
+    (raw : List Action) × EvTrace ev c m rs d n us k [] raw
+      × Once c.complete d.complete [] raw
+      × (c.complete ≡ false → d.complete ≡ true → us ≡ [])
+      × (out ≡ filtered raw) × (after ≡ keep_hc hs (first_hc raw))
+      × (done ≡ present (first_hc raw))
