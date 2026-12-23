@@ -46,6 +46,44 @@ python3 -I app/https/check/run.py       # the HTTPS adapter's checks
   - a rattle-http checkout at exactly the `rattle_http_shared` pin, for `docs/PROFILE.md`;
   - OpenSSL 3.5.5.
 
+### Gate with owned connection histories and exact signing
+
+At [`b16d102`](https://github.com/mikekelly/rattle-cat/commit/b16d10291760a6725951e493ef09ba11063e9b4c)
+the command provider passed all three scenarios on 23 December at 14:04 UTC.
+The [root pins](REPRODUCING.md#library-pins) included TLS `567e629`,
+HTTP/1.1 `4f92740` and ML-DSA `5e0d88b`. The build used Rattle `3237c14`
+and PROFILE revision 7 at `db9a61c`. Confinement passed. Both drivers were
+attested and all three records in the local archive
+`acceptance/archive/2026-12-23T140431Z` passed `evidence/validate.py --v3`.
+
+| Case | Checked items | Tested sockets | External checks |
+|---|---:|---:|---:|
+| `success` | 28/28 | 2/2 | 5/5 |
+| `deny` | 19/19 | 2/2 | 3/3 |
+| `lost_reply` | 22/22 | 2/2 | 4/4 |
+
+| Input or executable | SHA-256 |
+|---|---|
+| `MODULE.bazel` | `ec59eb44ee8d13ce9306f665fa0755288d4689e95b1aa4442ee9d0df2b198e19` |
+| `MODULE.bazel.lock` | `19909a5786d984c335ad6d85d2fe8187a48a448b393d48d9d2b7579761d03770` |
+| `ca` | `ed0809eb9aa4f39e0e13c7d0259ef790565405582c56837b24ac448d0e085b98` |
+| `enroll` | `7056b69357531581326faf78ecc48693ee9495bf1504131472822f19d3a77279` |
+| `memrun` | `d6296aa782d292e6ee49f411bde17f572ad444253745244d7a1b636ea29beb4c` |
+| `acmecli` | `82d6c895738ae5da1f016d74f862f4371403f028248b877c210fecf41345c3b9` |
+| `https_check` | `0108896e992bc9c40c5d3045dd25eb2fe2e53fee99e4ba2d6caab98feecbca81` |
+
+All six listed targets passed. The in-memory suite passed 545 checks in
+23 scenarios with live JOSE and 529 checks in 22 scenarios with the fixture.
+The ACME suite passed 497 checks in 34 traces. The 173 harness tests, 16 HTTPS
+checks and OpenSSL mixed-chain check passed. All 100 mutation patches matched
+once. The [eleven new mutations](PROOFS.md#f1-eleventh-round-connection-history)
+were rejected in focused trials. The fixture traces earned no integration credit.
+
+The new theorem concerns the checked TLS owners and the stated buffer, reader
+and transport relations. The live Rust driver's scheduling, peer association
+and application response choice remain outside the proof. Neither the
+evidence labels nor the historical review verdicts changed.
+
 ### Gate with TLS message history, HTTP streams and ML-DSA KeyGen
 
 At [`99b1144`](https://github.com/mikekelly/rattle-cat/commit/99b114483035a9befa37219cd295e7624d93c6e8)

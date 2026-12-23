@@ -32,9 +32,9 @@ three scenarios and checks their schema-v3 evidence. Each emitted claim must mat
 [claims matrix](acceptance/claims-matrix.json) in status, review and hypotheses.
 
 **Recorded gate on 23 December 2026.** All three scenarios passed at
-[`99b1144`](https://github.com/mikekelly/rattle-cat/commit/99b114483035a9befa37219cd295e7624d93c6e8)
-with the [pins at that revision](https://github.com/mikekelly/rattle-cat/blob/99b114483035a9befa37219cd295e7624d93c6e8/MODULE.bazel), including
-TLS `0d2f9d0`, HTTP/1.1 `4f92740` and ML-DSA `4bba3e0`.
+[`b16d102`](https://github.com/mikekelly/rattle-cat/commit/b16d10291760a6725951e493ef09ba11063e9b4c)
+with the [published library pins](docs/REPRODUCING.md#library-pins), including
+TLS `567e629`, HTTP/1.1 `4f92740` and ML-DSA `5e0d88b`.
 [HANDOFF.md](docs/HANDOFF.md) records the inputs and executable hashes for each run.
 
 | Case | Checked items | Tested socket observations | External checks |
