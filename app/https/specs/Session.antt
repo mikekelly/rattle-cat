@@ -10,6 +10,7 @@ from Rattle.tls_engine.specs use Acks, EvFlight, OutStart, output, CfgIs, CCfgIs
 from Rattle.tls_accept_spec.specs.Accept use AwaitServerHello, AwaitClientHello
 from Rattle.tls_engine.specs.Lemmas.Wire use TraceRun, trace-actions, Initial
 from Rattle.tls_engine.specs.Lemmas.Hist use Run3, AdmRun
+from Rattle.cat_https.specs.History use filtered, present
 from Rattle.cat_https.specs.Run use first_hc, keep_hc
 
 -- The two counters cover all deliveries and accepted sends, even when
@@ -100,3 +101,23 @@ pub admission : (s : Snap) (ts : TraceRun) (final : Snap) → Steps s ts final
 admission s [] final h = record {}
 admission s (t ∷ ts) final h =
     (h.0.3, h.0.4, h.0.1.0, admission (advance s t) ts final h.1)
+
+-- The projection used by both wrappers' model tuples.
+abbrev pub snapshot : (Bool × Machine × ℕ × Option Facts × ℕ × Conn × ℕ × ℕ × List ℕ) → Snap
+snapshot t = (t.5, t.1, t.8, t.3, t.6, t.7)
+
+-- Expose the transition as well as reachability. A caller can extend
+-- any previously established prefix, keeping the very same initial state.
+abbrev pub Returned : Snap → Event → Snap → ℕ → List Action → Bool → Type 0
+Returned s ev d k out done =
+    (raw : List Action) × Call s (ev, k, d.0, d.1, d.2, raw)
+    × (d ≡ advance s (ev, k, d.0, d.1, d.2, raw))
+    × (out ≡ filtered raw) × (done ≡ present (first_hc raw))
+
+pub returned-snoc : (start : Snap) (ts : TraceRun) (s : Snap) (ev : Event) (d : Snap)
+    (k : ℕ) (out : List Action) (done : Bool)
+    → Steps start ts s → Returned s ev d k out done
+    → (raw : List Action) × Steps start (ts ++ [ (ev, k, d.0, d.1, d.2, raw) ]) d
+      × (out ≡ filtered raw) × (done ≡ present (first_hc raw))
+returned-snoc start ts s ev d k out done pre h =
+    (h.0, snoc start ts s (ev, k, d.0, d.1, d.2, h.0) d pre h.1 h.2, h.3, h.4)

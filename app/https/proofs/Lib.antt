@@ -1,6 +1,11 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+from Rattle.cat_https.crate.needs use impl-ServerTls-retire-returns-clause-phases-goal
+from Rattle.cat_https.crate.needs use impl-ServerTls-run-returns-clause-phases-goal
+from Rattle.cat_https.crate.needs use impl-ServerTls-step-returns-clause-transition-goal
+from Rattle.cat_https.crate.needs use impl-ClientTls-run-returns-clause-phases-goal
+from Rattle.cat_https.crate.needs use impl-ClientTls-step-returns-clause-transition-goal
 from Rattle.cat_https.crate.needs use impl-ClientTls-new-invariant_of-result-goal
 from Rattle.cat_https.crate.needs use impl-ServerTls-new-invariant_of-result-goal
 from Rattle.cat_https.crate.needs use impl-ClientTls-step-returns-clause-recorded-goal
@@ -27,6 +32,7 @@ from Rattle.rfc9112theorems.specs.Lemmas.Loop use client-reads-ack, client-reads
 from Rattle.cat_https.specs.Model use SAgree, CAgree, SWrites, HEALTH_BODY
 from Rattle.cat_https.specs.Feed use client_after-out, reads-done-out, writes-ack, writes-closed, writes-respond
 from Rattle.cat_https.crate.needs use filter_actions-acts-preserved-goal, impl-ClientTls-step-invariant_of-self-goal, impl-ClientTls-send-invariant_of-self-goal
+from Rattle.cat_https.specs.Connection use history
 from Rattle.cat_https.specs.Session use begin, extend, offer-reach, client-start, server-start
 from Rattle.cat_https.specs.History use filtered, filtered-app, present
 from Rattle.cat_https.specs.Run use ClientRun, first_hc, next_hc, first_hc-snoc, head-split, next_hc-keep, first-none, first-some, opt-split, run-step, count_hc, keep_hc, owner-ext
@@ -502,3 +508,53 @@ impl-ServerTls-new-invariant_of-result known =
         reach = rw (h.wire_start.1, h.fresh.1, h.fresh.2)
             (begin e.conn e.m (h.start.0, h.wire_start.2, init, h.outbound))
     }
+
+pub impl-ClientTls-step-returns-clause-transition {𝓁} : impl-ClientTls-step-returns-clause-transition-goal {𝓁}
+impl-ClientTls-step-returns-clause-transition known =
+  let raw = known.step-consumed.result.actions in
+  let ens = known.step-consumed.ensures in
+  let eq = known.filter_actions-out.ensures.value in
+  let of = opt-split known.fields_of-self.facts in
+  let hf : known.if-is_none.self-facts ≡ keep_hc known.fields_of-self.facts (first_hc raw) =
+    elim known.if-is_none.branch [
+      inl w ↦ grind (w.if-is_none.is, w.self-facts-is, known.is_none.ensures.value, eq.3, of)
+    | inr w ↦ grind (w.if-is_none.is, w.self-facts-is, known.is_none.ensures.value, eq.3, of)
+    ] in
+  let done : known.is_some-done.result ≡ present (first_hc raw) =
+    grind only (known.is_some-done.ensures.value, eq.3, opt-split (first_hc raw)) in
+  rw (known.fields_of-self.is, known.end-self)
+    (raw, (ens.trace, ens.once, ens.drained, ens.admitted, ens.dead, ens.fresh, ens.sends,
+           ens.consumed, ens.extends, ens.order, ens.history, (known.args.now, ens.validated),
+           ens.outbound, ens.wmono, ens.ack),
+     rw (hf, ens.received, ens.sent) refl, eq.0, done)
+
+pub impl-ClientTls-run-returns-clause-phases {𝓁} : impl-ClientTls-run-returns-clause-phases-goal {𝓁}
+impl-ClientTls-run-returns-clause-phases known =
+    rw known.fields_of-self.is (history _ known.invariant_of-self.reach)
+
+pub impl-ServerTls-step-returns-clause-transition {𝓁} : impl-ServerTls-step-returns-clause-transition-goal {𝓁}
+impl-ServerTls-step-returns-clause-transition known =
+  let raw = known.step-consumed.result.actions in
+  let ens = known.step-consumed.ensures in
+  let eq = known.filter_actions-out.ensures.value in
+  let of = opt-split known.fields_of-self.facts in
+  let hf : known.if-is_none.self-facts ≡ keep_hc known.fields_of-self.facts (first_hc raw) =
+    elim known.if-is_none.branch [
+      inl w ↦ grind (w.if-is_none.is, w.self-facts-is, known.is_none.ensures.value, eq.3, of)
+    | inr w ↦ grind (w.if-is_none.is, w.self-facts-is, known.is_none.ensures.value, eq.3, of)
+    ] in
+  let done : known.is_some-completed.result ≡ present (first_hc raw) =
+    grind only (known.is_some-completed.ensures.value, eq.3, opt-split (first_hc raw)) in
+  rw (known.fields_of-self.is, known.end-self)
+    (raw, (ens.trace, ens.once, ens.drained, ens.admitted, ens.dead, ens.fresh, ens.sends,
+           ens.consumed, ens.extends, ens.order, ens.history, (known.args.now, ens.validated),
+           ens.outbound, ens.wmono, ens.ack),
+     rw (hf, ens.received, ens.sent) refl, eq.0, done)
+
+pub impl-ServerTls-run-returns-clause-phases {𝓁} : impl-ServerTls-run-returns-clause-phases-goal {𝓁}
+impl-ServerTls-run-returns-clause-phases known =
+    rw known.fields_of-self.is (history _ known.invariant_of-self.reach)
+
+pub impl-ServerTls-retire-returns-clause-phases {𝓁} : impl-ServerTls-retire-returns-clause-phases-goal {𝓁}
+impl-ServerTls-retire-returns-clause-phases known =
+    rw known.fields_of-self.is (history _ known.invariant_of-self.reach)

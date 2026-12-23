@@ -546,6 +546,34 @@ F_BUGS_HTTPS = {
             [(F_HTTPS, "        put(sent, &chunk);\n        let st = self.http.written(k);",
                        '        acts.push(TlsAction::AppData(copy(b"x")));\n'
                        "        put(sent, &chunk);\n        let st = self.http.written(k);")]),
+    "f64": ("Forget the server's own completion at retirement",
+            [(F_HTTPS, "        (tls.retire(), facts)\n", "        (tls.retire(), None)\n")]),
+    "f65": ("Present the full network buffer again after TLS consumed a prefix",
+            [(F_HTTPS, "let ok = self.consume(k);\n        (k, actions, done, ok)\n    }\n\n"
+                       "    #[partial]\n    fn client_step(",
+                       "let ok = self.consume(0);\n        (k, actions, done, ok)\n    }\n\n"
+                       "    #[partial]\n    fn client_step(")]),
+    "f66": ("Reverse the network chunks accepted by NetIn",
+            [("app/https/specs/Buffer.antt", "chunks (Push x true q ∷ ops) = x ∷ chunks ops",
+              "chunks (Push x true q ∷ ops) = chunks ops ++ [ x ]")]),
+    "f67": ("Join ciphertext queue additions in reverse order",
+            [("app/https/specs/Peer.antt", "ciphertext (o ∷ os) = delta o.0 o.2 ++ ciphertext os",
+              "ciphertext (o ∷ os) = ciphertext os ++ delta o.0 o.2")]),
+    "f68": ("Change a close to a request for input while keeping every AppData byte",
+            [(F_HTTPS, "TlsAction::Close => out.push(TlsAction::Close),",
+                       "TlsAction::Close => out.push(TlsAction::NeedInput),")]),
+    "f69": ("Identify the original completion with an empty list of actions",
+            [("app/https/specs/Connection.antt", "(d.3 ≡ first_hc (trace-actions ts))",
+              "(d.3 ≡ first_hc [])")]),
+    "f70": ("Use the final queue in place of the queue at handshake completion",
+            [("app/https/specs/Connection.antt", "FlightRecord mid.1 d.1 sg (prepend (written c pre) (output mid.0)) f",
+              "FlightRecord mid.1 d.1 sg (prepend (written c pre) (output d.0)) f")]),
+    "f71": ("Discard the earlier accepted offers from the send counter",
+            [("app/https/specs/Path.antt", "d.5 ≡ length (tx ++ accepted ts) % WRAP",
+              "d.5 ≡ length (accepted ts) % WRAP")]),
+    "f72": ("Lose the remaining TLS deliveries after the reader stops",
+            [("app/https/specs/Flow.antt", "tail ≡ omitted ps ++ appdata (trace-actions ts)",
+              "tail ≡ omitted ps")]),
 }
 
 BUGS.update(F_BUGS_HTTPS)

@@ -13,6 +13,7 @@ from Rattle.tls_engine.specs.Lemmas.Wire use TraceRun, trace-actions
 from Rattle.tls_engine.specs.Lemmas.Hist use emitted3
 from Rattle.tls_engine.specs.Lemmas.Account use appdata-app
 from Rattle.tls_accept_spec.specs.Accept use Connected
+from Rattle.rfc9112theorems.specs.Lemmas.Stability use bool-cases
 from Rattle.rfc9112.specs.Engine use Step, CWritten, client_step
 from Rattle.cat_https.specs.Admission use Reader, CReader, SReader, Pair, Batch, admitted, actions, omitted, reading
 from Rattle.cat_https.specs.History use filtered
@@ -117,7 +118,9 @@ sent EAppClose k c d h ok = inl refl
 sent (EAppSend []) k c d h ok = inl (grind only (h))
 sent (EAppSend (x ∷ xs)) k c d (inl z) ok = inl (rw z refl)
 sent (EAppSend (x ∷ xs)) k c d (inr full) ok =
-    inr (rw (full, take-length (x ∷ xs)) (ok full omega))
+    let eq : paid (EAppSend (x ∷ xs)) k ≡ x ∷ xs =
+        ap (λ n. take n (x ∷ xs)) full ∙ take-length (x ∷ xs) in
+    inr (subst (λ v. Sealed c v d) (sym eq) (ok full omega))
 
 -- No separate premise that successful offers were sealed. Read the
 -- exact records and plaintext from the engine calls in the common trace.

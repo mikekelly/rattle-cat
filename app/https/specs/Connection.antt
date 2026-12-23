@@ -25,7 +25,7 @@ Active c = (running c ≡ true) × (write_open c ≡ true)
 
 flights : (s : Snap) (ts : TraceRun) (d : Snap) → Steps s ts d → Before s ts → Active d.0
     → Active s.0 × FlightSteps s.0 s.1 s.2 ts d.0 d.1 d.2
-flights s [] d run pre active = (rw (← run) active, ap (λ z. z.0) run, ap (λ z. z.1) run, ap (λ z. z.2) run)
+flights s [] d run pre active = (rw (← run) active, (ap (λ z. z.0) run, ap (λ z. z.1) run, ap (λ z. z.2) run))
 flights s (t ∷ ts) d run pre active =
     let ih = flights (advance s t) ts d run.1 pre.1 active in
     let r : running s.0 ≡ true = elim (bool-cases (running s.0)) [
@@ -33,7 +33,7 @@ flights s (t ∷ ts) d run pre active =
         | inr z ↦ absurd (cc (sym ih.0.0 ∙ (run.0.4 z).2))
         ] in
     ((r, run.0.13 ih.0.0 ih.0.1),
-     run.0.12, pre.0, ih.0.0, ih.0.1, run.0.1, run.0.2, ih.1)
+     (run.0.12, pre.0, ih.0.0, ih.0.1, run.0.1, run.0.2, ih.1))
 
 suffix : (s : Snap) (ts : TraceRun) (d : Snap) → Steps s ts d → AfterFlight s.0 s.1 ts d.1
 suffix s [] d h = ap (λ z. z.1) h
