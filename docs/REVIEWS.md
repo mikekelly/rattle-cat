@@ -67,6 +67,19 @@ Only the seeded API’s contract excludes `None` below capacity. The seed relati
 
 **Limits.** This review ran no builds, proof checker, tests or CI. Historical results use earlier dependency pins. Partial contracts cover returning calls. No conclusion here establishes primitive correctness, entropy quality, termination or application composition.
 
+### Item 10 — D2 history and application data, 23 December 2026
+
+Astra 6.3 conducted a focused source and proof review. No builds, CI reruns or standards audit.
+
+- CAT `e400506be6a30f7008cc1b20f04a98acb5a3e314` pins TLS `d92678ebffc75171feda600599b1ddb3b0c05630`.
+- TLS roadmap `54279850c72e94258abe7ea7dd01ac2d3475ceb2` was reviewed separately.
+
+At the pin, both returning steps export `history`, `once` and `order` (`tls/engine/src/lib.rt`). The run lemmas support at most one completion and no early AppData. `Pm` gives one transcript decomposition per completion, including client validation at `validated_at`. **Qualification** — `complete_server` requires the server role, but `SFacts2` omits `f.role` (`tls/engine/specs/Lib.antt`, lines 622–635). Consumers cannot derive that field from server history alone. The pinned `docs/CLAIMS.md` D2 introduction and M6 count row predate the stronger HIST rows.
+
+From a running, completed, Connected engine, `lemmas/Hist.antt`’s `admits-run` equates concatenated deliveries with admitted plaintexts in order. `Reads` existentially chooses record boundaries and partial-handshake flags. CAT’s `app/https/src/lib.rt` preserves AppData count and concatenated payload through completion filtering. At `e400506`, its public `ClientTls::step` carries `EvAdmits` but omits the stopped-engine guarantee (`dead`) used by `AdmRun`. Accepted HTTP prefixes satisfy `Sealed` if TLS remains running. `specs/Link.antt` composes conditional counts modulo 2⁶⁴. Driver ordering and HTTP admission across calls remain open. CAT `docs/PROOFS.md` records f51–f53 refusals.
+
+The local TLS branch adds `lemmas/Wire.antt`’s `wire-run` for consumed handshake prefixes through completion while running with writes open. It leaves segment identity with completion witnesses, handshake flight queue correspondence and an exact functional step twin open (`docs/REVIEWS.md` §22, `docs/plants/WIRE.md`).
+
 ## A-R1: Astra 6.3 (high), plan review of `docs/PLAN.md` revision 1
 
 **What was reviewed.** `rattle-cat@9efd9e9` (`docs/PLAN.md` revision 1, with A's complete

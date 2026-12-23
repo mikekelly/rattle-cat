@@ -31,9 +31,9 @@ The launcher checks the `ca` and `enroll` executables against the trusted build 
 three scenarios and checks their schema-v3 evidence. Each emitted claim must match the
 [claims matrix](acceptance/claims-matrix.json) in status, review and hypotheses.
 
-**Recorded gate on 21 December 2026.** All three scenarios passed at `4104c40` with
-rattle-tls `d565eac`. The [current pins](docs/REPRODUCING.md#library-pins) include
-rattle-tls `d92678e`. The earlier run covers only its [recorded inputs](docs/HANDOFF.md).
+**Recorded gate on 23 December 2026.** All three scenarios passed at `e400506` with
+the [merged library pins](docs/REPRODUCING.md#library-pins), including rattle-tls `d92678e`.
+[HANDOFF.md](docs/HANDOFF.md) records the inputs and executable hashes for each run.
 
 | Case | Checked items | Tested socket observations | External checks |
 |---|---:|---:|---:|

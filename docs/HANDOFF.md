@@ -46,6 +46,40 @@ python3 -I app/https/check/run.py       # the HTTPS adapter's checks
   - a rattle-http checkout at exactly the `rattle_http_shared` pin, for `docs/PROFILE.md`;
   - OpenSSL 3.5.5.
 
+### Gate with the merged libraries, 23 December 2026
+
+At `e400506`, the CA and enrolment client passed all three cases on the
+[merged library pins](REPRODUCING.md#library-pins). The clean worktree used Rattle
+`3237c14`, the compiler with SHA-256 `f33002fb…47e0`, and the sibling rattle-http
+`db9a61c` for the revision 7 profile. All libraries came from the root's
+`git_override` declarations. The shared disk cache was enabled with
+`--remote_download_outputs=all`. Both executables matched their verdicts. The
+manifest, including confinement, passed. The launcher used the command provider,
+required integration and archived the result at `acceptance/archive/2026-12-23T053750Z`
+(local, git-ignored).
+
+| Case | Trace | Integration | Checked | Tested socket observations | OpenSSL checks |
+|---|---|---|---|---|---|
+| `success` | PASS | PASS | 28/28 | 2/2 | 5/5 |
+| `deny` | PASS | PASS | 19/19 | 2/2 | 3/3 |
+| `lost_reply` | PASS | PASS | 22/22 | 2/2 | 4/4 |
+
+| Input or executable | SHA-256 |
+|---|---|
+| `MODULE.bazel` | `56b90786c02ff0c26df49ee956e3928b9dcfd2c5beeb7afb371d098b64087b9b` |
+| `MODULE.bazel.lock` | `19909a5786d984c335ad6d85d2fe8187a48a448b393d48d9d2b7579761d03770` |
+| `ca` | `48d30cc106909914d27220b42b4bc0077af0e5e26d2485bd3b8ed762f339bd3e` |
+| `enroll` | `c52e1c0200da1271dbe19894275076311369d67e55d64e03972eef9bceac8132` |
+| `memrun` | `8976fc79263e66bb836092e996e4354bb9e9dedea3e3439d61dd5e7bea374b9b` |
+| `acmecli` | `82d6c895738ae5da1f016d74f862f4371403f028248b877c210fecf41345c3b9` |
+| `https_check` | `7fcddd6ba5d36e2209d7a3bf96124b58ee8c66317997b9d072bbaf7ce53887f4` |
+
+The supporting checks passed on the same sources. Stage 3 with C ran 23 scenarios
+and 545 checks. With the fixture it ran 22 scenarios and 529 checks. ACME ran 34
+traces and 497 checks. The harness passed 173 tests, HTTPS passed all 13 checks and
+the mixed-chain recipe passed. All 79 mutation patches matched once. The three
+fixture cases passed trace checks and correctly lacked integration evidence.
+
 ### Historical gate at `4104c40` with the M6 pins (21 Dec, 13:32 UTC)
 
 This gate preceded the merge to `main` at `7bac3af` by two documentation commits. The gate ran at rattle-cat `4104c4095fab7d7ac1a542871b537671d584ccee`, in a fresh
