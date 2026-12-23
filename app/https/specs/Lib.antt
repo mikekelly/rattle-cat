@@ -6,6 +6,7 @@
 -- (Link.antt), ordered action batches (Admission.antt) and paired streams (Exchange.antt).
 
 pub mod Model
+pub mod Buffer
 pub mod Feed
 pub mod Run
 pub mod Server

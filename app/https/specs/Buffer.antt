@@ -1,0 +1,116 @@
+-- Byte accounting for the adapter's network input buffer.
+from RattleGenerated.Prelude use Bool, List, true, false, ℕ, [], drop, take, length, ◌∷◌, ◌++◌, ◌+◌, ◌%◌, ◌≡◌, ◌≤◌, ◌<◌, ◌⊎◌, inl, inr
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+from native.List use take-nil, take-append-drop, drop-drop
+from Rattle.tls_engine_spec.specs.Conn use Action, Conn, running
+from Rattle.tls_engine.types use Machine
+from Rattle.tls_engine.specs use Admits, appdata, WRAP
+from Rattle.tls_engine.specs use Event, EAppSend, ENetInput, ENetEof, ENetWriteCompleted, EAppClose, evbytes, cat
+from Rattle.tls_engine.specs.Lemmas.Wire use TraceRun, trace-input
+from Rattle.cat_https.specs.Model use NET_IN_MAX
+
+-- One engine call. Only NetInput consumes bytes from this buffer. In
+-- particular, the consumed count of an AppSend belongs to another stream.
+abbrev pub Applied : List ℕ → Event → ℕ → List ℕ → Type 0
+Applied b (ENetInput xs) k q = (xs ≡ b) × (k ≤ length b) × (q ≡ drop k b)
+Applied b ENetEof k q = q ≡ b
+Applied b (ENetWriteCompleted _) k q = q ≡ b
+Applied b (EAppSend _) k q = q ≡ b
+Applied b EAppClose k q = q ≡ b
+
+-- Keep the admission and received-byte clauses on that same call,
+-- including when the HTTP reader has already finished.
+abbrev pub Delivery : List ℕ → Conn → Machine → ℕ → Conn → Machine → ℕ → ℕ → List Action → Type 0
+Delivery b c m rx d n new k xs =
+    Admits c m d n [] xs k b
+    × (new ≡ (rx + length (appdata xs)) % WRAP)
+    × (running c ≡ false → (appdata xs ≡ []) × (k ≡ 0) × (running d ≡ false))
+    × (c.complete ≡ true → d.complete ≡ true)
+
+-- Even when k is zero there is no second copy of any input. A buffered
+-- re-step after HandshakeComplete sees precisely the still unconsumed bytes.
+pub restep : (b x q y z : List ℕ) (k n : ℕ)
+    → Applied b (ENetInput x) k q → Applied q (ENetInput y) n z
+    → (x ≡ b) × (y ≡ drop k b) × (z ≡ drop (k + n) b)
+restep b x q y z k n p r =
+    (p.0, r.0 ∙ p.2, r.2 ∙ ap (drop n) p.2 ∙ drop-drop n k b)
+
+-- Operations carry their actual post-buffer. Each Step takes exactly
+-- one entry from the same TraceRun used by D2, in chronological order.
+-- Initial input and a re-step need no synthetic network push.
+pub data Op : Type 0 where
+    Push : List ℕ → Bool → List ℕ → Op
+    Step : List ℕ → Op
+    Clear : List ℕ → Op
+
+abbrev pub chunks : List Op → List (List ℕ)
+chunks [] = []
+chunks (Push x true q ∷ ops) = x ∷ chunks ops
+chunks (Push x false q ∷ ops) = chunks ops
+chunks (Step q ∷ ops) = chunks ops
+chunks (Clear q ∷ ops) = chunks ops
+
+-- NetIn.push either accepts the entire chunk or leaves the buffer intact.
+abbrev pub Pushed : List ℕ → List ℕ → Bool → List ℕ → Type 0
+Pushed b x true q = (length b + length x ≤ NET_IN_MAX) × (q ≡ b ++ x)
+Pushed b x false q = (NET_IN_MAX < length b + length x) × (q ≡ b)
+
+-- At the first clear the driver stops accepting network input. Other
+-- events, including the TLS NetEof itself, may still follow the clear.
+-- z is the final buffer and d is precisely what the clear discarded.
+abbrev pub Buffered : List ℕ → List Op → TraceRun → List ℕ → List ℕ → Type 0
+Buffered b [] ts z d = (ts ≡ []) × (z ≡ b) × (d ≡ [])
+Buffered b (Push x ok q ∷ ops) ts z d = Pushed b x ok q × Buffered q ops ts z d
+Buffered b (Step q ∷ ops) [] z d = ⊥
+Buffered b (Step q ∷ ops) (t ∷ ts) z d = Applied b t.0 t.1 q × Buffered q ops ts z d
+Buffered b (Clear q ∷ ops) ts z d =
+    (q ≡ []) × (d ≡ b) × (chunks ops ≡ []) × Buffered q ops ts z []
+
+no-input : (b q : List ℕ) (k : ℕ) → q ≡ b → b ≡ take k [] ++ q
+no-input b q k h = sym h ∙ ap (λ x. x ++ q) (sym (take-nil k))
+
+split-step : (b : List ℕ) (e : Event) (k : ℕ) (q : List ℕ)
+    → Applied b e k q → b ≡ take k (evbytes e) ++ q
+split-step b (ENetInput xs) k q h = rw (h.0, h.2) (sym (take-append-drop k b))
+split-step b ENetEof k q h = no-input b q k h
+split-step b (ENetWriteCompleted _) k q h = no-input b q k h
+split-step b (EAppSend _) k q h = no-input b q k h
+split-step b EAppClose k q h = no-input b q k h
+
+empty-parts : (x y : List ℕ) → x ++ y ≡ [] → (x ≡ []) × (y ≡ [])
+empty-parts [] y h = (refl, h)
+empty-parts (a ∷ x) y h = absurd (cc h)
+
+-- The stream is partitioned at the exact byte consumed by TLS. The
+-- suffix is retained or discarded, never both. This also covers a run
+-- cut between two calls, with b carried over from its preceding run.
+pub buffer-stream : (b : List ℕ) (ops : List Op) (ts : TraceRun) (z d : List ℕ)
+    → Buffered b ops ts z d
+    → (b ++ cat (chunks ops) ≡ trace-input ts ++ (z ++ d)) × ((d ≡ []) ⊎ (z ≡ []))
+buffer-stream b [] ts z d h = (rw (h.0, h.1, h.2) refl, inl h.2)
+buffer-stream b (Push x true q ∷ ops) ts z d h =
+    let ih = buffer-stream q ops ts z d h.1 in
+    let more = cat (chunks ops) in
+    (sym (append_assoc b x more) ∙ ap (λ w. w ++ more) (sym h.0.1) ∙ ih.0, ih.1)
+buffer-stream b (Push x false q ∷ ops) ts z d h =
+    let ih = buffer-stream q ops ts z d h.1 in
+    (ap (λ w. w ++ cat (chunks ops)) (sym h.0.1) ∙ ih.0, ih.1)
+buffer-stream b (Step q ∷ ops) [] z d h = absurd h
+buffer-stream b (Step q ∷ ops) (t ∷ ts) z d h =
+    let ih = buffer-stream q ops ts z d h.1 in
+    let x = take t.1 (evbytes t.0) in
+    let p : b ≡ x ++ q = split-step b t.0 t.1 q h.0 in
+    let more = cat (chunks ops) in
+    (ap (λ w. w ++ more) p ∙ append_assoc x q more ∙ ap (λ w. x ++ w) ih.0
+       ∙ sym (append_assoc x (trace-input ts) (z ++ d)), ih.1)
+buffer-stream b (Clear q ∷ ops) ts z d h =
+    let ih = buffer-stream q ops ts z [] h.3 in
+    let empty : trace-input ts ++ z ≡ [] = rw (h.0, h.2, append-nil z) at (sym ih.0) in
+    let parts = empty-parts (trace-input ts) z empty in
+    (rw (parts.0, parts.1, h.1, h.2) (append-nil b), inr parts.1)
+
+pub network-input : (ops : List Op) (ts : TraceRun) (z d : List ℕ)
+    → Buffered [] ops ts z d
+    → (cat (chunks ops) ≡ trace-input ts ++ (z ++ d)) × ((d ≡ []) ⊎ (z ≡ []))
+network-input ops ts z d h = buffer-stream [] ops ts z d h
