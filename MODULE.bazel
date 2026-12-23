@@ -78,7 +78,7 @@ git_override(
 bazel_dep(name = "rattle_mldsa")
 git_override(
     module_name = "rattle_mldsa",
-    commit = "eac8947830fab2b43ca2c3da35cb9355e585bef8",
+    commit = "4bba3e01f55173e9b1780b80059f7ec7afe050ac",
     remote = "https://github.com/mikekelly/rattle-mldsa.git",
 )
 

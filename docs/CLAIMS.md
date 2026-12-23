@@ -104,10 +104,12 @@ The review ID identifies the historical paper review. A checked boundary observa
 cannot change the status of an implication.
 
 The [current pins](REPRODUCING.md#library-pins) include two further results.
-At rattle-mldsa `eac8947`, both public verifiers terminate and match the FIPS 204
-twin with its bounded samplers. The wrapper's call behaviour and the twin's
-agreement with the standard are separate review obligations. Key generation
-and signing remain tested at the top level. The emitted assumptions are unchanged.
+At rattle-mldsa [`4bba3e0`](https://github.com/mikekelly/rattle-mldsa/blob/4bba3e01f55173e9b1780b80059f7ec7afe050ac/docs/CLAIMS.md),
+both public verifiers and both key generators terminate and match the bounded
+FIPS 204 twin. The signing paths terminate and enforce the context, key and
+output contracts. Whether they accept the twin's first candidate remains
+open. The wrapper's call behaviour and the twin's agreement with the standard
+are separate review obligations. The emitted assumptions are unchanged.
 
 At rattle-tls `0d2f9d0`, `handshake-run` identifies the received handshake
 segments with the completion witness for both roles under its trace premises.

@@ -23,7 +23,7 @@ Bazel fetches these libraries from GitHub using the full commits in
 | `rattle_x25519mlkem768` | `c8c8d2d246a15495bbecc78ee3558d9aa4800c10` |
 | `rattle_mlkem` | `fbf0383b2637807169bbbc6c19354f45c2ae088e` |
 | `rattle_x25519` | `ea26aec2742b2e7912277d69ffac4de0197cc6a7` |
-| `rattle_mldsa` | `eac8947830fab2b43ca2c3da35cb9355e585bef8` |
+| `rattle_mldsa` | `4bba3e01f55173e9b1780b80059f7ec7afe050ac` |
 | `rattle_sha3` | `745f7592404bb44cf12e1ea9e576c299af7a7482` |
 | `rattle_sha2` | `70a002959287cd83a1b39a1c555673dd54606d7e` |
 
